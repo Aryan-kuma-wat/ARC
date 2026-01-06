@@ -1,9 +1,2 @@
-colorama==0.4.6
-psutil==5.9.5
-pycaw==20181226
-screen_brightness_control==0.16.1
-comtypes==1.2.0
-ollama==0.6.1
-customtkinter==5.2.2
-pillow==10.4.0
-
+# ARC Desktop Chatbot - Python Dependencies
+# No external dependencies required - uses Python standard library only

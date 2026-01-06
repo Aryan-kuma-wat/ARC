@@ -1,0 +1,74 @@
+"""
+Action Executor for ARC Desktop Chatbot
+Executes system actions (launch apps, open files, open websites)
+"""
+
+import os
+import subprocess
+from typing import Tuple
+
+
+class Executor:
+    """Execute system actions"""
+    
+    def execute_app(self, app_path: str) -> Tuple[bool, str]:
+        """
+        Launch an application
+        
+        Args:
+            app_path: Path to application executable or shortcut
+            
+        Returns:
+            Tuple of (success, message)
+        """
+        try:
+            if app_path.endswith(".lnk"):
+                # Use os.startfile for shortcuts
+                os.startfile(app_path)
+            elif app_path.endswith(".exe"):
+                # Use subprocess for executables
+                subprocess.Popen([app_path], shell=True)
+            else:
+                # Try os.startfile for built-in commands
+                subprocess.Popen(app_path, shell=True)
+            
+            return True, f"Launched application"
+        except Exception as e:
+            return False, f"Failed to launch application: {str(e)}"
+    
+    def execute_file(self, file_path: str) -> Tuple[bool, str]:
+        """
+        Open a file or folder
+        
+        Args:
+            file_path: Path to file or folder
+            
+        Returns:
+            Tuple of (success, message)
+        """
+        try:
+            os.startfile(file_path)
+            
+            if os.path.isdir(file_path):
+                return True, f"Opened folder"
+            else:
+                return True, f"Opened file"
+        except Exception as e:
+            return False, f"Failed to open: {str(e)}"
+    
+    def execute_website(self, url: str, brave_path: str) -> Tuple[bool, str]:
+        """
+        Open a website in Brave browser
+        
+        Args:
+            url: URL to open
+            brave_path: Path to Brave executable
+            
+        Returns:
+            Tuple of (success, message)
+        """
+        try:
+            subprocess.Popen([brave_path, url])
+            return True, f"Opened in Brave"
+        except Exception as e:
+            return False, f"Failed to open website: {str(e)}"

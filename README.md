@@ -1,74 +1,234 @@
-# ARK (Aryan’s Reasoning Kernel) v3.0
+# ARC - Desktop Control Chatbot
 
-ARK is a modular, voice-controlled, OS-level assistant designed for Windows.
+A real, text-based desktop automation chatbot for Windows that controls your system through natural language commands.
 
-## 🚀 Getting Started
+## Features
 
-### Prerequisites
-- Python 3.8+
-- Active Internet Connection (for Google STT)
-- [Ollama](https://ollama.com/) (Optional, for Reasoning) with `llama3` pulled.
+✅ **Deep Recursive File/Folder Search** - Find files/folders by name alone, no full path needed  
+✅ **Unrestricted Application Control** - Open any installed application by name  
+✅ **Unrestricted File & Folder Access** - Open any file or folder  
+✅ **Unrestricted Website Access** - Open any website in Brave browser  
+✅ **Natural Language Understanding** - Flexible command interpretation  
+✅ **Smart Priority Resolution** - Searches files/folders FIRST, apps LAST  
+✅ **Ambiguity Handling** - Multiple matches? ARC shows a numbered list  
+✅ **State Management** - Explicit activation and deactivation  
+✅ **No Background Services** - Runs only when explicitly executed  
 
-### Installation
-1. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-2. **(Optional)** Start Ollama for intelligence:
-   ```bash
-   ollama serve
-   ollama pull llama3
-   ```
+## Installation
 
-### Running ARK
-- **GUI Mode (Default)**:
-  ```bash
-  python main.py
-  ```
-- **Voice Mode (Headless)**:
-  ```bash
-  python main.py --cli --voice
-  ```
-  *(Note: In GUI mode, voice is enabled by passing `--voice` usage: `python main.py --voice`)*
+1. **Clone or download** this repository
+2. **Ensure Python 3.7+** is installed
+3. **No additional dependencies** required (uses standard library only)
 
-## 🧠 Features
+## Usage
 
-### 1. Modern Interface (New in v3.0)
-- **GUI**: A sleek, dark-mode `customtkinter` interface.
-- **Visual Feedback**: Real-time status indicators (Listening/Processing).
-- **Console Log**: Live transcript of all interactions.
+### Starting ARC
 
-### 2. Core OS Control
-- **Apps**: "Open Notepad", "Run Calculator"
-- **Files**: "Create folder Project X", "Delete file log.txt"
-- **System**: "Set volume to 50%", "Mute sound", "Set brightness to 80%"
+Open a terminal in the ARC directory and run:
 
-### 3. Student Mode (New in v3.0)
-- **Activation**: "Start Student Mode"
-- **Function**: Automatically kills distraction apps (Spotify, Discord, Steam, etc.) found in `modules/student.py`.
+```bash
+python arc.py
+```
 
-### 4. Browser Automation
-- **Search**: "Search Google for Quantum Physics"
-- **Navigation**: "Open site github.com"
-- **Tabs**: "New tab", "Close tab", "Take screenshot"
+### Commands
 
-### 5. Intelligence
-- Falls back to **Ollama** for general queries ("Why is the sky blue?").
+**Activation:**
+```
+You: start
+ARC: ARC online. Awaiting commands.
+```
 
-## 🏗️ System Architecture
+**Opening Files/Folders by Name (NEW - Deep Search):**
+```
+You: open passport
+ARC: Opening folder 'passport'...
 
-### Core Components
-- **`main.py`**: Entry point. Detects GUI vs CLI mode.
-- **`gui/app.py`**: `customtkinter` main window class running on the main thread.
-- **`core/engine.py`**: The "Brain". Matches regex -> Fallback to `modules/reasoning.py`.
+You: open SRM FEES
+ARC: Opening folder 'SRM FEES'...
 
-### Modules
-- `system.py`: App launch, Time.
-- `files.py`: File operations.
-- `control.py`: Volume/Brightness.
-- `browser.py`: Web navigation.
-- `student.py`: Distraction blocker (threaded).
-- `reasoning.py`: LLM Interface.
+You: open COMP. EXAM
+ARC: Found 2 matches for 'COMP. EXAM':
+  [1] [Folder] C:\ASHU BCUP\CLASS 11 REFERENCE BOOK\...\COMP. EXAM (exact)
+  [2] [Folder] C:\Users\...\Desktop\COMP. EXAM (backup) (exact)
+Type the number to open.
 
-## 🛑 Safety
-- Destructive actions (Shutdown, Delete) have a `confirmation_required` flag.
+You: 1
+ARC: Opening folder 'COMP. EXAM'...
+```
+
+**Opening Applications:**
+```
+You: open notepad
+ARC: Opening notepad...
+
+You: launch calculator
+ARC: Opening calculator...
+
+You: start brave
+ARC: Opening brave...
+```
+
+**Opening Files & Folders:**
+```
+You: open desktop
+ARC: Opening desktop...
+
+You: open downloads
+ARC: Opening downloads...
+
+You: open C:\Users\YourName\Documents\file.pdf
+ARC: Opening file...
+```
+
+**Opening Websites (requires Brave):**
+```
+You: open youtube
+ARC: Opening youtube in Brave...
+
+You: open google.com
+ARC: Opening google.com in Brave...
+
+You: visit https://github.com
+ARC: Opening github.com in Brave...
+```
+
+**Exiting:**
+```
+You: exit
+ARC: Shutting down. Goodbye.
+```
+
+## How It Works
+
+ARC uses a modular architecture:
+
+1. **Intent Parser** - Understands natural language commands
+2. **Application Resolver** - Locates installed apps dynamically
+3. **File Resolver** - Resolves file and folder paths intelligently with deep search
+4. **Website Resolver** - Converts website references to URLs
+5. **Executor** - Executes system actions safely
+
+### File/Folder Search
+
+ARC searches for files and folders across **multiple root directories**:
+
+**Search Roots:**
+- `C:\Users\<username>\` - Your user profile directory
+- `C:\ASHU BCUP\` - Custom data directory
+
+**Search Strategy:**
+- Priority locations first (Desktop, Documents, Downloads)
+- Then all configured root directories recursively
+- Case-insensitive matching
+- Exact matches preferred over partial
+- Folders preferred over files
+- Maximum depth: 10 levels
+- Timeout: 15 seconds
+
+This ensures files located anywhere (including outside your user directory) can be found by name alone.
+
+### Application Resolution
+
+ARC finds applications using multiple strategies:
+- Built-in Windows applications (calc, notepad, etc.)
+- Windows Start Menu shortcuts
+- Program Files directories
+- System PATH environment variable
+
+### File Resolution
+
+ARC resolves file paths using:
+- Common directory keywords (desktop, downloads, documents)
+- Absolute paths (C:\Path\To\File)
+- Relative paths (from home directory)
+- Environment variables (%USERPROFILE%, etc.)
+
+### Website Resolution
+
+ARC opens websites in Brave browser:
+- Direct URLs (https://example.com)
+- Domains (example.com → https://example.com)
+- Common sites (youtube → https://youtube.com)
+
+**Note:** Brave browser must be installed for website functionality.
+
+## Requirements
+
+- **Operating System:** Windows 10/11
+- **Python:** 3.7 or higher
+- **Brave Browser:** Required for website opening
+- **Permissions:** Standard user permissions (no admin required)
+
+## Limitations
+
+- **No global hotkeys** - Must run explicitly
+- **No background service** - Exits when you close it
+- **No voice input** - Text-based only
+- **Brave browser only** - Websites open in Brave exclusively
+
+## Troubleshooting
+
+**ARC can't find an application:**
+- Ensure the application is installed
+- Try using the full application name
+- Check if it appears in the Start Menu
+
+**ARC can't open a file:**
+- Verify the path is correct
+- Use absolute paths if relative paths don't work
+- Ensure the file exists
+
+**ARC can't open websites:**
+- Install Brave browser from https://brave.com
+- Ensure Brave is in a standard installation location
+
+## Architecture
+
+```
+arc.py                  # Main entry point and CLI
+├── arc_engine.py       # Core chatbot engine and orchestration
+├── intent_parser.py    # Natural language intent classification
+├── app_resolver.py     # Application discovery and resolution
+├── file_resolver.py    # File and folder path resolution
+├── web_resolver.py     # Website URL resolution and Brave integration
+└── executor.py         # System action execution
+```
+
+## Safety
+
+ARC is designed to be safe:
+- No background processes
+- No global keyboard hooks
+- No startup persistence
+- Requires explicit user commands
+- Uses standard Windows APIs
+
+## License
+
+This is a personal automation tool. Use at your own discretion.
+
+## Examples
+
+```
+You: start
+ARC: ARC online. Awaiting commands.
+
+You: open brave
+ARC: Opening brave...
+
+You: launch notepad
+ARC: Opening notepad...
+
+You: open desktop
+ARC: Opening desktop...
+
+You: visit youtube
+ARC: Opening youtube in Brave...
+
+You: exit
+ARC: Shutting down. Goodbye.
+```
+
+---
+
+**ARC** - Your local desktop control chatbot
