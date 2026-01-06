@@ -1,2 +1,2 @@
 # ARC Desktop Chatbot - Python Dependencies
-# No external dependencies required - uses Python standard library only
+customtkinter

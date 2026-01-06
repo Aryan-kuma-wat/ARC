@@ -18,17 +18,56 @@ A real, text-based desktop automation chatbot for Windows that controls your sys
 
 1. **Clone or download** this repository
 2. **Ensure Python 3.7+** is installed
-3. **No additional dependencies** required (uses standard library only)
+3. **Install dependencies**:
+   ```bash
+   pip install customtkinter
+   ```
+4. **Install to Windows Search** (Recommended):
+   - Right-click `install.bat`
+   - Select "Run as administrator"
+   - ARC will be added to Start Menu
 
 ## Usage
 
-### Starting ARC
+### Starting ARC (Windows Search - Recommended)
+
+**After running install.bat:**
+
+1. Press **Windows key**
+2. Type **"ARC"**
+3. Press **Enter**
+4. ARC window opens instantly!
+
+This is the fastest and most convenient method - no need to navigate to folders.
+
+### Starting ARC (Direct Launch)
+
+**Option 1: Double-click launcher**
+- Navigate to `C:\ASHU BCUP\GIT\ARK\`
+- Double-click `arc_launcher.pyw`
+- GUI window opens (no terminal)
+
+**Option 2: Create desktop shortcut**
+1. Right-click on desktop → New → Shortcut
+2. Location: `pythonw.exe "C:\ASHU BCUP\GIT\ARK\arc_launcher.pyw"`
+3. Name it "ARC"
+4. Double-click to launch
+
+**Using the GUI:**
+- Type command in input field
+- Press Enter to execute
+- Result appears below
+- Window stays open for next command
+
+### Starting ARC (Terminal Version)
 
 Open a terminal in the ARC directory and run:
 
 ```bash
 python arc.py
 ```
+
+Then type `start` to activate it.
 
 ### Commands
 
