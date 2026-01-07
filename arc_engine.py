@@ -86,12 +86,37 @@ class ArcEngine:
         Handle ambiguous target with priority resolution
         
         Resolution order:
-        1. File/folder name search (HIGHEST PRIORITY)
-        2. Explicit path handling
-        3. Website resolution
-        4. Application launch (LOWEST PRIORITY)
+        1. Application/Browser launch (HIGHEST PRIORITY)
+        2. Website resolution
+        3. Explicit path handling
+        4. File/folder name search (LAST RESORT)
         """
-        # PRIORITY 1: Recursive file/folder name search
+        # PRIORITY 1: Check if it's a known application or browser
+        # This prevents "open chrome" from searching files
+        if self.app_resolver.is_known_app_or_browser(target):
+            app_path = self.app_resolver.resolve(target)
+            if app_path:
+                success, message = self.executor.execute_app(app_path)
+                if success:
+                    return f"Opening {target}..."
+                else:
+                    return f"Error opening {target}: {message}"
+        
+        # PRIORITY 2: Check if it's a website
+        if self._looks_like_website(target):
+            return self._handle_open_website(target)
+        
+        # PRIORITY 3: Check if it's an explicit path
+        resolved_path = self.file_resolver.resolve(target)
+        if resolved_path:
+            success, message = self.executor.execute_file(resolved_path)
+            if success:
+                return f"Opening {target}..."
+            else:
+                return f"Error opening {target}: {message}"
+        
+        # PRIORITY 4: Recursive file/folder name search (LAST RESORT)
+        # Only runs if target is NOT a known app/browser
         search_results = self.file_resolver.search_by_name(target)
         
         if search_results:
@@ -109,20 +134,8 @@ class ArcEngine:
                 # Multiple matches - ask user to choose
                 return self._present_selection(search_results, target)
         
-        # PRIORITY 2: Check if it's an explicit path
-        resolved_path = self.file_resolver.resolve(target)
-        if resolved_path:
-            success, message = self.executor.execute_file(resolved_path)
-            if success:
-                return f"Opening {target}..."
-            else:
-                return f"Error opening {target}: {message}"
-        
-        # PRIORITY 3: Check if it's a website
-        if self._looks_like_website(target):
-            return self._handle_open_website(target)
-        
-        # PRIORITY 4: Try as application (LAST RESORT)
+        # PRIORITY 5: Try unknown application (fallback)
+        # This handles apps not in the "known" list
         app_path = self.app_resolver.resolve(target)
         if app_path:
             success, message = self.executor.execute_app(app_path)

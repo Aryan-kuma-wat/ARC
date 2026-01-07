@@ -1,77 +1,52 @@
 """
-ARC - Desktop Control Chatbot
-A text-based chatbot for controlling your Windows desktop
+ARC - Action & Reasoning Core
+Clean Terminal Interface - V1
 
-Usage:
-    python arc.py
-    
-Commands:
-    start           - Activate ARC
-    exit/shutdown   - Deactivate and exit ARC
-    open [target]   - Open an application, file, folder, or website
-    
-Examples:
-    open notepad
-    open calculator
-    open desktop
-    open downloads
-    open youtube
-    open https://github.com
+A command-driven desktop automation system.
 """
 
-import sys
 from arc_engine import ArcEngine
 
 
 def main():
-    """Main entry point for ARC chatbot"""
-    
-    print("=" * 60)
-    print("ARC - Desktop Control Chatbot")
-    print("=" * 60)
-    print()
-    print("Type 'start' to activate ARC")
-    print("Type 'exit' or 'shutdown' to quit")
-    print()
-    print("Once active, you can:")
-    print("  - Open applications: 'open notepad', 'launch calculator'")
-    print("  - Open files/folders: 'open desktop', 'open downloads'")
-    print("  - Open websites: 'open youtube', 'open google.com'")
-    print()
-    print("=" * 60)
-    print()
-    
-    # Initialize ARC engine
+    """Main terminal interface for ARC"""
     engine = ArcEngine()
     
-    # Main interaction loop
-    try:
-        while True:
-            # Get user input
-            try:
-                user_input = input("You: ").strip()
-            except EOFError:
-                break
+    print("=" * 60)
+    print("ARC - Action & Reasoning Core")
+    print("=" * 60)
+    print()
+    
+    # Auto-activate
+    engine.state = ArcEngine.STATE_ACTIVE
+    print("ARC is ready. Type commands or 'exit' to quit.")
+    print()
+    
+    while True:
+        try:
+            # Get command from user
+            command = input("→ ").strip()
             
-            if not user_input:
+            if not command:
                 continue
             
             # Process command
-            response = engine.process_command(user_input)
+            result = engine.process_command(command)
             
-            # Display response
-            print(f"ARC: {response}")
+            # Print result
+            print(result)
             print()
             
             # Check for exit
-            if "Shutting down" in response or "Goodbye" in response:
+            if command.lower() in ['exit', 'quit', 'close']:
                 break
-    
-    except KeyboardInterrupt:
-        print("\n\nARC: Interrupted. Shutting down.")
-    
-    finally:
-        print("\nARC: Session ended.")
+                
+        except KeyboardInterrupt:
+            print("\n\nExiting ARC...")
+            break
+        except Exception as e:
+            print(f"Error: {e}")
+            print()
 
 
 if __name__ == "__main__":

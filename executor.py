@@ -16,12 +16,23 @@ class Executor:
         Launch an application
         
         Args:
-            app_path: Path to application executable or shortcut
+            app_path: Path to application executable or shortcut, or UWP app ID
             
         Returns:
             Tuple of (success, message)
         """
         try:
+            # Check if this is a UWP app (marked with "uwp:" prefix)
+            if app_path.startswith("uwp:"):
+                # Extract UWP app ID
+                app_id = app_path[4:]  # Remove "uwp:" prefix
+                
+                # Launch UWP app via Windows shell:AppsFolder
+                # This is the Windows-correct way to launch Store/UWP apps
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
+                return True, "Launched UWP application"
+            
+            # Classic app launching
             if app_path.endswith(".lnk"):
                 # Use os.startfile for shortcuts
                 os.startfile(app_path)

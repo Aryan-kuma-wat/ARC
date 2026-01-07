@@ -5,8 +5,10 @@ Dynamically locates installed applications on Windows
 
 import os
 import glob
+import subprocess
+import time
 from pathlib import Path
-from typing import Optional, Dict
+from typing import Optional, Dict, List
 
 
 class AppResolver:
@@ -14,38 +16,98 @@ class AppResolver:
     
     def __init__(self):
         self.app_cache: Dict[str, str] = {}
-        self._build_cache()
-    
-    def _build_cache(self):
-        """Build cache of common applications"""
-        # This will be populated on-demand to avoid startup delay
-        pass
+        
+        # App discovery index and caching
+        self._app_index: Optional[Dict[str, str]] = None
+        self._index_timestamp: float = 0
+        self._index_ttl: int = 300  # 5 minutes cache
     
     def resolve(self, app_name: str) -> Optional[str]:
         """
         Resolve an application name to its executable path
         
+        Priority order:
+        1. Cache check
+        2. App Execution Alias (where command)
+        3. Browsers (known paths)
+        4. UWP apps (known AppIDs)
+        5. Built-in Windows commands
+        6. App index (Start Menu + Install dirs) with fuzzy matching
+        7. Legacy strategies (for edge cases)
+        
         Args:
-            app_name: Name of the application (e.g., "notepad", "chrome")
+            app_name: Name of the application (e.g., "notepad", "chrome", "vscode")
             
         Returns:
-            Full path to executable, or None if not found
+            Full path to executable, .lnk file, or uwp: prefix, or None if not found
         """
         app_name_lower = app_name.lower().strip()
         
-        # Check cache first
+        # PRIORITY 0: Check cache first (fastest)
         if app_name_lower in self.app_cache:
             return self.app_cache[app_name_lower]
         
-        # Try multiple resolution strategies
-        strategies = [
-            self._resolve_builtin,
+        # PRIORITY 1: App Execution Alias (modern Windows apps)
+        # Examples: code (VS Code), python, node, etc.
+        alias_path = self._check_execution_alias(app_name_lower)
+        if alias_path:
+            self.app_cache[app_name_lower] = alias_path
+            return alias_path
+        
+        # PRIORITY 2: Browsers (hardcoded paths for reliability)
+        browser_map = {
+            "chrome": "chrome",
+            "google chrome": "chrome",
+            "edge": "edge",
+            "microsoft edge": "edge",
+            "browser": "edge",  # Default to Edge on Windows
+            "firefox": "firefox",
+            "mozilla firefox": "firefox",
+            "brave": "brave",
+            "brave browser": "brave",
+            "opera": "opera",
+        }
+        
+        if app_name_lower in browser_map:
+            browser_name = browser_map[app_name_lower]
+            browser_path = self._find_browser(browser_name)
+            if browser_path:
+                self.app_cache[app_name_lower] = browser_path
+                return browser_path
+        
+        # PRIORITY 3: UWP/Store apps (hardcoded AppIDs)
+        uwp_result = self._find_uwp_app(app_name_lower)
+        if uwp_result:
+            self.app_cache[app_name_lower] = uwp_result
+            return uwp_result
+        
+        # PRIORITY 4: Built-in Windows commands (notepad, calc, etc.)
+        builtin = self._resolve_builtin(app_name_lower)
+        if builtin:
+            self.app_cache[app_name_lower] = builtin
+            return builtin
+        
+        # PRIORITY 5: App Index (Start Menu + Install directories) with fuzzy matching
+        # This is where most user-installed apps are found
+        app_index = self._get_app_index()
+        
+        # Try fuzzy matching
+        matched_name = self._fuzzy_match(app_name_lower, list(app_index.keys()))
+        if matched_name:
+            result = app_index[matched_name]
+            self.app_cache[app_name_lower] = result
+            return result
+        
+        # PRIORITY 6: Legacy strategies (for edge cases)
+        # These are the old Start Menu and Program Files scanners
+        # Kept as fallback but should rarely be hit now
+        legacy_strategies = [
             self._resolve_start_menu,
             self._resolve_program_files,
             self._resolve_path_env,
         ]
         
-        for strategy in strategies:
+        for strategy in legacy_strategies:
             result = strategy(app_name_lower)
             if result:
                 self.app_cache[app_name_lower] = result
@@ -53,9 +115,187 @@ class AppResolver:
         
         return None
     
+    def _check_execution_alias(self, app_name: str) -> Optional[str]:
+        """
+        Check if app is accessible via Windows App Execution Alias
+        Examples: python, code (VS Code), discord, spotify
+        """
+        try:
+            result = subprocess.run(
+                ["where", app_name],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                # Return first path found
+                paths = result.stdout.strip().split('\n')
+                if paths:
+                    path = paths[0].strip()
+                    # Filter out Windows Store execution aliases (they don't work directly)
+                    if 'WindowsApps' not in path:
+                        return path
+        except Exception:
+            pass
+        return None
+    
+    def _scan_start_menu(self) -> Dict[str, str]:
+        """
+        Scan Start Menu shortcuts and collect app references
+        Returns: {app_name_lower: lnk_file_path}
+        """
+        apps = {}
+        start_menu_paths = [
+            os.path.join(os.environ.get("APPDATA", ""), "Microsoft\\Windows\\Start Menu\\Programs"),
+            os.path.join(os.environ.get("PROGRAMDATA", ""), "Microsoft\\Windows\\Start Menu\\Programs"),
+        ]
+        
+        for start_path in start_menu_paths:
+            if not os.path.exists(start_path):
+                continue
+            
+            try:
+                # Recursively find all .lnk files
+                for root, dirs, files in os.walk(start_path):
+                    for file in files:
+                        if file.lower().endswith('.lnk'):
+                            lnk_path = os.path.join(root, file)
+                            # Use just the filename without extension as app name
+                            app_name = os.path.splitext(file)[0].lower()
+                            # Store .lnk path (executor will launch it directly)
+                            apps[app_name] = lnk_path
+            except Exception:
+                continue
+        
+        return apps
+    
+    def _scan_install_dirs(self) -> Dict[str, str]:
+        """
+        Scan common install directories for .exe files
+        Returns: {exe_name_lower: exe_full_path}
+        """
+        apps = {}
+        search_roots = [
+            os.environ.get("PROGRAMFILES", ""),
+            os.environ.get("PROGRAMFILES(X86)", ""),
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs"),
+        ]
+        
+        skip_dirs = {
+            'windows', 'windowsapps', 'common files', 'internet explorer',
+            'windows defender', 'windows mail', 'windows media player',
+            'windows photo viewer', 'windows security', 'windowspowershell',
+            'uninstall information', '$recycle.bin', 'system volume information'
+        }
+        
+        for root_dir in search_roots:
+            if not root_dir or not os.path.exists(root_dir):
+                continue
+            
+            try:
+                # Scan with depth limit
+                for dirpath, dirnames, filenames in os.walk(root_dir):
+                    # Calculate depth
+                    depth = dirpath[len(root_dir):].count(os.sep)
+                    if depth > 2:
+                        dirnames.clear()  # Don't recurse deeper
+                        continue
+                    
+                    # Filter out system/unwanted directories
+                    dirnames[:] = [d for d in dirnames if d.lower() not in skip_dirs]
+                    
+                    # Find .exe files
+                    for file in filenames:
+                        if file.lower().endswith('.exe'):
+                            exe_name = os.path.splitext(file)[0].lower()
+                            exe_path = os.path.join(dirpath, file)
+                            # Only store if not already found (first match wins)
+                            if exe_name not in apps:
+                                apps[exe_name] = exe_path
+            except Exception:
+                continue
+        
+        return apps
+    
+    def _fuzzy_match(self, query: str, app_names: List[str]) -> Optional[str]:
+        """
+        Match user query to app name using fuzzy logic
+        Returns: matched app name or None
+        """
+        query_lower = query.lower().strip()
+        
+        # 1. Exact match
+        if query_lower in app_names:
+            return query_lower
+        
+        # 2. Contains match
+        for name in app_names:
+            if query_lower in name:
+                return name
+        
+        # 3. Reversed contains (name contains query)
+        for name in app_names:
+            if name in query_lower:
+                return name
+        
+        # 4. Token-based match (e.g., "vs code" matches "visual studio code")
+        query_tokens = set(query_lower.split())
+        best_match = None
+        best_score = 0
+        
+        for name in app_names:
+            name_tokens = set(name.split())
+            # Count matching tokens
+            matching_tokens = query_tokens & name_tokens
+            if matching_tokens:
+                score = len(matching_tokens)
+                if score > best_score:
+                    best_score = score
+                    best_match = name
+        
+        if best_score >= len(query_tokens):  # All query tokens must match
+            return best_match
+        
+        return None
+    
+    def _get_app_index(self) -> Dict[str, str]:
+        """
+        Get cached app index or rebuild if stale
+        Returns: {app_name_lower: path_or_lnk}
+        """
+        now = time.time()
+        
+        # Check if index needs rebuild
+        if self._app_index is None or (now - self._index_timestamp) > self._index_ttl:
+            self._app_index = self._build_app_index()
+            self._index_timestamp = now
+        
+        return self._app_index
+    
+    def _build_app_index(self) -> Dict[str, str]:
+        """
+        Build complete app index from all discovery sources
+        Returns: {app_name_lower: path_or_lnk}
+        """
+        index = {}
+        
+        # Scan Start Menu (higher priority - user-installed apps)
+        index.update(self._scan_start_menu())
+        
+        # Scan install directories (lower priority - may include system files)
+        install_apps = self._scan_install_dirs()
+        for name, path in install_apps.items():
+            # Only add if not already in index (Start Menu takes precedence)
+            if name not in index:
+                index[name] = path
+        
+        return index
+    
     def _resolve_builtin(self, app_name: str) -> Optional[str]:
         """Resolve built-in Windows applications"""
         builtins = {
+            # Classic Windows apps (on PATH)
             "notepad": "notepad.exe",
             "calculator": "calc.exe",
             "calc": "calc.exe",
@@ -78,6 +318,184 @@ class AppResolver:
         
         return None
     
+    def _find_uwp_app(self, app_name: str) -> Optional[str]:
+        """
+        Find UWP/Store app by name using dynamic discovery
+        Returns: uwp:<AppUserModelID> or None
+        """
+        # Get or build UWP app index
+        uwp_index = self._get_uwp_index()
+        
+        # Try fuzzy matching on UWP app names
+        matched_name = self._fuzzy_match(app_name, list(uwp_index.keys()))
+        
+        if matched_name:
+            app_id = uwp_index[matched_name]
+            return f"uwp:{app_id}"
+        
+        return None
+    
+    def _get_uwp_index(self) -> Dict[str, str]:
+        """
+        Get cached UWP app index or build if not exists
+        Returns: {app_name_lower: AppUserModelID}
+        """
+        # Check if UWP index exists (built once per session)
+        if not hasattr(self, '_uwp_index') or self._uwp_index is None:
+            self._uwp_index = self._discover_uwp_apps()
+        
+        return self._uwp_index
+    
+    def _discover_uwp_apps(self) -> Dict[str, str]:
+        """
+        Dynamically discover ALL installed UWP/Store apps using PowerShell
+        Returns: {app_name_lower: AppUserModelID}
+        """
+        uwp_apps = {}
+        
+        try:
+            # Use PowerShell Get-StartApps to enumerate UWP apps
+            # This gives us both display names and AppUserModelIDs
+            ps_command = "Get-StartApps | ForEach-Object { $_.Name + '|' + $_.AppID }"
+            
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_command],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+            )
+            
+            if result.returncode == 0 and result.stdout.strip():
+                # Parse output: "Display Name|AppUserModelID"
+                for line in result.stdout.strip().split('\n'):
+                    if '|' in line:
+                        parts = line.split('|', 1)
+                        if len(parts) == 2:
+                            display_name = parts[0].strip()
+                            app_id = parts[1].strip()
+                            
+                            if display_name and app_id:
+                                # Store with lowercase key for matching
+                                uwp_apps[display_name.lower()] = app_id
+        
+        except Exception as e:
+            # If PowerShell fails, fall back to hardcoded essentials
+            uwp_apps = self._get_fallback_uwp_apps()
+        
+        return uwp_apps
+    
+    def _get_fallback_uwp_apps(self) -> Dict[str, str]:
+        """
+        Fallback UWP apps if PowerShell discovery fails
+        Returns: {app_name_lower: AppUserModelID}
+        """
+        return {
+            "settings": "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+            "microsoft store": "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+            "store": "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+            "calculator": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+            "camera": "Microsoft.WindowsCamera_8wekyb3d8bbwe!App",
+            "photos": "Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
+        }
+    
+    def _find_browser(self, browser_name: str) -> Optional[str]:
+        """
+        Locate browser executable on Windows
+        Returns full absolute path to browser executable
+        """
+        browser_paths = {
+            "chrome": [
+                os.path.join(os.environ.get("PROGRAMFILES", ""), "Google\\Chrome\\Application\\chrome.exe"),
+                os.path.join(os.environ.get("PROGRAMFILES(X86)", ""), "Google\\Chrome\\Application\\chrome.exe"),
+                os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google\\Chrome\\Application\\chrome.exe"),
+            ],
+            "edge": [
+                os.path.join(os.environ.get("PROGRAMFILES", ""), "Microsoft\\Edge\\Application\\msedge.exe"),
+                os.path.join(os.environ.get("PROGRAMFILES(X86)", ""), "Microsoft\\Edge\\Application\\msedge.exe"),
+            ],
+            "firefox": [
+                os.path.join(os.environ.get("PROGRAMFILES", ""), "Mozilla Firefox\\firefox.exe"),
+                os.path.join(os.environ.get("PROGRAMFILES(X86)", ""), "Mozilla Firefox\\firefox.exe"),
+            ],
+            "brave": [
+                os.path.join(os.environ.get("PROGRAMFILES", ""), "BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+                os.path.join(os.environ.get("PROGRAMFILES(X86)", ""), "BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+                os.path.join(os.environ.get("LOCALAPPDATA", ""), "BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+            ],
+            "opera": [
+                os.path.join(os.environ.get("PROGRAMFILES", ""), "Opera\\launcher.exe"),
+                os.path.join(os.environ.get("PROGRAMFILES(X86)", ""), "Opera\\launcher.exe"),
+                os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs\\Opera\\launcher.exe"),
+            ],
+        }
+        
+        # Get list of possible paths for this browser
+        possible_paths = browser_paths.get(browser_name, [])
+        
+        # Check each path and return first that exists
+        for path in possible_paths:
+            if os.path.isfile(path):
+                return path
+        
+        return None
+    
+    def is_known_app_or_browser(self, app_name: str) -> bool:
+        """
+        Check if target is a known application or browser
+        Used to prioritize app launch over file search
+        """
+        app_name_lower = app_name.lower().strip()
+        
+        # Check builtins first
+        if self._resolve_builtin(app_name_lower):
+            return True
+        
+        # Browser name mappings for detection
+        browser_keywords = {
+            "chrome": ["chrome", "google chrome"],
+            "edge": ["edge", "microsoft edge", "browser"],
+            "firefox": ["firefox", "mozilla firefox"],
+            "brave": ["brave", "brave browser"],
+            "opera": ["opera"],
+        }
+        
+        # Check if input matches any browser keyword
+        for browser_name, keywords in browser_keywords.items():
+            if app_name_lower in keywords:
+                return True
+        
+        # Check UWP apps (dynamically discovered)
+        uwp_index = self._get_uwp_index()
+        matched_uwp = self._fuzzy_match(app_name_lower, list(uwp_index.keys()))
+        if matched_uwp:
+            return True
+        
+        # Check app index (Start Menu + Install dirs)
+        app_index = self._get_app_index()
+        matched_app = self._fuzzy_match(app_name_lower, list(app_index.keys()))
+        if matched_app:
+            return True
+        
+        # Common application keywords that should trigger app search
+        known_apps = [
+            "vscode", "visual studio code", "code",
+            "sublime", "sublime text",
+            "atom",
+            "discord",
+            "slack",
+            "teams", "microsoft teams",
+            "zoom",
+            "spotify",
+            "steam",
+        ]
+        
+        for known in known_apps:
+            if app_name_lower == known or known in app_name_lower:
+                return True
+        
+        return False
+
     def _resolve_start_menu(self, app_name: str) -> Optional[str]:
         """Search Start Menu shortcuts"""
         start_menu_paths = [
