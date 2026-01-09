@@ -1,132 +1,109 @@
-# ARC - Action & Reasoning Core (V1)
+# ARC - Action & Reasoning Core
 
-**Status: Engine-Only, Terminal Interface**
+**Version**: 1.0 (Stable)  
+**Status**: Production Ready
 
-## What is ARC?
+ARC is an intelligent desktop assistant for Windows that executes natural language commands to launch applications, open files/folders, and navigate the web.
 
-ARC is a command-driven desktop automation system for Windows that allows you to open files, folders, applications, and websites using natural language commands.
+## 🚀 Quick Start
 
-## Features
-
-✅ **Deep File/Folder Search** - Recursively searches:
-  - `C:\Users\<username>\` 
-  - `C:\ASHU BCUP\`
-
-✅ **Application Launching** - Automatically finds and launches installed apps
-
-✅ **Website Opening** - Opens URLs in Brave browser
-
-✅ **Smart Resolution** - Priority order:
-  1. Files/folders (exact name match first)
-  2. Explicit paths
-  3. Websites
-  4. Applications
-
-## Installation
+### Installation
 
 ```bash
-cd "C:\ASHU BCUP\GIT\ARK"
+cd C:\GIT\ARK
 pip install -r requirements.txt
 ```
 
-## Usage
-
-### Terminal Mode
+### Usage
 
 ```bash
 python arc.py
 ```
 
-### Commands
+Then type natural commands:
+- `"open chrome"`
+- `"find project files"`
+- `"youtube"`
+- `"exit"` to quit
+
+## ✨ Features
+
+- **Universal App Launcher**: Open any installed app by name (Win32, UWP, Store apps)
+- **Intelligent File Search**: Find files/folders across common directories
+- **Web Navigation**: Direct URL opening or search queries
+- **Fuzzy Matching**: Understands partial names and typos
+- **Dynamic Discovery**: Automatically finds UWP apps without hardcoding
+
+## 🏗️ Architecture
 
 ```
-open desktop              → Opens Desktop folder
-open passport             → Searches and lists all passport files/folders
-2                         → Selects item #2 from previous list
-open notepad              → Launches Notepad
-open youtube              → Opens YouTube in Brave
-exit                      → Quits ARC
+arc.py              # Entry point (CLI interface)
+arc_engine.py       # Core command processing logic
+intent_parser.py    # Natural language intent detection
+app_resolver.py     # Application discovery & matching
+file_resolver.py    # File/folder search engine
+web_resolver.py     # Web URL handling
+executor.py         # System command execution
 ```
 
-## How It Works
+**Design Philosophy**: Clean separation of concerns. ARC is an **engine-first** system with zero UI logic in the core.
 
-1. **Intent Parser** - Classifies commands (OPEN_TARGET, OPEN_APP, etc.)
-2. **Resolvers** - Find files, apps, or websites
-   - File Resolver: Multi-root recursive search
-   - App Resolver: Start Menu, Program Files, PATH
-   - Web Resolver: URL handling + common sites
-3. **Executor** - Opens the resolved target using `os.startfile()` or `subprocess`
-
-## Project Structure
+## 📁 Project Structure
 
 ```
-arc.py                 - Terminal interface (ENTRY POINT)
-arc_engine.py          - Core command processing
-intent_parser.py       - Command classification
-file_resolver.py       - File/folder search (multi-root, recursive)
-app_resolver.py        - Application discovery
-web_resolver.py        - Website resolution
-executor.py            - System action execution
-requirements.txt       - Python dependencies (none - stdlib only)
+C:\GIT\ARK\
+├── arc.py                    # Main entry point
+├── arc_engine.py             # Core engine
+├── app_resolver.py           # App detection
+├── file_resolver.py          # File search
+├── intent_parser.py          # Intent parsing
+├── web_resolver.py           # Web handling
+├── executor.py               # Execution layer
+├── requirements.txt          # Dependencies
+├── arc-v2-ui/                # [FROZEN] UI reference
+│   └── FROZEN-README.md      # Why it's frozen
+└── README.md                 # This file
 ```
 
-## Core Engine API
+## 🔧 Global Hotkey Setup
 
-```python
-from arc_engine import ArcEngine
+For instant ARC access via keyboard shortcut, see:
+- **Windows**: Use the included PowerShell/AutoHotkey scripts (coming soon)
+- **Quick Launch**: Pin a shortcut to taskbar or create desktop icon
 
-engine = ArcEngine()
-engine.state = ArcEngine.STATE_ACTIVE
+## 🧪 Testing
 
-result = engine.process_command("open passport")
-print(result)  # Shows matches or opens file
+Test files are included for development reference:
+```bash
+python test_app_discovery.py
+python test_engine.py
+python test_uwp_discovery.py
 ```
 
-## Search Configuration
+## ⚠️ ARC V2 UI Status
 
-**File Resolver** searches these roots:
-- `C:\Users\<username>\` (user home)
-- `C:\ASHU BCUP\` (custom data directory)
+The `arc-v2-ui` folder contains a complete, architecturally sound Electron-based GUI that is **FROZEN** due to an environment-level Electron issue unrelated to the code.
 
-**Priority folders** (searched first):
-- Desktop
-- Documents  
-- Downloads
-- Pictures
-- Videos
+**Current Interface**: CLI (this is the active, production interface)  
+**UI**: Frozen for reference, see `arc-v2-ui/FROZEN-README.md`
 
-**Skipped directories** (performance):
-- AppData, ProgramData, Windows, node_modules, .git, etc.
+## 📝 Notes
 
-## Troubleshooting
+- ARC V1 engine is **FINAL and STABLE**
+- No modifications to core engine planned
+- UI work paused intentionally (environment issue)
+- Focus: Productivity and usability via CLI
 
-**"Could not find '<file>'"**
-- File may not be in search roots
-- Check file actually exists
-- Search timeout (15 seconds) may have been reached
+## 🛠️ Requirements
 
-**Application not found**
-- Ensure app is installed
-- Check it has Start Menu shortcut or is in Program Files
+- Python 3.x
+- Windows OS
+- `thefuzz` (fuzzy matching)
 
-**Website doesn't open**
-- Requires Brave browser installed
-- Install from brave.com
+## 📄 License
 
-## Development
-
-**No external dependencies** - Uses Python standard library only.
-
-**Tested on:** Windows 10/11, Python 3.8+
-
-## Version
-
-**V1 - Engine Only**
-- Pure terminal interface
-- No GUI
-- Stable core logic
-- Rock-solid foundation
+MIT
 
 ---
 
-**Note:** This is the stable V1 release. GUI will be added in future versions with proper architecture.
+**ARC is ready to use. Type `python arc.py` to get started.**

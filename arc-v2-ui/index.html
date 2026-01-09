@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ARC V2</title>
+</head>
+<body>
+  <!-- Background ambient layer -->
+  <canvas id="background-canvas"></canvas>
+  
+  <!-- ARC Core -->
+  <div class="core-container">
+    <!-- Outer ring -->
+    <div class="ring outer-ring"></div>
+    
+    <!-- Inner ring -->
+    <div class="ring inner-ring"></div>
+    
+    <!-- Core symbol -->
+    <div class="arc-core">
+      <span class="core-symbol">A</span>
+    </div>
+  </div>
+  
+  <!-- Command input -->
+  <div class="input-container">
+    <div class="input-wrapper">
+      <span class="prompt">&gt;</span>
+      <input type="text" id="command-input" placeholder="command" autocomplete="off" spellcheck="false">
+    </div>
+  </div>
+  
+  <!-- Status display -->
+  <div class="status-container">
+    <div id="status-text" class="status-text"></div>
+  </div>
+  
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

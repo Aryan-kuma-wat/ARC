@@ -58,11 +58,15 @@ class Executor:
             Tuple of (success, message)
         """
         try:
-            os.startfile(file_path)
-            
+            # Check if target is a folder BEFORE opening
             if os.path.isdir(file_path):
+                # For folders: use explorer.exe to bring window to foreground
+                # This ensures File Explorer opens visibly, not in background
+                subprocess.Popen(["explorer", file_path], shell=False)
                 return True, f"Opened folder"
             else:
+                # For files: use os.startfile (opens with default application)
+                os.startfile(file_path)
                 return True, f"Opened file"
         except Exception as e:
             return False, f"Failed to open: {str(e)}"

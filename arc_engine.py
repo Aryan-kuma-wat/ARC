@@ -4,11 +4,13 @@ Manages state, orchestrates intent parsing, resolution, and execution
 """
 
 import os
+import time
 from intent_parser import IntentParser
 from app_resolver import AppResolver
 from file_resolver import FileResolver
 from web_resolver import WebResolver
 from executor import Executor
+from chain_parser import ChainParser
 
 
 class ArcEngine:
@@ -30,7 +32,27 @@ class ArcEngine:
         Process a user command and return response
         
         Args:
-            command: User input string
+            command: User input string (may be chained)
+            
+        Returns:
+            Response message
+        """
+        # Parse command into action chain
+        actions = ChainParser.parse_chain(command)
+        
+        # Single action (original behavior)
+        if len(actions) == 1:
+            return self._execute_single_action(actions[0])
+        
+        # Multi-action chain
+        return self._execute_action_chain(actions)
+    
+    def _execute_single_action(self, command: str) -> str:
+        """
+        Execute a single action and return response
+        
+        Args:
+            command: Single command string
             
         Returns:
             Response message
@@ -64,6 +86,16 @@ class ArcEngine:
             if entity and entity.isdigit():
                 return self._handle_selection(int(entity))
         
+        # Handle contextual actions (for chaining)
+        if intent == IntentParser.INTENT_CREATE_NEW_FILE:
+            return self._handle_create_new_file()
+        
+        if intent == IntentParser.INTENT_NEW_TAB:
+            return self._handle_new_tab()
+        
+        if intent == IntentParser.INTENT_CLOSE:
+            return self._handle_close_window()
+        
         # Handle different intent types with CORRECT PRIORITY
         if intent == IntentParser.INTENT_OPEN_TARGET:
             # Ambiguous target - try multiple strategies in priority order
@@ -80,6 +112,57 @@ class ArcEngine:
         
         # Unknown intent
         return "I didn't understand that command. Try 'open [app/file/website]' or type 'exit' to quit."
+    
+    def _execute_action_chain(self, actions: list) -> str:
+        """
+        Execute multiple actions sequentially with feedback
+        
+        Args:
+            actions: List of action strings
+            
+        Returns:
+            Final status message
+        """
+        results = []
+        total_actions = len(actions)
+        
+        for i, action in enumerate(actions, 1):
+            # Provide step feedback
+            step_msg = f"[Step {i}/{total_actions}] {action}"
+            print(step_msg)
+            
+            # Execute action
+            result = self._execute_single_action(action)
+            results.append((action, result))
+            
+            # Check for failures
+            if any(keyword in result.lower() for keyword in ["failed", "error", "didn't understand", "not found"]):
+                # Partial failure
+                return self._format_partial_failure(results, total_actions)
+            
+            # Small delay between actions for UI stability
+            if i < total_actions:
+                time.sleep(0.5)
+        
+        # All actions succeeded
+        return self._format_chain_success(results)
+    
+    def _format_chain_success(self, results: list) -> str:
+        """Format successful chain execution message"""
+        total = len(results)
+        summary = f"\n[SUCCESS] Completed {total} action{'s' if total > 1 else ''} successfully"
+        return summary
+    
+    def _format_partial_failure(self, results: list, total: int) -> str:
+        """Format partial chain failure message"""
+        completed = len(results) - 1  # Last one failed
+        failed_action, failed_msg = results[-1]
+        
+        summary = f"\n[WARNING] Chain stopped at step {len(results)} of {total}\n"
+        summary += f"Completed: {completed} action{'s' if completed != 1 else ''}\n"
+        summary += f"Failed: {failed_action}\n"
+        summary += f"Reason: {failed_msg}"
+        return summary
     
     def _handle_open_target(self, target: str) -> str:
         """
@@ -246,6 +329,39 @@ class ArcEngine:
             return f"Opening {website_ref} in Brave..."
         else:
             return f"Error opening website: {message}"
+    
+    def _handle_create_new_file(self) -> str:
+        """Handle 'create new file' contextual action"""
+        try:
+            import pyautogui
+            pyautogui.hotkey('ctrl', 'n')
+            return "Triggered 'New File' (Ctrl+N)"
+        except ImportError:
+            return "Error: pyautogui not installed. Run: pip install pyautogui"
+        except Exception as e:
+            return f"Error triggering new file: {str(e)}"
+    
+    def _handle_new_tab(self) -> str:
+        """Handle 'new tab' contextual action"""
+        try:
+            import pyautogui
+            pyautogui.hotkey('ctrl', 't')
+            return "Triggered 'New Tab' (Ctrl+T)"
+        except ImportError:
+            return "Error: pyautogui not installed. Run: pip install pyautogui"
+        except Exception as e:
+            return f"Error triggering new tab: {str(e)}"
+    
+    def _handle_close_window(self) -> str:
+        """Handle 'close' contextual action"""
+        try:
+            import pyautogui
+            pyautogui.hotkey('alt', 'f4')
+            return "Triggered 'Close Window' (Alt+F4)"
+        except ImportError:
+            return "Error: pyautogui not installed. Run: pip install pyautogui"
+        except Exception as e:
+            return f"Error triggering close: {str(e)}"
     
     def is_active(self) -> bool:
         """Check if ARC is active"""

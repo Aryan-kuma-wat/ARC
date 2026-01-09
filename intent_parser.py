@@ -17,6 +17,12 @@ class IntentParser:
     INTENT_OPEN_APP = "OPEN_APP"
     INTENT_OPEN_FILE = "OPEN_FILE"
     INTENT_OPEN_WEBSITE = "OPEN_WEBSITE"
+    
+    # Contextual intents (for command chaining)
+    INTENT_CREATE_NEW_FILE = "CREATE_NEW_FILE"
+    INTENT_NEW_TAB = "NEW_TAB"
+    INTENT_CLOSE = "CLOSE"
+    
     INTENT_UNKNOWN = "UNKNOWN"
     
     def __init__(self):
@@ -61,6 +67,20 @@ class IntentParser:
             return self.INTENT_UNKNOWN, None
         
         command = command.strip().lower()
+        
+        # Check for contextual actions (for command chaining)
+        # These are actions that typically follow an "open" command
+        if "create new file" in command or "new file" in command:
+            return self.INTENT_CREATE_NEW_FILE, None
+        
+        if "new document" in command:
+            return self.INTENT_CREATE_NEW_FILE, None
+        
+        if "new tab" in command:
+            return self.INTENT_NEW_TAB, None
+        
+        if command == "close" or command == "close it":
+            return self.INTENT_CLOSE, None
         
         # Check for activation
         if command in self.activate_keywords:
