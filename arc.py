@@ -25,7 +25,7 @@ def main():
     while True:
         try:
             # Get command from user
-            command = input("→ ").strip()
+            command = input("> ").strip()
             
             if not command:
                 continue

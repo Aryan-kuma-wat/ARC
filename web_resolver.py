@@ -95,6 +95,20 @@ class WebResolver:
         # Default: assume it's a search query or domain, add .com and https://
         return f"https://{website_ref}.com"
     
+    def resolve_with_browser(self, website_ref: str, browser_path: str) -> Tuple[Optional[str], Optional[str]]:
+        """
+        Resolve website URL and use specified browser (for command chaining)
+        
+        Args:
+            website_ref: Website name or URL
+            browser_path: Explicit browser executable path
+        
+        Returns:
+            Tuple of (url, browser_path)
+        """
+        url = self._resolve_url(website_ref)
+        return (url, browser_path)
+    
     def is_brave_available(self) -> bool:
         """Check if Brave browser is available"""
         return self.brave_path is not None

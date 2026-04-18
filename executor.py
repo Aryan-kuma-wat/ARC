@@ -71,19 +71,21 @@ class Executor:
         except Exception as e:
             return False, f"Failed to open: {str(e)}"
     
-    def execute_website(self, url: str, brave_path: str) -> Tuple[bool, str]:
+    def execute_website(self, url: str, browser_path: str) -> Tuple[bool, str]:
         """
-        Open a website in Brave browser
+        Open a website in specified browser
         
         Args:
             url: URL to open
-            brave_path: Path to Brave executable
+            browser_path: Path to browser executable
             
         Returns:
             Tuple of (success, message)
         """
         try:
-            subprocess.Popen([brave_path, url])
-            return True, f"Opened in Brave"
+            # Use --new-window flag to force browser to open URL directly
+            # This prevents the browser from delegating to the system default browser
+            subprocess.Popen([browser_path, "--new-window", url])
+            return True, f"Opened in browser"
         except Exception as e:
             return False, f"Failed to open website: {str(e)}"

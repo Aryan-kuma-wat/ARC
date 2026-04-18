@@ -1,0 +1,312 @@
+"""
+Application Closer for ARC Desktop Chatbot
+Handles graceful closing of Windows applications with window-focus safety
+"""
+
+import time
+import subprocess
+import os
+from typing import Optional, List, Tuple
+
+
+class AppCloser:
+    """Close Windows applications gracefully with focus-safety"""
+    
+    def __init__(self):
+        # Common app name to process name mappings
+        self.process_name_map = {
+            # Browsers
+            'chrome': 'chrome.exe',
+            'google chrome': 'chrome.exe',
+            'edge': 'msedge.exe',
+            'microsoft edge': 'msedge.exe',
+            'firefox': 'firefox.exe',
+            'brave': 'brave.exe',
+            'opera': 'opera.exe',
+            
+            # Microsoft Office
+            'word': 'WINWORD.EXE',
+            'excel': 'EXCEL.EXE',
+            'powerpoint': 'POWERPNT.EXE',
+            'outlook': 'OUTLOOK.EXE',
+            'onenote': 'ONENOTE.EXE',
+            
+            # Common apps
+            'notepad': 'notepad.exe',
+            'calculator': 'CalculatorApp.exe',
+            'paint': 'mspaint.exe',
+            'vscode': 'Code.exe',
+            'vs code': 'Code.exe',
+            'visual studio code': 'Code.exe',
+            'spotify': 'Spotify.exe',
+            'discord': 'Discord.exe',
+            'teams': 'Teams.exe',
+            'slack': 'slack.exe',
+            'zoom': 'Zoom.exe',
+            'vlc': 'vlc.exe',
+            'obs': 'obs64.exe',
+            'obs studio': 'obs64.exe',
+        }
+        
+        # Controller process exclusions - NEVER close these
+        self.controller_processes = [
+            'python.exe',
+            'pythonw.exe',
+            'cmd.exe',
+            'powershell.exe',
+            'WindowsTerminal.exe',
+            'conhost.exe'
+        ]
+    
+    def close_app(self, app_name: str) -> Tuple[bool, str]:
+        """
+        Close an application with window-focus safety
+        
+        This is the primary close method that uses Windows API for safe targeting.
+        Falls back to taskkill if Windows API is unavailable.
+        
+        SAFETY PROTOCOL:
+        1. Find target application window by process name
+        2. Verify target is NOT the ARC controller process
+        3. Focus the target window
+        4. Verify focus succeeded
+        5. Send close signal only if all checks pass
+        
+        Args:
+            app_name: Name of the application (e.g., "chrome", "word")
+            
+        Returns:
+            Tuple of (success, message)
+        """
+        # Try window-safe close first
+        try:
+            import win32gui
+            import win32process
+            import pyautogui
+            
+            return self._close_app_window_safe(app_name)
+        except ImportError:
+            # Fall back to taskkill if pywin32 not available
+            return self._close_app_taskkill(app_name)
+    
+    def _close_app_window_safe(self, app_name: str) -> Tuple[bool, str]:
+        """
+        Close application using window-safe focus targeting with Windows API
+        
+        Args:
+            app_name: Name of the application
+            
+        Returns:
+            Tuple of (success, message)
+        """
+        import win32gui
+        import win32process
+        import pyautogui
+        
+        # Resolve app name to process name
+        process_name = self._resolve_process_name(app_name)
+        
+        # Check if process is running
+        if not self.is_process_running(process_name):
+            return False, f"{app_name.title()} is not running."
+        
+        # SAFETY: Never close controller processes
+        for controller_proc in self.controller_processes:
+            if process_name.lower() == controller_proc.lower():
+                return False, f"Safety abort: Cannot close system process ({process_name})."
+        
+        # Get controller (ARC) process ID to exclude it
+        controller_pid = os.getpid()
+        
+        # Find all windows for the target process
+        target_windows = []
+        
+        def enum_callback(hwnd, _):
+            """Callback to enumerate windows and find target"""
+            if win32gui.IsWindowVisible(hwnd):
+                try:
+                    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                    
+                    # Get process name for this window
+                    result = subprocess.run(
+                        ['tasklist', '/FI', f'PID eq {pid}', '/FO', 'CSV', '/NH'],
+                        capture_output=True,
+                        text=True,
+                        timeout=1
+                    )
+                    
+                    if process_name.lower() in result.stdout.lower():
+                        # This is a window of the target process
+                        # CRITICAL SAFETY: Exclude controller process
+                        if pid != controller_pid:
+                            window_title = win32gui.GetWindowText(hwnd)
+                            target_windows.append((hwnd, pid, window_title))
+                except:
+                    pass
+            return True
+        
+        # Enumerate all windows
+        try:
+            win32gui.EnumWindows(enum_callback, None)
+        except Exception as e:
+            return False, f"Error finding {app_name} window: {str(e)}"
+        
+        if not target_windows:
+            # Process is running but no visible windows found
+            # This can happen with background apps or system apps
+            # Fall back to taskkill method
+            return self._close_app_taskkill(app_name)
+        
+        # Get the first visible window (usually the main window)
+        target_hwnd, target_pid, window_title = target_windows[0]
+        
+        # SAFETY CHECK: Verify target is not controller
+        if target_pid == controller_pid:
+            return False, "Safety abort: Cannot close ARC controller process."
+        
+        # Activate the target window to bring it to foreground
+        try:
+            win32gui.SetForegroundWindow(target_hwnd)
+            time.sleep(0.4)  # Give time for window activation
+        except Exception as e:
+            # Some windows can't be brought to foreground programmatically
+            # Fall back to taskkill
+            return self._close_app_taskkill(app_name)
+        
+        # Verify focus succeeded
+        try:
+            focused_hwnd = win32gui.GetForegroundWindow()
+            if focused_hwnd != target_hwnd:
+                # Focus verification failed - try taskkill instead
+                return self._close_app_taskkill(app_name)
+        except:
+            # Can't verify focus - use taskkill for safety
+            return self._close_app_taskkill(app_name)
+        
+        # SAFE TO CLOSE: Target window is in foreground and verified
+        try:
+            # Send Alt+F4 to close the focused window
+            pyautogui.hotkey('alt', 'f4')
+            time.sleep(0.5)
+            
+            # Check if process closed
+            if not self.is_process_running(process_name):
+                return True, f"Closed {app_name}."
+            else:
+                # Still running - may have save dialog or multiple windows
+                return True, f"Close request sent to {app_name}. (May require saving changes)"
+                
+        except Exception as e:
+            return False, f"Error sending close signal: {str(e)}"
+    
+    def _close_app_taskkill(self, app_name: str) -> Tuple[bool, str]:
+        """
+        Close application using taskkill (fallback method)
+        
+        This is safer than Alt+F4 for background apps since it targets
+        the process directly instead of relying on window focus.
+        
+        Args:
+            app_name: Name of the application
+            
+        Returns:
+            Tuple of (success, message)
+        """
+        # Resolve app name to process name
+        process_name = self._resolve_process_name(app_name)
+        
+        # Check if process is running
+        if not self.is_process_running(process_name):
+            return False, f"{app_name.title()} is not running."
+        
+        # SAFETY: Never close controller processes
+        controller_pid = os.getpid()
+        for controller_proc in self.controller_processes:
+            if process_name.lower() == controller_proc.lower():
+                return False, f"Safety abort: Cannot close system process ({process_name})."
+        
+        # Try to close gracefully using taskkill
+        try:
+            # Use taskkill with /IM flag to close by image name
+            # We use the graceful close option first (without /F)
+            result = subprocess.run(
+                ['taskkill', '/IM', process_name],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            
+            # Wait a moment for the process to close
+            time.sleep(0.5)
+            
+            # Verify the process closed
+            if not self.is_process_running(process_name):
+                return True, f"Closed {app_name}."
+            else:
+                # If still running, it might have unsaved changes
+                return True, f"Close request sent to {app_name}. (May require saving changes)"
+                
+        except subprocess.TimeoutExpired:
+            return False, f"Timeout while closing {app_name}."
+        except Exception as e:
+            return False, f"Error closing {app_name}: {str(e)}"
+    
+    def is_process_running(self, process_name: str) -> bool:
+        """
+        Check if a process is currently running
+        
+        Args:
+            process_name: Name of the process (e.g., "chrome.exe")
+            
+        Returns:
+            True if process is running, False otherwise
+        """
+        try:
+            # Use tasklist to check if process exists
+            result = subprocess.run(
+                ['tasklist', '/FI', f'IMAGENAME eq {process_name}'],
+                capture_output=True,
+                text=True,
+                timeout=3
+            )
+            
+            # If process is running, its name will appear in the output
+            return process_name.lower() in result.stdout.lower()
+            
+        except Exception:
+            return False
+    
+    def _resolve_process_name(self, app_name: str) -> str:
+        """
+        Resolve app name to process name
+        
+        Args:
+            app_name: User-friendly app name (e.g., "chrome")
+            
+        Returns:
+            Process name (e.g., "chrome.exe")
+        """
+        app_name_lower = app_name.lower().strip()
+        
+        # Check if it's in our mapping
+        if app_name_lower in self.process_name_map:
+            return self.process_name_map[app_name_lower]
+        
+        # If not in map, assume it's already a process name or try adding .exe
+        if app_name_lower.endswith('.exe'):
+            return app_name_lower
+        else:
+            return f"{app_name_lower}.exe"
+    
+    def resolve_app_name_to_process(self, app_name: str) -> Optional[str]:
+        """
+        Public method to resolve app name to process name
+        Used by ArcEngine for context tracking
+        
+        Args:
+            app_name: User-friendly app name
+            
+        Returns:
+            Process name or None
+        """
+        return self._resolve_process_name(app_name)
