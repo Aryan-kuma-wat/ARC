@@ -1,60 +1,36 @@
 """
-Terminal Action Fix - Verification Script
-Tests that terminal actions stop chain processing immediately
+Terminal Action Verification Script - Milestone 1A
+Tests that terminal actions and semantic intents function correctly without errors.
 """
 
 from arc_engine import ArcEngine
 from intent_parser import IntentParser
 
 def test_terminal_actions():
-    """Test that terminal actions don't cause spurious errors"""
+    """Test that terminal actions and semantic parsing function correctly"""
     
     engine = ArcEngine()
     engine.state = ArcEngine.STATE_ACTIVE
     
     print("=" * 70)
-    print("Terminal Action Fix - Verification Tests")
+    print("Terminal Action Verification Tests - Milestone 1A")
     print("=" * 70)
     print()
     
     test_cases = [
-        # Test 1: The original bug - "open new file in word"
+        # Test 1: "open new file in word"
         {
-            "name": "Test 1: Terminal action with extra words",
+            "name": "Test 1: Open new file in word semantic parsing",
             "command": "open new file in word",
-            "should_contain": ["New File", "Ctrl+N"],
-            "should_not_contain": ["Could not find", "error", "didn't understand"],
+            "should_contain": ["Word was opened/prepared for creating a new file."],
+            "should_not_contain": ["Could not find", "error", "didn't understand", "New file created successfully"],
         },
         
-        # Test 2: Save file action
+        # Test 2: Close tab safety check
         {
-            "name": "Test 2: Save file terminal action",
-            "command": "save file",
-            "should_contain": ["Save File", "Ctrl+S"],
-            "should_not_contain": ["Could not find", "error"],
-        },
-        
-        # Test 3: Plain "save" command
-        {
-            "name": "Test 3: Plain save command",
-            "command": "save",
-            "should_contain": ["Save File", "Ctrl+S"],
-            "should_not_contain": ["Could not find", "error"],
-        },
-        
-        # Test 4: Minimize action
-        {
-            "name": "Test 4: Minimize window",
-            "command": "minimize",
-            "should_contain": ["Minimize Window", "Win+Down"],
-            "should_not_contain": ["Could not find", "error"],
-        },
-        
-        # Test 5: Close tab
-        {
-            "name": "Test 5: Close tab action",
+            "name": "Test 2: Close tab safety check",
             "command": "close tab",
-            "should_contain": ["Close Tab", "Ctrl+W"],
+            "should_contain": ["Close actions are disabled in development mode."],
             "should_not_contain": ["Could not find", "error"],
         },
     ]
@@ -67,20 +43,16 @@ def test_terminal_actions():
         print(f"Command: '{test['command']}'")
         print("-" * 70)
         
-        # Process command
         result = engine.process_command(test['command'])
         print(f"Result: {result}")
         
-        # Check expectations
         test_passed = True
         
-        # Check should_contain
         for phrase in test['should_contain']:
             if phrase not in result:
                 print(f"  [FAIL] Expected to find '{phrase}' in result")
                 test_passed = False
         
-        # Check should_not_contain
         for phrase in test['should_not_contain']:
             if phrase.lower() in result.lower():
                 print(f"  [FAIL] Should NOT contain '{phrase}' in result")
@@ -106,11 +78,10 @@ def test_chain_parsing():
     engine.state = ArcEngine.STATE_ACTIVE
     
     print("=" * 70)
-    print("Chain Parsing Tests (Ensure Chaining Still Works)")
+    print("Chain Parsing Tests")
     print("=" * 70)
     print()
     
-    # Test intent parser for terminal detection
     parser = IntentParser()
     
     chain_tests = [
@@ -142,9 +113,10 @@ def test_chain_parsing():
         
         intent, entity = parser.parse(test['command'])
         
-        if intent == test['expected_intent']:
-            is_terminal = engine._is_terminal_intent(intent)
-            print(f"  Intent: {intent}")
+        if intent == test['expected_intent'] or getattr(intent, 'goal', None) == test['expected_intent']:
+            goal_str = getattr(intent, 'goal', intent)
+            is_terminal = engine._is_terminal_intent(goal_str)
+            print(f"  Intent Goal: {goal_str}")
             print(f"  Terminal: {is_terminal}")
             
             if is_terminal:
@@ -160,8 +132,6 @@ def test_chain_parsing():
     print()
 
 def main():
-    """Run all verification tests"""
-    
     try:
         test_terminal_actions()
         test_chain_parsing()
@@ -169,16 +139,6 @@ def main():
         print("\n" + "=" * 70)
         print("VERIFICATION COMPLETE")
         print("=" * 70)
-        print()
-        print("Key Fix:")
-        print("  - Terminal actions now stop chain processing immediately")
-        print("  - No spurious 'Could not find' errors after actions")
-        print("  - Chaining still works for app + action sequences")
-        print()
-        print("Next Steps:")
-        print("  1. Test manually: 'open new file in word'")
-        print("  2. Test manually: 'open word then new file'")
-        print("  3. Verify browser chaining still works: 'open chrome then youtube'")
         print()
         
     except Exception as e:

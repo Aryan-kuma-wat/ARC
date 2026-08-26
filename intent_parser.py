@@ -1,16 +1,17 @@
 """
-Intent Parser for ARC Desktop Chatbot
-Handles natural language understanding and command classification
+Intent Parser for ARC Desktop Chatbot - Milestone 1A
+Handles natural language understanding and structured Intent extraction.
 """
 
 import re
 from typing import Dict, Tuple, Optional
+from models import Intent
 
 
 class IntentParser:
-    """Parse user commands and extract intent with entities"""
+    """Parse user commands and extract structured Intent objects"""
     
-    # Intent types
+    # Intent types (String constants preserved for backward compatibility)
     INTENT_ACTIVATE = "ACTIVATE"
     INTENT_EXIT = "EXIT"
     INTENT_OPEN_TARGET = "OPEN_TARGET"  # Ambiguous target - could be file/folder/app
@@ -18,11 +19,11 @@ class IntentParser:
     INTENT_OPEN_FILE = "OPEN_FILE"
     INTENT_OPEN_WEBSITE = "OPEN_WEBSITE"
     
-    # Contextual intents (for command chaining)
+    # Contextual intents
     INTENT_CREATE_NEW_FILE = "CREATE_NEW_FILE"
     INTENT_NEW_TAB = "NEW_TAB"
-    INTENT_CLOSE = "CLOSE"  # Close active window (Alt+F4)
-    INTENT_CLOSE_APP = "CLOSE_APP"  # Close specific application by name
+    INTENT_CLOSE = "CLOSE"
+    INTENT_CLOSE_APP = "CLOSE_APP"
     
     # Additional terminal action intents
     INTENT_SAVE_FILE = "SAVE_FILE"
@@ -49,6 +50,12 @@ class IntentParser:
         # Action keywords
         self.action_keywords = ["open", "launch", "start", "run", "execute", "show", "goto", "go to", "visit"]
         
+        # Known web browsers for "in <browser>" classification
+        self.known_browsers = [
+            "chrome", "google chrome", "edge", "microsoft edge", "firefox", 
+            "mozilla firefox", "brave", "brave browser", "opera", "browser"
+        ]
+        
         # Common file extensions
         self.file_extensions = [
             ".txt", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
@@ -66,161 +73,165 @@ class IntentParser:
         self.url_pattern = re.compile(
             r'(https?://|www\.|[a-zA-Z0-9-]+\.(com|org|net|edu|gov|io|co|ai|dev))'
         )
-    
-    def parse(self, command: str) -> Tuple[str, Optional[str]]:
+
+    def parse(self, command: str) -> Intent:
         """
-        Parse a command and return (intent, entity)
+        Parse a command and return a structured Intent object.
         
         Args:
-            command: User input string
+            command: Raw user input string
             
         Returns:
-            Tuple of (intent_type, extracted_entity)
+            Structured Intent instance
         """
-        if not command or not command.strip():
-            return self.INTENT_UNKNOWN, None
+        raw_cmd = command or ""
+        if not raw_cmd.strip():
+            return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
         
-        command = command.strip().lower()
+        normalized = raw_cmd.strip().lower()
         
-        # CRITICAL: Check for action keywords (like "open", "launch") FIRST
-        # This prevents terminal action patterns from incorrectly matching
-        # commands like "open new file in word"
+        # Check if command starts with an action keyword ("open", "launch", etc.)
+        starts_with_action = any(normalized.startswith(action + " ") for action in self.action_keywords)
         
-        # First, check if command starts with an action keyword
-        starts_with_action = False
-        for action in self.action_keywords:
-            if command.startswith(action + " "):
-                starts_with_action = True
-                break
-        
-        # Only check for terminal actions if command does NOT start with "open/launch/etc"
-        # OR if this is being called during chain processing (where each segment is standalone)
+        # Terminal / contextual actions (only checked if not starting with action keyword)
         if not starts_with_action:
-            # Check for contextual actions (for command chaining)
-            # These are standalone terminal actions
+            if "create new file" in normalized or "new file" in normalized or "new document" in normalized:
+                return Intent(
+                    goal=self.INTENT_CREATE_NEW_FILE,
+                    entities={"item": "new file"},
+                    required_actions=["create_file_prepare"],
+                    raw_command=raw_cmd
+                )
             
-            # New file / Create document
-            if "create new file" in command or "new file" in command:
-                return self.INTENT_CREATE_NEW_FILE, None
+            if "save file" in normalized or "save document" in normalized or normalized in ["save", "save it"]:
+                return Intent(
+                    goal=self.INTENT_SAVE_FILE,
+                    entities={"item": "file"},
+                    required_actions=["shortcut"],
+                    raw_command=raw_cmd
+                )
             
-            if "new document" in command:
-                return self.INTENT_CREATE_NEW_FILE, None
-            
-            # Save file
-            if "save file" in command or "save document" in command:
-                return self.INTENT_SAVE_FILE, None
-            
-            if command == "save" or command == "save it":
-                return self.INTENT_SAVE_FILE, None
-            
-            # Window management
-            if "minimize" in command:
-                return self.INTENT_MINIMIZE, None
-            
-            if "maximize" in command or "fullscreen" in command:
-                return self.INTENT_MAXIMIZE, None
-            
-            if command == "close" or command == "close it" or command == "close window":
-                return self.INTENT_CLOSE, None
-            
-            # Clipboard operations
-            if command == "copy" or command == "copy this":
-                return self.INTENT_COPY, None
-            
-            if command == "paste" or command == "paste here":
-                return self.INTENT_PASTE, None
-            
-            # Edit operations
-            if command == "undo":
-                return self.INTENT_UNDO, None
-            
-            if command == "redo":
-                return self.INTENT_REDO, None
-            
-            # Tab operations
-            if "new tab" in command:
-                return self.INTENT_NEW_TAB, None
-            
-            if "close tab" in command:
-                return self.INTENT_CLOSE_TAB, None
-        
-        # Check for "close <app_name>" pattern (e.g., "close chrome", "close word")
-        # Must come BEFORE exit keywords check to avoid conflict with "close"
-        if command.startswith("close "):
-            app_name = command[6:].strip()  # Extract everything after "close "
-            if app_name:  # Make sure there's an app name
-                return self.INTENT_CLOSE_APP, app_name
-        
+            if "minimize" in normalized:
+                return Intent(goal=self.INTENT_MINIMIZE, raw_command=raw_cmd)
+            if "maximize" in normalized or "fullscreen" in normalized:
+                return Intent(goal=self.INTENT_MAXIMIZE, raw_command=raw_cmd)
+            if normalized in ["close", "close it", "close window"]:
+                return Intent(goal=self.INTENT_CLOSE, raw_command=raw_cmd)
+            if normalized in ["copy", "copy this"]:
+                return Intent(goal=self.INTENT_COPY, raw_command=raw_cmd)
+            if normalized in ["paste", "paste here"]:
+                return Intent(goal=self.INTENT_PASTE, raw_command=raw_cmd)
+            if normalized == "undo":
+                return Intent(goal=self.INTENT_UNDO, raw_command=raw_cmd)
+            if normalized == "redo":
+                return Intent(goal=self.INTENT_REDO, raw_command=raw_cmd)
+            if "new tab" in normalized:
+                return Intent(goal=self.INTENT_NEW_TAB, raw_command=raw_cmd)
+            if "close tab" in normalized:
+                return Intent(goal=self.INTENT_CLOSE_TAB, raw_command=raw_cmd)
+
+        # Check for "close <app_name>" pattern (e.g. "close chrome", "close word")
+        if normalized.startswith("close "):
+            app_name = normalized[6:].strip()
+            if app_name:
+                return Intent(
+                    goal=self.INTENT_CLOSE_APP,
+                    entities={"target_app": app_name, "target": app_name},
+                    required_actions=["app_close"],
+                    raw_command=raw_cmd
+                )
+
         # Check for activation
-        if command in self.activate_keywords:
-            return self.INTENT_ACTIVATE, None
+        if normalized in self.activate_keywords:
+            return Intent(goal=self.INTENT_ACTIVATE, raw_command=raw_cmd)
         
         # Check for exit
-        if command in self.exit_keywords:
-            return self.INTENT_EXIT, None
-        
-        # Check for action commands
+        if normalized in self.exit_keywords:
+            return Intent(goal=self.INTENT_EXIT, raw_command=raw_cmd)
+
+        # Check for action commands ("open X", "launch Y")
         for action in self.action_keywords:
-            if command.startswith(action + " ") or command == action:
-                # Extract target (everything after the action keyword)
-                target = command[len(action):].strip()
-                
+            if normalized.startswith(action + " ") or normalized == action:
+                target = normalized[len(action):].strip()
                 if not target:
-                    return self.INTENT_UNKNOWN, None
+                    return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
                 
-                # Check for "open X in Y" pattern (e.g., "open youtube in edge")
-                # This allows direct browser specification without chaining
+                # Handle "open X in Y" pattern with strict semantic browser check
                 if " in " in target:
                     parts = target.split(" in ", 1)
-                    if len(parts) == 2:
-                        website = parts[0].strip()
-                        browser = parts[1].strip()
-                        # Return both as a tuple string "website|browser"
-                        return self.INTENT_OPEN_IN_BROWSER, f"{website}|{browser}"
+                    left_part = parts[0].strip()
+                    right_part = parts[1].strip()
+                    
+                    # SEMANTIC PARSER FIX: Check if right_part is a known browser
+                    if right_part in self.known_browsers:
+                        return Intent(
+                            goal=self.INTENT_OPEN_IN_BROWSER,
+                            entities={
+                                "website": left_part,
+                                "browser": right_part,
+                                "target": f"{left_part}|{right_part}"
+                            },
+                            constraints={"browser_target": True},
+                            required_actions=["web_open"],
+                            raw_command=raw_cmd
+                        )
+                    else:
+                        # Right part is an application (e.g. "word", "notepad")
+                        # E.g., "open new file in word"
+                        is_creation = any(term in left_part for term in ["new file", "new document", "create file"])
+                        goal_type = self.INTENT_CREATE_NEW_FILE if is_creation else self.INTENT_OPEN_TARGET
+                        
+                        return Intent(
+                            goal=goal_type,
+                            entities={
+                                "item": left_part,
+                                "target_app": right_part,
+                                "target": right_part
+                            },
+                            constraints={"browser_target": False},
+                            context={"app": right_part},
+                            required_actions=["create_file_prepare"] if is_creation else ["app_launch"],
+                            raw_command=raw_cmd
+                        )
                 
-                # Determine type of target
-                return self._classify_target(target)
-        
-        # If no action keyword but looks like a target, try to classify
-        return self._classify_target(command)
-    
-    def _classify_target(self, target: str) -> Tuple[str, str]:
-        """
-        Classify what type of target the user wants to access
-        
-        Args:
-            target: The extracted target (app name, path, URL, etc.)
-            
-        Returns:
-            Tuple of (intent_type, target)
-        """
-        # Check if it's a URL or website
+                return self._classify_target_intent(target, raw_cmd)
+
+        return self._classify_target_intent(normalized, raw_cmd)
+
+    def _classify_target_intent(self, target: str, raw_cmd: str) -> Intent:
+        """Classify target string into a structured Intent object"""
         if self._is_website(target):
-            return self.INTENT_OPEN_WEBSITE, target
+            return Intent(
+                goal=self.INTENT_OPEN_WEBSITE,
+                entities={"target": target, "website": target},
+                constraints={"browser_target": True},
+                required_actions=["web_open"],
+                raw_command=raw_cmd
+            )
         
-        # Check if it's a file path (contains extension or path separators)
-        if self._is_file_path(target):
-            return self.INTENT_OPEN_FILE, target
+        if self._is_file_path(target) or any(k in target for k in self.directory_keywords) or any(c in target for c in ["\\", "/", ":"]):
+            return Intent(
+                goal=self.INTENT_OPEN_FILE,
+                entities={"target": target, "path_ref": target},
+                constraints={"browser_target": False},
+                required_actions=["file_open"],
+                raw_command=raw_cmd
+            )
         
-        # Check if it's a common directory keyword
-        if any(keyword in target for keyword in self.directory_keywords):
-            return self.INTENT_OPEN_FILE, target
-        
-        # Check if it looks like a path (contains \ or /)
-        if "\\" in target or "/" in target or ":" in target:
-            return self.INTENT_OPEN_FILE, target
-        
-        # Default to OPEN_TARGET (ambiguous - could be file/folder/app)
-        # Let the engine try multiple resolution strategies
-        return self.INTENT_OPEN_TARGET, target
-    
+        # Default to OPEN_TARGET (ambiguous: file/folder/app)
+        return Intent(
+            goal=self.INTENT_OPEN_TARGET,
+            entities={"target": target},
+            constraints={"browser_target": False},
+            required_actions=["open_target_resolution"],
+            raw_command=raw_cmd
+        )
+
     def _is_website(self, target: str) -> bool:
-        """Check if target looks like a website/URL"""
-        # Direct URL patterns
+        """Check if target looks like a website or URL"""
         if self.url_pattern.search(target):
             return True
         
-        # Common website keywords
         website_keywords = [
             "youtube", "google", "facebook", "twitter", "instagram", "github",
             "reddit", "amazon", "netflix", "spotify", "linkedin", "wikipedia"
@@ -228,20 +239,14 @@ class IntentParser:
         
         for keyword in website_keywords:
             if keyword in target and "." not in target:
-                # e.g., "youtube" without extension = website
                 return True
-        
         return False
-    
+
     def _is_file_path(self, target: str) -> bool:
         """Check if target looks like a file path"""
-        # Check for file extensions
         for ext in self.file_extensions:
             if target.endswith(ext):
                 return True
-        
-        # Check for path-like structures
         if any(char in target for char in ["\\", "/", ":"]):
             return True
-        
         return False
