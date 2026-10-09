@@ -3,10 +3,12 @@ Terminal Action Verification Script - Milestone 1A
 Tests that terminal actions and semantic intents function correctly without errors.
 """
 
+from unittest.mock import patch
 from arc_engine import ArcEngine
 from intent_parser import IntentParser
 
-def test_terminal_actions():
+@patch("observer.Observer.is_process_running", return_value=True)
+def test_terminal_actions(mock_obs=None):
     """Test that terminal actions and semantic parsing function correctly"""
     
     engine = ArcEngine()

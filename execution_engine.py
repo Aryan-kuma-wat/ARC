@@ -1,71 +1,137 @@
 """
-ARC Execution Engine - Milestone 1A
-Executes Action Plans, enforces safety risk policies, performs basic observation, and returns ExecutionResult.
+ARC Execution Engine - Milestone 1B
+Executes Action Plans, enforces safety risk policies, orchestrates Observer & Verifier, records ExecutionTrace, and produces ExecutionResult.
 """
 
-from typing import List, Dict, Any
-from models import Plan, ExecutionResult, RiskLevel
+from typing import List, Dict, Any, Optional
+from models import (
+    Plan, ExecutionResult, ExecutionStatus, FailureCategory,
+    RiskLevel, VerificationResult
+)
+from observer import Observer
+from verifier import Verifier
+from trace_logger import TraceLogger
 
 
 class ExecutionEngine:
-    """Orchestrates plan execution, safety checking, and observation reporting"""
+    """Orchestrates plan execution, safety enforcement, state verification, and lifecycle tracing"""
 
-    def __init__(self):
-        pass
+    def __init__(self, observer: Optional[Observer] = None, verifier: Optional[Verifier] = None, trace_logger: Optional[TraceLogger] = None):
+        self.observer = observer or Observer()
+        self.verifier = verifier or Verifier()
+        self.trace_logger = trace_logger or TraceLogger()
 
     def execute_plan(self, plan: Plan) -> ExecutionResult:
         """
-        Execute an Action Plan and return a structured ExecutionResult.
+        Execute an Action Plan, verify expected states, capture traces, and return ExecutionResult.
         
         Args:
             plan: Validated Plan object
             
         Returns:
-            ExecutionResult containing execution status, observations, and messages
+            ExecutionResult containing execution status, verification outcomes, and trace_id
         """
+        raw_cmd = plan.intent.raw_command if plan and plan.intent else ""
+        intent_goal = plan.intent.goal if plan and plan.intent else None
+        action_names = [a.name for a in plan.actions] if plan and plan.actions else []
+        
+        # Start lifecycle trace
+        trace = self.trace_logger.start_trace(raw_cmd, intent_goal, action_names)
+
         if not plan:
-            return ExecutionResult(success=False, message="No plan provided to ExecutionEngine.", error="NullPlan")
+            self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.UNKNOWN)
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                message="No plan provided to ExecutionEngine.",
+                failure_category=FailureCategory.UNKNOWN,
+                error="NullPlan",
+                trace_id=trace.execution_id
+            )
 
         if not plan.is_valid:
+            # Determine if plan validation failed due to safety or parameters
+            val_err = plan.validation_error or "Plan validation failed."
+            if "disabled in development mode" in val_err.lower() or "safety" in val_err.lower():
+                status = ExecutionStatus.BLOCKED
+                category = FailureCategory.SAFETY_BLOCKED
+            else:
+                status = ExecutionStatus.FAILED
+                category = FailureCategory.ACTION_VALIDATION_FAILED
+
+            self.trace_logger.end_trace(trace.execution_id, status, category)
             return ExecutionResult(
-                success=False,
-                message=plan.validation_error or "Plan validation failed.",
-                error=plan.validation_error or "ValidationError"
+                status=status,
+                message=val_err,
+                failure_category=category,
+                error=val_err,
+                trace_id=trace.execution_id
             )
 
         if not plan.actions:
             # Special system intents like ACTIVATE or EXIT with no actions
-            goal = plan.intent.goal if plan.intent else ""
-            if goal == "ACTIVATE":
-                return ExecutionResult(success=True, message="ARC online. Awaiting commands.")
-            elif goal == "EXIT":
-                return ExecutionResult(success=True, message="Shutting down. Goodbye.")
-            else:
+            if intent_goal == "ACTIVATE":
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.SUCCESS, None)
                 return ExecutionResult(
-                    success=False,
+                    status=ExecutionStatus.SUCCESS,
+                    message="ARC online. Awaiting commands.",
+                    trace_id=trace.execution_id
+                )
+            elif intent_goal == "EXIT":
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.SUCCESS, None)
+                return ExecutionResult(
+                    status=ExecutionStatus.SUCCESS,
+                    message="Shutting down. Goodbye.",
+                    trace_id=trace.execution_id
+                )
+            else:
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+                return ExecutionResult(
+                    status=ExecutionStatus.FAILED,
                     message="I didn't understand that command. Try 'open [app/file/website]' or type 'exit' to quit.",
-                    error="NoActionsFound"
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    error="NoActionsFound",
+                    trace_id=trace.execution_id
                 )
 
         action_results: List[Dict[str, Any]] = []
         observations: List[Dict[str, Any]] = []
+        verification_results: List[VerificationResult] = []
 
         for action in plan.actions:
             # Pre-execution validation check
             valid, val_msg = action.validate()
             if not valid:
+                if "disabled in development mode" in val_msg.lower() or "safety" in val_msg.lower():
+                    status = ExecutionStatus.BLOCKED
+                    category = FailureCategory.SAFETY_BLOCKED
+                else:
+                    status = ExecutionStatus.FAILED
+                    category = FailureCategory.ACTION_VALIDATION_FAILED
+
+                self.trace_logger.end_trace(trace.execution_id, status, category)
                 return ExecutionResult(
-                    success=False,
+                    status=status,
                     message=val_msg,
+                    failure_category=category,
                     action_results=action_results,
                     observations=observations,
-                    error="ActionValidationFailed"
+                    verification_results=verification_results,
+                    error=val_msg,
+                    trace_id=trace.execution_id
                 )
 
-            # Safety Risk Enforcement Check
-            if action.risk_level == RiskLevel.HIGH:
-                # E.g. Check for close app safety in controller mode
-                pass
+            # Safety Risk Level Policy Check
+            if action.risk_level == RiskLevel.HIGH and "disabled in development mode" in val_msg.lower():
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.BLOCKED, FailureCategory.SAFETY_BLOCKED)
+                return ExecutionResult(
+                    status=ExecutionStatus.BLOCKED,
+                    message=val_msg,
+                    failure_category=FailureCategory.SAFETY_BLOCKED,
+                    action_results=action_results,
+                    observations=observations,
+                    verification_results=verification_results,
+                    trace_id=trace.execution_id
+                )
 
             # Execute action
             exec_success, exec_msg, exec_data = action.execute()
@@ -77,27 +143,65 @@ class ExecutionEngine:
             })
 
             if not exec_success:
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.EXECUTION_FAILED)
                 return ExecutionResult(
-                    success=False,
+                    status=ExecutionStatus.FAILED,
                     message=exec_msg,
+                    failure_category=FailureCategory.EXECUTION_FAILED,
                     action_results=action_results,
                     observations=observations,
-                    error=exec_msg
+                    verification_results=verification_results,
+                    error=exec_msg,
+                    trace_id=trace.execution_id
                 )
 
-            # Perform basic post-execution observation
-            obs_success, obs_msg = action.observe()
+            # Get ExpectedState, observe telemetry, and verify invariants
+            expected_state = action.get_expected_state()
+            obs_data = self.observer.observe_state(expected_state)
             observations.append({
                 "action": action.name,
-                "success": obs_success,
-                "message": obs_msg
+                "telemetry": obs_data
             })
 
-        # All actions succeeded
+            ver_result = self.verifier.verify(expected_state, obs_data, action.name)
+            verification_results.append(ver_result)
+
+            # Record step in execution trace
+            self.trace_logger.record_step(trace.execution_id, action.name, exec_data, ver_result)
+
+            # Check if verification failed
+            if ver_result.status == ExecutionStatus.FAILED:
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, ver_result.category)
+                return ExecutionResult(
+                    status=ExecutionStatus.FAILED,
+                    message=ver_result.details,
+                    failure_category=ver_result.category,
+                    action_results=action_results,
+                    observations=observations,
+                    verification_results=verification_results,
+                    error=ver_result.details,
+                    trace_id=trace.execution_id
+                )
+
+        # Aggregate overall status across action steps
+        final_status = ExecutionStatus.SUCCESS
+        final_category = None
+
+        if any(v.status == ExecutionStatus.PARTIAL for v in verification_results):
+            final_status = ExecutionStatus.PARTIAL
+        elif any(v.status == ExecutionStatus.NOT_VERIFIED for v in verification_results):
+            final_status = ExecutionStatus.NOT_VERIFIED
+            final_category = FailureCategory.OBSERVATION_FAILED
+
+        self.trace_logger.end_trace(trace.execution_id, final_status, final_category)
+        
         final_msg = action_results[-1]["message"] if action_results else "Plan executed successfully."
         return ExecutionResult(
-            success=True,
+            status=final_status,
             message=final_msg,
+            failure_category=final_category,
             action_results=action_results,
-            observations=observations
+            observations=observations,
+            verification_results=verification_results,
+            trace_id=trace.execution_id
         )

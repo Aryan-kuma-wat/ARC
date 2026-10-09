@@ -1,12 +1,12 @@
 """
-Integration Tests for ARC Pipeline - Milestone 1A
-Tests the full Intent -> Plan -> Action -> Execution -> Basic Observation -> ExecutionResult flow.
+Integration Tests for ARC Pipeline - Milestone 1B
+Tests the full Intent -> Plan -> Action -> Execute -> ExpectedState -> Observe -> Verify -> Trace -> ExecutionResult pipeline using OS mocks.
 """
 
 import unittest
 from unittest.mock import patch, MagicMock
 from arc_engine import ArcEngine
-from models import ExecutionResult
+from models import ExecutionResult, ExecutionStatus
 
 
 class TestIntegrationPipeline(unittest.TestCase):
@@ -16,50 +16,60 @@ class TestIntegrationPipeline(unittest.TestCase):
         self.engine = ArcEngine()
         self.engine.state = ArcEngine.STATE_ACTIVE
 
+    @patch("observer.Observer.is_process_running", return_value=True)
     @patch("executor.Executor.execute_app")
     @patch("app_resolver.AppResolver.resolve")
-    def test_open_chrome_pipeline(self, mock_resolve, mock_exec_app):
+    def test_open_chrome_pipeline(self, mock_resolve, mock_exec_app, mock_obs_proc):
         """Test 'open chrome' pipeline execution"""
         mock_resolve.return_value = "C:\\Program Files\\Google\\Chrome\\chrome.exe"
         mock_exec_app.return_value = (True, "Launched application")
 
-        result_msg = self.engine.process_command("open chrome")
-        self.assertIn("Opening chrome...", result_msg)
+        result = self.engine.process_command_to_result("open chrome")
+        self.assertIn("Opening chrome...", result.message)
+        self.assertIsNotNone(result.trace_id)
         mock_exec_app.assert_called_once()
 
+    @patch("observer.Observer.is_process_running", return_value=True)
     @patch("executor.Executor.execute_website")
     @patch("web_resolver.WebResolver.resolve")
-    def test_open_youtube_pipeline(self, mock_web_resolve, mock_exec_web):
+    def test_open_youtube_pipeline(self, mock_web_resolve, mock_exec_web, mock_obs_proc):
         """Test 'open youtube' pipeline execution"""
         mock_web_resolve.return_value = ("https://youtube.com", "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe")
         mock_exec_web.return_value = (True, "Opened in browser")
 
-        result_msg = self.engine.process_command("open youtube")
-        self.assertIn("Opening youtube in default browser...", result_msg)
+        result = self.engine.process_command_to_result("open youtube")
+        self.assertIn("Opening youtube in default browser...", result.message)
+        self.assertIsNotNone(result.trace_id)
         mock_exec_web.assert_called_once()
 
+    @patch("observer.Observer.is_process_running", return_value=True)
     @patch("executor.Executor.execute_app")
     @patch("app_resolver.AppResolver.resolve")
-    def test_open_new_file_in_word_accurate_reporting(self, mock_resolve, mock_exec_app):
+    def test_open_new_file_in_word_accurate_reporting_and_status(self, mock_resolve, mock_exec_app, mock_obs_proc):
         """
         Integration test for 'open new file in word':
-        Must accurately report 'Word was opened/prepared for creating a new file.'
-        Must NOT claim 'New file created successfully.'
+        - Accurately reports 'Word was opened/prepared for creating a new file.'
+        - Asserts status is ExecutionStatus.PARTIAL
+        - Asserts canonical result.success is False (document creation incomplete)
         """
         mock_resolve.return_value = "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE"
         mock_exec_app.return_value = (True, "Launched application")
 
-        result_msg = self.engine.process_command("open new file in word")
+        result = self.engine.process_command_to_result("open new file in word")
         
-        # 1. Assert accurate reporting message
-        self.assertIn("Word was opened/prepared for creating a new file.", result_msg)
+        # 1. Assert PARTIAL status and success=False
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertFalse(result.success)
         
-        # 2. Assert does NOT claim file creation was completed
-        self.assertNotIn("New file created successfully", result_msg)
+        # 2. Assert accurate reporting message
+        self.assertIn("Word was opened/prepared for creating a new file.", result.message)
+        self.assertIn("The document itself was not created.", result.message)
+        self.assertNotIn("New file created successfully", result.message)
 
+    @patch("observer.Observer.is_process_running", return_value=True)
     @patch("executor.Executor.execute_app")
     @patch("app_resolver.AppResolver.resolve")
-    def test_command_chaining_pipeline(self, mock_resolve, mock_exec_app):
+    def test_command_chaining_pipeline(self, mock_resolve, mock_exec_app, mock_obs_proc):
         """Test multi-step command chaining: 'open notepad then open calc'"""
         mock_resolve.side_effect = lambda app: f"C:\\Windows\\System32\\{app}.exe"
         mock_exec_app.return_value = (True, "Launched application")

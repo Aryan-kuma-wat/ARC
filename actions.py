@@ -1,13 +1,13 @@
 """
-ARC Behavioral Actions Layer - Milestone 1A
-Abstract base class and concrete Action implementations reusing existing resolvers and executors.
+ARC Behavioral Actions Layer - Milestone 1B
+Abstract base class and concrete Action implementations with ExpectedState declarations.
 """
 
 import os
 from abc import ABC, abstractmethod
 from typing import Tuple, Dict, Any, Optional
 
-from models import RiskLevel
+from models import RiskLevel, ExpectedState
 from app_resolver import AppResolver
 from file_resolver import FileResolver
 from web_resolver import WebResolver
@@ -35,10 +35,12 @@ class Action(ABC):
 
     @abstractmethod
     def observe(self) -> Tuple[bool, str]:
-        """
-        Perform basic post-execution observation (e.g. process or path existence).
-        Note: Basic observation verifies process/file presence, NOT complete UI state or user intent.
-        """
+        """Perform basic post-execution observation"""
+        pass
+
+    @abstractmethod
+    def get_expected_state(self) -> ExpectedState:
+        """Return expected system state invariants after action executes"""
         pass
 
     @abstractmethod
@@ -78,16 +80,26 @@ class AppLaunchAction(Action):
             return True, f"Opening {app_name}...", {"app_path": self.resolved_path, "app_name": app_name}
         return False, f"Error opening {app_name}: {message}", {}
 
-    def observe(self) -> Tuple[bool, str]:
-        """Basic observation: check process status or path resolution"""
+    def get_expected_state(self) -> ExpectedState:
+        app_name = self.parameters.get("app_name", "")
         app_closer = AppCloser()
-        process_name = app_closer.resolve_app_name_to_process(self.parameters.get("app_name", ""))
-        if app_closer.is_process_running(process_name):
-            return True, f"Basic observation: Process '{process_name}' is active."
+        proc_name = app_closer.resolve_app_name_to_process(app_name)
+        return ExpectedState(
+            process_name=proc_name,
+            expect_process_running=True,
+            is_intermediate=False,
+            description=f"Application process '{proc_name}' is active."
+        )
+
+    def observe(self) -> Tuple[bool, str]:
+        app_closer = AppCloser()
+        proc_name = app_closer.resolve_app_name_to_process(self.parameters.get("app_name", ""))
+        if app_closer.is_process_running(proc_name):
+            return True, f"Basic observation: Process '{proc_name}' is active."
         return True, f"Basic observation: App launch initiated for '{self.parameters.get('app_name')}'."
 
     def rollback(self) -> Tuple[bool, str]:
-        return False, "Rollback is not supported for application launching in Milestone 1A."
+        return False, "Rollback is not supported for application launching in Milestone 1B."
 
 
 class FileOpenAction(Action):
@@ -106,10 +118,9 @@ class FileOpenAction(Action):
         
         self.resolved_path = self.file_resolver.resolve(path_ref)
         if not self.resolved_path:
-            # Fallback to search_by_name if immediate resolution fails
             results = self.file_resolver.search_by_name(path_ref)
             if results:
-                self.resolved_path = results[0][0]  # Select top match
+                self.resolved_path = results[0][0]
         
         if not self.resolved_path:
             return False, f"Could not find '{path_ref}'. Check the path and try again."
@@ -127,13 +138,20 @@ class FileOpenAction(Action):
             return True, f"Opening {path_ref}...", {"path": self.resolved_path}
         return False, f"Error opening {path_ref}: {message}", {}
 
+    def get_expected_state(self) -> ExpectedState:
+        return ExpectedState(
+            file_path=self.resolved_path or self.parameters.get("path_ref"),
+            is_intermediate=False,
+            description=f"Target file/folder path exists on disk."
+        )
+
     def observe(self) -> Tuple[bool, str]:
         if self.resolved_path and os.path.exists(self.resolved_path):
             return True, f"Basic observation: Target '{self.resolved_path}' exists on disk."
         return False, "Basic observation: Target path does not exist."
 
     def rollback(self) -> Tuple[bool, str]:
-        return False, "Rollback is not supported for file opening in Milestone 1A."
+        return False, "Rollback is not supported for file opening in Milestone 1B."
 
 
 class WebOpenAction(Action):
@@ -181,11 +199,21 @@ class WebOpenAction(Action):
             return True, f"Opening {website_ref} in {browser_name}...", {"url": self.url, "browser_path": self.browser_path}
         return False, f"Error opening website: {message}", {}
 
+    def get_expected_state(self) -> ExpectedState:
+        browser_exe = os.path.basename(self.browser_path) if self.browser_path else "browser.exe"
+        return ExpectedState(
+            process_name=browser_exe,
+            url_domain=self.url,
+            expect_process_running=True,
+            is_intermediate=False,
+            description=f"Browser process '{browser_exe}' launched for URL."
+        )
+
     def observe(self) -> Tuple[bool, str]:
         return True, f"Basic observation: Browser process launched for URL '{self.url}'."
 
     def rollback(self) -> Tuple[bool, str]:
-        return False, "Rollback is not supported for web navigation in Milestone 1A."
+        return False, "Rollback is not supported for web navigation in Milestone 1B."
 
 
 class AppCloseAction(Action):
@@ -213,6 +241,16 @@ class AppCloseAction(Action):
         app_name = self.parameters.get("app_name", "")
         success, message = self.app_closer.close_app(app_name)
         return success, message, {"app_name": app_name}
+
+    def get_expected_state(self) -> ExpectedState:
+        app_name = self.parameters.get("app_name", "")
+        proc_name = self.app_closer.resolve_app_name_to_process(app_name)
+        return ExpectedState(
+            process_name=proc_name,
+            expect_process_running=False,
+            is_intermediate=False,
+            description=f"Process '{proc_name}' is terminated."
+        )
 
     def observe(self) -> Tuple[bool, str]:
         app_name = self.parameters.get("app_name", "")
@@ -254,10 +292,20 @@ class CreateFilePrepareAction(Action):
         
         success, message = self.executor.execute_app(self.resolved_path)
         if success:
-            # ACCURATE REPORTING: Do not claim document creation completed
-            msg = f"{target_app.title()} was opened/prepared for creating a new file."
+            msg = f"{target_app.title()} was opened/prepared for creating a new file. The document itself was not created."
             return True, msg, {"target_app": target_app, "app_path": self.resolved_path}
         return False, f"Error preparing {target_app}: {message}", {}
+
+    def get_expected_state(self) -> ExpectedState:
+        target_app = self.parameters.get("target_app", "")
+        app_closer = AppCloser()
+        proc_name = app_closer.resolve_app_name_to_process(target_app)
+        return ExpectedState(
+            process_name=proc_name,
+            expect_process_running=True,
+            is_intermediate=True, # PARTIAL status marker
+            description=f"Application '{target_app}' opened for preparation. Document creation incomplete."
+        )
 
     def observe(self) -> Tuple[bool, str]:
         target_app = self.parameters.get("target_app", "")

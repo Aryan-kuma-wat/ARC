@@ -116,7 +116,9 @@ class IntentParser:
             if "maximize" in normalized or "fullscreen" in normalized:
                 return Intent(goal=self.INTENT_MAXIMIZE, raw_command=raw_cmd)
             if normalized in ["close", "close it", "close window"]:
-                return Intent(goal=self.INTENT_CLOSE, raw_command=raw_cmd)
+                target_str = "it" if "it" in normalized else ("window" if "window" in normalized else None)
+                entities_dict = {"target": target_str} if target_str else {}
+                return Intent(goal=self.INTENT_CLOSE, entities=entities_dict, raw_command=raw_cmd)
             if normalized in ["copy", "copy this"]:
                 return Intent(goal=self.INTENT_COPY, raw_command=raw_cmd)
             if normalized in ["paste", "paste here"]:

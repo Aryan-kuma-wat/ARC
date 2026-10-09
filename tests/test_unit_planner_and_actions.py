@@ -5,7 +5,7 @@ Tests Plan creation, Action validation, and RiskLevel assignments using mocks.
 
 import unittest
 from unittest.mock import MagicMock
-from models import Intent, Plan, RiskLevel, ExecutionResult
+from models import Intent, Plan, RiskLevel, ExecutionResult, ExecutionStatus
 from planner import Planner
 from actions import AppLaunchAction, FileOpenAction, WebOpenAction, AppCloseAction, CreateFilePrepareAction
 
@@ -69,7 +69,7 @@ class TestUnitPlannerAndActions(unittest.TestCase):
     def test_execution_result_model(self):
         """Test ExecutionResult data model structure"""
         result = ExecutionResult(
-            success=True,
+            status=ExecutionStatus.SUCCESS,
             message="Test message",
             action_results=[{"action": "AppLaunch", "success": True}],
             observations=[{"action": "AppLaunch", "success": True, "message": "Observed"}]

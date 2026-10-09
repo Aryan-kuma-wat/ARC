@@ -16,7 +16,9 @@ from chain_parser import ChainParser
 from app_closer import AppCloser
 from planner import Planner
 from execution_engine import ExecutionEngine
-from models import Intent, Plan, ExecutionResult
+from models import Intent, Plan, ExecutionResult, ResolutionStatus
+from context_store import ContextStore
+from context_resolver import ContextResolver
 
 
 class ExecutionContext:
@@ -55,9 +57,19 @@ class ArcEngine:
             web_resolver=self.web_resolver
         )
         self.execution_engine = ExecutionEngine()
+        self.context_store = ContextStore()
+        self.context_resolver = ContextResolver()
         
         # CONTROLLER MODE DETECTION (SAFETY FREEZE)
         self.controller_mode = os.environ.get('ANTIGRAVITY_AGENT') is not None
+
+    def get_last_trace(self):
+        """Retrieve the most recent execution trace"""
+        return self.execution_engine.trace_logger.get_last_trace()
+
+    def get_trace_history(self):
+        """Retrieve full in-memory execution trace history"""
+        return self.execution_engine.trace_logger.get_history()
 
     def process_command(self, command: str) -> str:
         """
@@ -83,16 +95,25 @@ class ArcEngine:
         """
         Process command and return raw ExecutionResult object
         """
+        from models import ExecutionStatus, FailureCategory
         intent = self.intent_parser.parse(command)
+        intent, res_result = self.context_resolver.resolve(intent, self.context_store.get_context())
+        if res_result.status in [ResolutionStatus.AMBIGUOUS, ResolutionStatus.UNAVAILABLE]:
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                message=res_result.clarification_message,
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+            )
         plan = self.planner.create_plan(intent)
-        return self.execution_engine.execute_plan(plan)
+        result = self.execution_engine.execute_plan(plan)
+        self.context_store.update_from_execution(result, intent)
+        return result
 
     def _execute_single_action(self, command: str) -> str:
         """Execute a single action via Intent -> Plan -> Action pipeline"""
         # Parse intent
         intent = self.intent_parser.parse(command)
         goal = intent.goal
-        entity = intent.entities.get("target") or intent.entities.get("target_app")
         
         # Handle activation
         if goal == IntentParser.INTENT_ACTIVATE:
@@ -114,6 +135,13 @@ class ArcEngine:
         if self.state == self.STATE_INACTIVE:
             return "ARC is offline. Type 'start' to activate."
         
+        # Context reference resolution
+        intent, res_result = self.context_resolver.resolve(intent, self.context_store.get_context())
+        if res_result.status in [ResolutionStatus.AMBIGUOUS, ResolutionStatus.UNAVAILABLE]:
+            return res_result.clarification_message
+
+        entity = intent.entities.get("target") or intent.entities.get("target_app") or intent.entities.get("path_ref") or intent.entities.get("website")
+
         # Check if user is selecting from a previous list
         if hasattr(self, 'pending_selection') and self.pending_selection:
             if entity and entity.isdigit():
@@ -132,6 +160,7 @@ class ArcEngine:
                     return self._present_selection(search_results, entity)
 
         result = self.execution_engine.execute_plan(plan)
+        self.context_store.update_from_execution(result, intent)
         return result.message
 
     def _execute_action_chain(self, actions: list) -> str:

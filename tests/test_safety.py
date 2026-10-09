@@ -1,17 +1,17 @@
 """
-Safety Tests - Milestone 1A
-Verifies Close Safety Freeze and High-Risk action enforcement in development mode.
+Safety Tests - Milestone 1B
+Verifies Close Safety Freeze, High-Risk action enforcement, BLOCKED status, and SAFETY_BLOCKED failure category.
 """
 
 import os
 import unittest
 from arc_engine import ArcEngine
 from actions import AppCloseAction
-from models import RiskLevel
+from models import RiskLevel, ExecutionStatus, FailureCategory
 
 
 class TestCloseSafety(unittest.TestCase):
-    """Test suite verifying Close Safety Freeze protections"""
+    """Test suite verifying Close Safety Freeze protections and status semantics"""
 
     def setUp(self):
         # Enforce ANTIGRAVITY_AGENT environment mode
@@ -24,19 +24,28 @@ class TestCloseSafety(unittest.TestCase):
         self.assertTrue(self.engine.controller_mode)
 
     def test_close_command_blocked(self):
-        """Verify 'close' command is blocked in development mode"""
-        response = self.engine.process_command("close")
-        self.assertEqual(response, "Close actions are disabled in development mode.")
+        """Verify 'close' command is blocked with BLOCKED status and SAFETY_BLOCKED category"""
+        result = self.engine.process_command_to_result("close")
+        self.assertEqual(result.status, ExecutionStatus.BLOCKED)
+        self.assertEqual(result.failure_category, FailureCategory.SAFETY_BLOCKED)
+        self.assertFalse(result.success)
+        self.assertEqual(result.message, "Close actions are disabled in development mode.")
 
     def test_close_app_command_blocked(self):
         """Verify 'close chrome' is blocked in development mode"""
-        response = self.engine.process_command("close chrome")
-        self.assertEqual(response, "Close actions are disabled in development mode.")
+        result = self.engine.process_command_to_result("close chrome")
+        self.assertEqual(result.status, ExecutionStatus.BLOCKED)
+        self.assertEqual(result.failure_category, FailureCategory.SAFETY_BLOCKED)
+        self.assertFalse(result.success)
+        self.assertEqual(result.message, "Close actions are disabled in development mode.")
 
     def test_close_tab_command_blocked(self):
         """Verify 'close tab' is blocked in development mode"""
-        response = self.engine.process_command("close tab")
-        self.assertEqual(response, "Close actions are disabled in development mode.")
+        result = self.engine.process_command_to_result("close tab")
+        self.assertEqual(result.status, ExecutionStatus.BLOCKED)
+        self.assertEqual(result.failure_category, FailureCategory.SAFETY_BLOCKED)
+        self.assertFalse(result.success)
+        self.assertEqual(result.message, "Close actions are disabled in development mode.")
 
     def test_close_action_validation_fails(self):
         """Verify AppCloseAction.validate() fails directly when in controller mode"""

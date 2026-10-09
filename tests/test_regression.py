@@ -1,5 +1,5 @@
 """
-Regression Tests - Milestone 1A
+Regression Tests - Milestone 1B
 Verifies that all previously supported commands continue working as expected without regression.
 """
 
@@ -32,9 +32,10 @@ class TestRegression(unittest.TestCase):
         self.assertEqual(res_exit, "Shutting down. Goodbye.")
         self.assertEqual(self.engine.state, ArcEngine.STATE_INACTIVE)
 
+    @patch("observer.Observer.is_process_running", return_value=True)
     @patch("executor.Executor.execute_app")
     @patch("app_resolver.AppResolver.resolve")
-    def test_known_app_launch(self, mock_resolve, mock_exec_app):
+    def test_known_app_launch(self, mock_resolve, mock_exec_app, mock_obs_proc):
         """Test launching known apps continues working"""
         self.engine.state = ArcEngine.STATE_ACTIVE
         mock_resolve.return_value = "C:\\Program Files\\Microsoft VS Code\\Code.exe"
@@ -43,9 +44,10 @@ class TestRegression(unittest.TestCase):
         res = self.engine.process_command("open vscode")
         self.assertIn("Opening vscode...", res)
 
+    @patch("observer.Observer.file_exists", return_value=True)
     @patch("executor.Executor.execute_file")
     @patch("file_resolver.FileResolver.resolve")
-    def test_file_or_folder_launch(self, mock_resolve, mock_exec_file):
+    def test_file_or_folder_launch(self, mock_resolve, mock_exec_file, mock_obs_file):
         """Test opening folders/files continues working"""
         self.engine.state = ArcEngine.STATE_ACTIVE
         mock_resolve.return_value = "C:\\Users\\test\\Desktop"
