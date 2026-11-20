@@ -1,0 +1,179 @@
+"""
+Integration tests for ARC Milestone 2A Reasoning Architecture & Intelligent Planning
+"""
+
+import os
+import unittest
+from unittest.mock import patch, MagicMock
+from arc_engine import ArcEngine
+from models import ExecutionStatus, FailureCategory, VerificationResult
+
+
+class TestIntegrationReasoning(unittest.TestCase):
+
+    def setUp(self):
+        self.engine = ArcEngine()
+        self.engine.process_command("start")
+
+    @patch("executor.Executor.execute_app")
+    @patch("observer.Observer.observe_state")
+    @patch("verifier.Verifier.verify")
+    def test_fast_path_bypasses_reasoner(self, mock_verify, mock_observe, mock_launch):
+        mock_launch.return_value = (True, "Notepad launched")
+        mock_observe.return_value = {"telemetry_available": True, "process_running": True}
+        mock_verify.return_value = VerificationResult(
+            verified=True, status=ExecutionStatus.SUCCESS, category=None, details="Verified"
+        )
+
+        with patch.object(self.engine.reasoner, 'propose', wraps=self.engine.reasoner.propose) as mock_propose:
+            res = self.engine.process_command("open notepad")
+            self.assertIn("notepad", res.lower())
+            # Fast-path direct command must NOT invoke reasoner
+            mock_propose.assert_not_called()
+
+    @patch("executor.Executor.execute_app")
+    @patch("observer.Observer.observe_state")
+    @patch("verifier.Verifier.verify")
+    def test_abstract_command_reasoning_and_execution(self, mock_verify, mock_observe, mock_launch):
+        mock_launch.return_value = (True, "App launched")
+        mock_observe.return_value = {"telemetry_available": True, "process_running": True}
+        mock_verify.return_value = VerificationResult(
+            verified=True, status=ExecutionStatus.SUCCESS, category=None, details="Verified"
+        )
+
+        res = self.engine.process_command("prepare dev environment")
+        self.assertIn("calc", res.lower())
+        self.assertEqual(self.engine.context_store.get_context().active_app, "notepad")
+
+    def test_clarification_required_halts_execution(self):
+        res = self.engine.process_command("open file")
+        self.assertIn("Which file would you like to open?", res)
+        self.assertIsNone(self.engine.context_store.get_context().last_execution_status)
+
+    def test_unsupported_capability_halts_execution(self):
+        res = self.engine.process_command("fly drone")
+        self.assertIn("ARC does not support the requested capability", res)
+        self.assertIsNone(self.engine.context_store.get_context().last_execution_status)
+
+    def test_safety_freeze_blocks_reasoned_close_plan_upfront(self):
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
+            res_obj = self.engine.process_command_to_result("close chrome")
+            self.assertEqual(res_obj.status, ExecutionStatus.BLOCKED)
+            self.assertEqual(res_obj.failure_category, FailureCategory.SAFETY_BLOCKED)
+            self.assertIn("disabled in development mode", res_obj.message)
+
+    @patch("executor.Executor.execute_app")
+    @patch("observer.Observer.observe_state")
+    @patch("verifier.Verifier.verify")
+    def test_command_chain_compatibility(self, mock_verify, mock_observe, mock_launch):
+        mock_launch.return_value = (True, "App launched")
+        mock_observe.return_value = {"telemetry_available": True, "process_running": True}
+        mock_verify.return_value = VerificationResult(
+            verified=True, status=ExecutionStatus.SUCCESS, category=None, details="Verified"
+        )
+
+        res = self.engine.process_command("open notepad then open calc")
+        self.assertIn("completed 2 actions", res.lower())
+
+    @patch("executor.Executor.execute_app")
+    @patch("observer.Observer.observe_state")
+    @patch("verifier.Verifier.verify")
+    def test_chain_preflight_blocks_early_actions_when_later_action_safety_blocked(self, mock_verify, mock_observe, mock_launch):
+        """Verify early valid commands do not execute if a later command is statically safety-blocked"""
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
+            self.engine.controller_mode = True
+            res = self.engine.process_command("open notepad then close chrome")
+
+            # Step 1 (open notepad) must NOT have executed
+            mock_launch.assert_not_called()
+            mock_observe.assert_not_called()
+            mock_verify.assert_not_called()
+
+            # Chain must report stopped at step 2 with safety reason and 0 completed actions
+            self.assertIn("Chain stopped at step 2 of 2", res)
+            self.assertIn("Completed: 0 actions", res)
+            self.assertIn("Close actions are disabled in development mode", res)
+
+    def test_unsupported_capability_classification_is_failed_not_safety_blocked(self):
+        """Verify unsupported capabilities map to FAILED + ACTION_VALIDATION_FAILED, not SAFETY_BLOCKED"""
+        res_obj = self.engine.process_command_to_result("fly drone")
+        self.assertEqual(res_obj.status, ExecutionStatus.FAILED)
+        self.assertEqual(res_obj.failure_category, FailureCategory.ACTION_VALIDATION_FAILED)
+        self.assertFalse(res_obj.success)
+        self.assertIn("ARC does not support the requested capability", res_obj.message)
+
+    def test_genuine_safety_block_retains_blocked_and_safety_blocked_category(self):
+        """Verify genuine safety blocks remain BLOCKED + SAFETY_BLOCKED"""
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
+            res_obj = self.engine.process_command_to_result("close chrome")
+            self.assertEqual(res_obj.status, ExecutionStatus.BLOCKED)
+            self.assertEqual(res_obj.failure_category, FailureCategory.SAFETY_BLOCKED)
+            self.assertFalse(res_obj.success)
+            self.assertIn("Close actions are disabled in development mode", res_obj.message)
+
+    @patch("executor.Executor.execute_app")
+    @patch("observer.Observer.observe_state")
+    @patch("verifier.Verifier.verify")
+    def test_chain_halts_on_ambiguous_context_reference(self, mock_verify, mock_observe, mock_launch):
+        """Verify chain halts cleanly at step 2 when contextual reference is ambiguous"""
+        mock_launch.return_value = (True, "App launched")
+        mock_observe.return_value = {"telemetry_available": True, "process_running": True}
+        mock_verify.return_value = VerificationResult(
+            verified=True, status=ExecutionStatus.SUCCESS, category=None, details="Verified"
+        )
+        ctx = self.engine.context_store.get_context()
+        ctx.active_app = "notepad"
+        ctx.last_referenced_file = "report.docx"
+
+        res = self.engine.process_command("open calc then open it")
+
+        # Step 1 executed
+        self.assertEqual(mock_launch.call_count, 1)
+        # Chain halted at step 2 due to ambiguous reference
+        self.assertIn("Chain stopped at step 2 of 2", res)
+        self.assertIn("Completed: 1 action", res)
+        self.assertIn("Which item do you mean by 'it'?", res)
+        self.assertIn("report.docx", res)
+
+    @patch("executor.Executor.execute_app")
+    @patch("observer.Observer.observe_state")
+    @patch("verifier.Verifier.verify")
+    def test_chain_halts_on_unavailable_context_reference(self, mock_verify, mock_observe, mock_launch):
+        """Verify chain halts cleanly when contextual reference cannot be resolved"""
+        with patch.dict(os.environ, {}, clear=True):
+            self.engine.controller_mode = False
+            self.engine.context_store.clear_context()
+
+            res = self.engine.process_command("close it then open notepad")
+
+            # Step 2 (open notepad) must NOT have executed
+            mock_launch.assert_not_called()
+
+            # Chain halted at step 1 due to unavailable reference
+            self.assertIn("Chain stopped at step 1 of 2", res)
+            self.assertIn("Completed: 0 actions", res)
+            self.assertIn("Could not resolve reference 'it'", res)
+
+    @patch("executor.Executor.execute_app")
+    @patch("app_closer.AppCloser.close_app")
+    @patch("observer.Observer.observe_state")
+    @patch("verifier.Verifier.verify")
+    def test_chain_with_valid_contextual_reference_succeeds(self, mock_verify, mock_observe, mock_close, mock_launch):
+        """Verify chain preflight permits valid contextual references that resolve at runtime"""
+        with patch.dict(os.environ, {}, clear=True):
+            self.engine.controller_mode = False
+            mock_launch.return_value = (True, "Notepad launched")
+            mock_close.return_value = (True, "Closed notepad")
+            mock_observe.return_value = {"telemetry_available": True, "process_running": True}
+            mock_verify.return_value = VerificationResult(
+                verified=True, status=ExecutionStatus.SUCCESS, category=None, details="Verified"
+            )
+
+            res = self.engine.process_command("open notepad then close it")
+            self.assertIn("completed 2 actions", res.lower())
+            mock_launch.assert_called_once()
+            mock_close.assert_called_once_with("notepad")
+
+
+if __name__ == "__main__":
+    unittest.main()

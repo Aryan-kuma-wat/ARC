@@ -3,6 +3,7 @@ ARC Data Models Layer - Milestone 1C
 Pure typed data classes and enums with zero behavioral logic.
 """
 
+from __future__ import annotations
 from enum import Enum
 from dataclasses import dataclass, field
 from typing import Dict, Any, List, Optional
@@ -42,6 +43,39 @@ class ResolutionStatus(Enum):
     RESOLVED = "RESOLVED"           # Exactly one candidate found, reference resolved
     AMBIGUOUS = "AMBIGUOUS"         # Multiple candidates found -> prompt for clarification & STOP
     UNAVAILABLE = "UNAVAILABLE"     # Zero candidates found -> prompt & STOP
+
+
+class ProposalStatus(Enum):
+    """Status outcomes for reasoning layer proposals"""
+    PROPOSED = "PROPOSED"                       # Valid proposed action sequence generated
+    CLARIFICATION_REQUIRED = "CLARIFICATION_REQUIRED" # Input ambiguous or missing parameters -> prompt & STOP
+    UNSUPPORTED = "UNSUPPORTED"                 # Requested capability not in ActionRegistry -> prompt & STOP
+    INVALID = "INVALID"                         # Malformed or invalid request -> error & STOP
+
+
+@dataclass
+class ReasoningRequest:
+    """Input payload provided to Reasoner"""
+    raw_command: str
+    context: Context
+
+
+@dataclass
+class ReasoningProposal:
+    """Structured output returned by Reasoner"""
+    status: ProposalStatus
+    proposed_intents: List[Any] = field(default_factory=list) # List of Intent instances
+    clarification_message: Optional[str] = None
+    reasoning_summary: Optional[str] = None
+
+
+@dataclass
+class ActionSpec:
+    """Capability specification for registered ARC actions"""
+    name: str
+    action_class: type
+    param_schema: Dict[str, type]
+    risk_level: RiskLevel
 
 
 @dataclass
@@ -157,3 +191,14 @@ class ExecutionResult:
     def success(self) -> bool:
         """Canonical success boolean: True ONLY when status == ExecutionStatus.SUCCESS"""
         return self.status == ExecutionStatus.SUCCESS
+
+
+@dataclass
+class StepExecutionResult:
+    """Structured outcome of a single action step in ARC Engine execution"""
+    message: str
+    success: bool
+    execution_status: Optional[ExecutionStatus] = None
+    failure_category: Optional[FailureCategory] = None
+    resolution_status: Optional[ResolutionStatus] = None
+    proposal_status: Optional[ProposalStatus] = None
