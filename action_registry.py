@@ -75,6 +75,50 @@ class ActionRegistry:
         """Return list of all registered action specs"""
         return list(self._specs.values())
 
+    def get_capability_descriptors(self) -> List[Dict[str, Any]]:
+        """
+        Return authoritative capability descriptors for reasoning prompt construction.
+        Derived directly from registered actions in ActionRegistry.
+        Excludes unregistered capabilities and deprecated/fallback goals.
+        """
+        descriptors = []
+        if self.is_registered("AppLaunch"):
+            descriptors.append({
+                "goal": "OPEN_APP",
+                "description": "Launch a desktop application by name.",
+                "required_entities": ["target_app"]
+            })
+        if self.is_registered("FileOpen"):
+            descriptors.append({
+                "goal": "OPEN_FILE",
+                "description": "Open a local file or document by path or filename.",
+                "required_entities": ["path_ref"]
+            })
+        if self.is_registered("WebOpen"):
+            descriptors.append({
+                "goal": "OPEN_WEBSITE",
+                "description": "Open a URL or web domain in the default browser.",
+                "required_entities": ["website"]
+            })
+            descriptors.append({
+                "goal": "OPEN_IN_BROWSER",
+                "description": "Open a URL or web domain in a specific browser.",
+                "required_entities": ["website", "browser"]
+            })
+        if self.is_registered("CreateFilePrepare"):
+            descriptors.append({
+                "goal": "CREATE_NEW_FILE",
+                "description": "Prepare a new blank file in an editor application.",
+                "required_entities": ["target_app"]
+            })
+        if self.is_registered("AppClose"):
+            descriptors.append({
+                "goal": "CLOSE_APP",
+                "description": "Terminate or close a running application.",
+                "required_entities": ["target_app"]
+            })
+        return descriptors
+
     def validate_schema(self, name: str, parameters: Dict[str, Any]) -> Tuple[bool, str]:
         """Validate parameter existence against registered schema"""
         spec = self.get_spec(name)

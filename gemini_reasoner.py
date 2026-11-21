@@ -1,12 +1,15 @@
 """
-ARC Gemini Reasoner Component - Milestone 2B.1
-Defines the reasoning response contract and strict structural/semantic proposal validation.
-Does not perform provider communication or execution in Sub-Milestone 2B.1.
+ARC Gemini Reasoner Component - Milestone 2B.2
+Defines the reasoning request construction, transport interaction, and strict proposal validation.
+Operates via abstract transport interface with zero direct network or execution engine dependency.
 """
 
 import json
 from typing import Dict, Any, List, Optional, Set
-from models import Intent, ReasoningProposal, ProposalStatus
+from models import Intent, ReasoningProposal, ProposalStatus, ReasoningRequest, Context
+from reasoner import BaseReasoner
+from action_registry import ActionRegistry
+from reasoning_transport import ReasoningTransport, MockTransport
 
 
 # Maximum plan length for MVP (1 to 5 sequential actions)
@@ -374,3 +377,112 @@ def parse_and_validate_proposal(raw_response: str, raw_command: str = "") -> Rea
         reasoning_summary=reasoning_summary,
         clarification_message=clarification_msg
     )
+
+
+def extract_verified_context(context: Optional[Context]) -> Dict[str, str]:
+    """
+    Extract confirmed, non-None Category A verified facts from Context.
+    Strictly excludes Category B metadata (traces, status, goals) and Category C history (recent_commands).
+    """
+    if not context:
+        return {}
+
+    verified: Dict[str, str] = {}
+    if context.active_app:
+        verified["active_app"] = context.active_app
+    if context.last_opened_app:
+        verified["last_opened_app"] = context.last_opened_app
+    if context.last_opened_browser:
+        verified["last_opened_browser"] = context.last_opened_browser
+    if context.last_referenced_file:
+        verified["last_referenced_file"] = context.last_referenced_file
+    if context.last_referenced_website:
+        verified["last_referenced_website"] = context.last_referenced_website
+    return verified
+
+
+def build_reasoning_prompt(
+    request: ReasoningRequest,
+    capability_descriptors: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """
+    Construct a bounded, structured reasoning payload for the reasoning provider.
+    Includes only user goal, minimal verified context facts, and authoritative capabilities.
+    Does not transmit history, execution metadata, system environment, or unverified facts.
+    """
+    verified_context = extract_verified_context(request.context if request else None)
+    raw_command = request.raw_command if request else ""
+
+    instructions = (
+        "You are ARC's reasoning module. Convert the user's high-level goal into a sequence "
+        "of 1 to 5 structured actions using ONLY the supported capabilities provided.\n"
+        "Rules:\n"
+        "1. Return ONLY valid JSON matching the schema: "
+        "{\"status\": \"PROPOSED\"|\"CLARIFICATION_REQUIRED\"|\"UNSUPPORTED\", "
+        "\"reasoning_summary\": \"...\", \"clarification_message\": \"...\", "
+        "\"intents\": [{\"goal\": \"...\", \"entities\": {...}}]}.\n"
+        "2. Do not include markdown fences or text outside the JSON response.\n"
+        "3. Use only the capabilities listed in 'supported_capabilities'. Never invent actions.\n"
+        "4. Never invent missing context, assume applications are installed, or fabricate file paths/URLs.\n"
+        "5. If the user's goal is ambiguous or missing required parameters, return status 'CLARIFICATION_REQUIRED' "
+        "with a clear 'clarification_message'.\n"
+        "6. If the requested task is outside the supported capabilities, return status 'UNSUPPORTED' "
+        "with an explanation in 'clarification_message'.\n"
+        "7. For 'PROPOSED', produce 1 to 5 sequential intents. For 'CLARIFICATION_REQUIRED' or 'UNSUPPORTED', "
+        "do not include 'intents'."
+    )
+
+    return {
+        "instructions": instructions,
+        "supported_capabilities": capability_descriptors,
+        "verified_context": verified_context,
+        "user_goal": raw_command
+    }
+
+
+class GeminiReasoner(BaseReasoner):
+    """
+    Reasoning component interacting with an external reasoning provider via a transport interface.
+    Constructs bounded request, sends through transport, and strictly validates the proposal.
+    Does not execute actions, access the OS, or modify system state.
+    """
+
+    def __init__(
+        self,
+        transport: Optional[ReasoningTransport] = None,
+        action_registry: Optional[ActionRegistry] = None
+    ):
+        self.transport = transport or MockTransport()
+        self.action_registry = action_registry or ActionRegistry()
+
+    def propose(self, request: ReasoningRequest) -> ReasoningProposal:
+        """
+        Generate a validated ReasoningProposal from a ReasoningRequest.
+
+        Args:
+            request: ReasoningRequest containing user raw_command and context.
+
+        Returns:
+            ReasoningProposal containing status, proposed_intents, or clarification message.
+
+        Raises:
+            TransportTimeoutError: If the transport request times out.
+            TransportError: If a provider or transport failure occurs.
+        """
+        if not request or not isinstance(request.raw_command, str) or not request.raw_command.strip():
+            return ReasoningProposal(
+                status=ProposalStatus.INVALID,
+                clarification_message="Empty or invalid request provided to Reasoner."
+            )
+
+        # 1. Obtain authoritative capability descriptors from ActionRegistry
+        capabilities = self.action_registry.get_capability_descriptors()
+
+        # 2. Construct bounded reasoning request payload
+        payload = build_reasoning_prompt(request, capabilities)
+
+        # 3. Transmit payload via transport (TransportError / TransportTimeoutError propagate)
+        raw_response = self.transport.send(payload)
+
+        # 4. Strictly validate and parse the response (reusing 2B.1 parser)
+        return parse_and_validate_proposal(raw_response, raw_command=request.raw_command)
