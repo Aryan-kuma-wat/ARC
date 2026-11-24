@@ -15,6 +15,9 @@ from reasoning_transport import ReasoningTransport, MockTransport
 # Maximum plan length for MVP (1 to 5 sequential actions)
 MAX_PLAN_LENGTH = 5
 
+# Maximum raw response payload size (64 KB UTF-8)
+MAX_RAW_RESPONSE_BYTES = 64 * 1024  # 65536 bytes
+
 # String length limits
 MAX_ENTITY_LENGTH = 255
 MAX_TEXT_LENGTH = 500
@@ -109,7 +112,21 @@ def parse_and_validate_proposal(raw_response: str, raw_command: str = "") -> Rea
         ReasoningProposal instance with status PROPOSED, CLARIFICATION_REQUIRED,
         UNSUPPORTED, or INVALID.
     """
-    if not isinstance(raw_response, str) or not raw_response.strip():
+    if not isinstance(raw_response, str):
+        return ReasoningProposal(
+            status=ProposalStatus.INVALID,
+            clarification_message="Empty or non-string reasoning response."
+        )
+
+    # Check raw byte length (UTF-8) before any processing or parsing
+    raw_bytes = raw_response.encode("utf-8", errors="replace")
+    if len(raw_bytes) > MAX_RAW_RESPONSE_BYTES:
+        return ReasoningProposal(
+            status=ProposalStatus.INVALID,
+            clarification_message=f"Reasoning response exceeds maximum payload size of {MAX_RAW_RESPONSE_BYTES} bytes."
+        )
+
+    if not raw_response.strip():
         return ReasoningProposal(
             status=ProposalStatus.INVALID,
             clarification_message="Empty or non-string reasoning response."

@@ -12,7 +12,14 @@ from app_resolver import AppResolver
 from file_resolver import FileResolver
 from web_resolver import WebResolver
 from app_closer import AppCloser
-from executor import Executor
+from executor import Executor, SUPPORTED_FILE_EXTENSIONS
+import urllib.parse
+
+# Prohibited dangerous / internal URL schemes
+FORBIDDEN_URL_SCHEMES = (
+    "javascript:", "file:", "data:", "vbscript:",
+    "about:", "chrome:", "edge:", "brave:", "opera:", "blob:"
+)
 
 
 class Action(ABC):
@@ -124,6 +131,21 @@ class FileOpenAction(Action):
         
         if not self.resolved_path:
             return False, f"Could not find '{path_ref}'. Check the path and try again."
+
+        # Allow directory targets for folder navigation
+        if os.path.isdir(self.resolved_path):
+            return True, "Validation successful."
+
+        # For files: enforce explicit extension allowlist
+        ext = os.path.splitext(self.resolved_path)[1].lower()
+        if ext:
+            if ext not in SUPPORTED_FILE_EXTENSIONS:
+                return False, f"Opening files with extension '{ext}' is not supported for security reasons."
+        else:
+            # Extensionless targets that are regular files on disk are rejected
+            if os.path.exists(self.resolved_path) and not os.path.isdir(self.resolved_path):
+                return False, "Opening files without a supported extension is not supported for security reasons."
+
         return True, "Validation successful."
 
     def execute(self) -> Tuple[bool, str, Dict[str, Any]]:
@@ -171,17 +193,62 @@ class WebOpenAction(Action):
         
         if not website_ref:
             return False, "Website reference cannot be empty."
-        
+
+        # Prevent browser CLI option switches and command flags
+        if website_ref.startswith("-") or website_ref.startswith("/"):
+            return False, f"Invalid website destination '{website_ref}': destination cannot start with '-' or '/'."
+
+        # Check for forbidden protocol schemes upfront
+        ref_lower = website_ref.lower().strip()
+        if any(ref_lower.startswith(scheme) for scheme in FORBIDDEN_URL_SCHEMES):
+            return False, f"Invalid URL scheme in '{website_ref}'. Only HTTP and HTTPS destinations are permitted."
+
+        # Reject control characters
+        if any(ord(c) < 32 or ord(c) == 127 for c in website_ref):
+            return False, "Invalid website destination: contains control characters."
+
+        # Validate browser name if explicitly specified (OPEN_IN_BROWSER)
         if browser_name:
-            self.browser_path = self.app_resolver.resolve(browser_name)
+            if not isinstance(browser_name, str) or not browser_name.strip():
+                return False, "Browser name cannot be empty."
+            if browser_name.strip().startswith("-") or browser_name.strip().startswith("/"):
+                return False, f"Invalid browser name '{browser_name}': cannot start with '-' or '/'."
+            self.browser_path = self.app_resolver.resolve(browser_name.strip())
             if not self.browser_path:
                 return False, f"Could not find specified browser '{browser_name}'."
             self.url, _ = self.web_resolver.resolve_with_browser(website_ref, self.browser_path)
         else:
             self.url, self.browser_path = self.web_resolver.resolve(website_ref)
         
-        if not self.url or not self.browser_path:
+        if not self.browser_path:
             return False, "Browser not found. Please install a supported browser to open websites."
+
+        if not self.url:
+            return False, f"Could not resolve destination '{website_ref}' to a valid URL."
+
+        # Strict URL parsing and destination validation
+        parsed = urllib.parse.urlparse(self.url)
+        if parsed.scheme.lower() not in ("http", "https"):
+            return False, f"Invalid URL scheme '{parsed.scheme}'. Only HTTP and HTTPS are permitted."
+
+        if not parsed.netloc or not parsed.hostname:
+            return False, f"Invalid URL: missing or malformed hostname in '{self.url}'."
+
+        if parsed.hostname.startswith("-"):
+            return False, f"Invalid URL hostname '{parsed.hostname}': cannot start with '-'."
+
+        if " " in parsed.hostname:
+            return False, f"Invalid URL hostname: contains spaces in '{parsed.hostname}'."
+
+        try:
+            if parsed.port is not None:
+                if not (1 <= parsed.port <= 65535):
+                    return False, f"Invalid port number '{parsed.port}' in URL."
+        except ValueError:
+            return False, f"Malformed port in URL '{self.url}'."
+
+        if self.url.startswith("-"):
+            return False, "Invalid URL: destination cannot be interpreted as a command-line flag."
         
         return True, "Validation successful."
 

@@ -6,7 +6,9 @@ Manages state, orchestrates Intent parsing, Planning, and Execution via Executio
 import copy
 import json
 import os
+import re
 import time
+import urllib.parse
 from typing import Optional, Tuple, List, Dict, Any
 
 from intent_parser import IntentParser
@@ -334,6 +336,13 @@ class ArcEngine:
                         message=msg or "Reasoning proposal stopped execution.",
                         failure_category=FailureCategory.ACTION_VALIDATION_FAILED
                     )
+                is_consistent, recon_msg = self._reconcile_target_integrity(command, proposal)
+                if not is_consistent:
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=recon_msg or "Proposed action target conflicts with user command or verified context.",
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                    )
                 intents_to_plan = proposal.proposed_intents
 
             # Resolve context for each intent
@@ -389,7 +398,8 @@ class ArcEngine:
             or intent.entities.get("website")
         )
         if target_entity and self.context_resolver._is_contextual_reference(target_entity):
-            return True, ""
+            if self._is_direct_command(intent):
+                return True, ""
 
         # Safety freeze check: Close actions are disabled in development mode
         is_controller_mode = os.environ.get('ANTIGRAVITY_AGENT') is not None or self.controller_mode
@@ -434,9 +444,58 @@ class ArcEngine:
             return False, proposal.clarification_message or "Clarification required."
 
         if proposal.status == ProposalStatus.PROPOSED:
-            plan = self.planner.create_plan(proposal.proposed_intents)
+            # Reconcile target integrity between user command, verified context, and proposed intents
+            is_consistent, recon_msg = self._reconcile_target_integrity(action_cmd, proposal)
+            if not is_consistent:
+                msg = recon_msg or "Proposed action target conflicts with user command or verified context."
+                fail_res = StepExecutionResult(
+                    message=msg,
+                    success=False,
+                    execution_status=ExecutionStatus.FAILED,
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    proposal_status=ProposalStatus.INVALID
+                )
+                if self._request_failures is not None:
+                    self._request_failures[step_index] = fail_res
+                if self._request_proposals is not None:
+                    self._request_proposals[step_index] = proposal
+                return False, msg
+
+            # Deterministic entity resolution on proposed intents during preflight
+            resolved_intents = []
+            for i_obj in proposal.proposed_intents:
+                r_intent, res_result = self.context_resolver.resolve(i_obj, self.context_store.get_context())
+                if res_result.status in [ResolutionStatus.AMBIGUOUS, ResolutionStatus.UNAVAILABLE]:
+                    msg = res_result.clarification_message or "Context resolution required."
+                    fail_res = StepExecutionResult(
+                        message=msg,
+                        success=False,
+                        execution_status=ExecutionStatus.FAILED,
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                        resolution_status=res_result.status,
+                        proposal_status=proposal.status
+                    )
+                    if self._request_failures is not None:
+                        self._request_failures[step_index] = fail_res
+                    if self._request_proposals is not None:
+                        self._request_proposals[step_index] = proposal
+                    return False, msg
+                resolved_intents.append(r_intent)
+
+            plan = self.planner.create_plan(resolved_intents)
             is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
             if not is_valid:
+                fail_res = StepExecutionResult(
+                    message=val_msg,
+                    success=False,
+                    execution_status=val_status or ExecutionStatus.FAILED,
+                    failure_category=val_cat or FailureCategory.ACTION_VALIDATION_FAILED,
+                    proposal_status=proposal.status
+                )
+                if self._request_failures is not None:
+                    self._request_failures[step_index] = fail_res
+                if self._request_proposals is not None:
+                    self._request_proposals[step_index] = proposal
                 return False, val_msg
             if self._request_proposals is not None:
                 self._request_proposals[step_index] = proposal
@@ -692,6 +751,319 @@ class ArcEngine:
     def _looks_like_website(self, target: str) -> bool:
         t_lower = target.lower()
         return any(t_lower.startswith(p) for p in ['http://', 'https://', 'www.']) or any(tld in t_lower for tld in ['.com', '.org', '.net'])
+
+    CATEGORY_MAP = {
+        "text_editor": {
+            "keywords": ["text editor", "code editor", "my editor", "an editor", "source editor"],
+            "apps": {
+                "notepad", "notepad.exe", "vscode", "code", "code.exe", "visual studio code",
+                "sublime", "sublime_text", "atom", "notepad++", "wordpad", "wordpad.exe", "vim", "nano"
+            }
+        },
+        "web_browser": {
+            "keywords": ["web browser", "browser", "internet browser", "the browser", "a browser", "my browser"],
+            "apps": {
+                "chrome", "google chrome", "chrome.exe", "msedge", "edge", "microsoft edge",
+                "msedge.exe", "firefox", "mozilla firefox", "firefox.exe", "brave", "brave.exe",
+                "opera", "opera.exe", "safari"
+            }
+        },
+        "terminal": {
+            "keywords": ["terminal", "command line", "command prompt", "console", "cmd", "shell", "powershell"],
+            "apps": {
+                "cmd", "cmd.exe", "command prompt", "powershell", "powershell.exe",
+                "pwsh", "pwsh.exe", "wt", "wt.exe", "windows terminal", "bash"
+            }
+        },
+        "document_viewer": {
+            "keywords": ["document viewer", "document reader", "pdf viewer", "pdf reader", "word processor", "document app"],
+            "apps": {
+                "word", "winword", "winword.exe", "wordpad", "wordpad.exe",
+                "acrobat", "acrord32", "foxitreader", "reader"
+            }
+        },
+        "calculator": {
+            "keywords": ["calculator", "calc app", "math app"],
+            "apps": {
+                "calc", "calculator", "calc.exe", "calculatorapp.exe"
+            }
+        },
+        "media_player": {
+            "keywords": ["media player", "music player", "video player", "audio player"],
+            "apps": {
+                "spotify", "vlc", "wmplayer", "musicbee", "foobar2000"
+            }
+        },
+    }
+
+    def _targets_match(self, t1: str, t2: str) -> bool:
+        """
+        Check if two target strings refer to the same application, file, or website.
+        Handles aliases, normalized file paths, and domain comparisons.
+        """
+        if not t1 or not t2:
+            return False
+        c1 = t1.strip()
+        c2 = t2.strip()
+        l1 = c1.lower()
+        l2 = c2.lower()
+
+        # 1. Exact string match (case-insensitive)
+        if l1 == l2:
+            return True
+
+        # 2. Known alias mappings
+        aliases = [
+            {"calculator", "calc", "calc.exe", "calculatorapp.exe"},
+            {"google chrome", "chrome", "chrome.exe"},
+            {"microsoft edge", "edge", "msedge.exe", "msedge"},
+            {"visual studio code", "vscode", "code", "code.exe"},
+            {"paint", "mspaint", "mspaint.exe"},
+            {"command prompt", "cmd", "cmd.exe"},
+            {"powershell", "powershell.exe", "pwsh", "pwsh.exe"},
+        ]
+        for alias_set in aliases:
+            if l1 in alias_set and l2 in alias_set:
+                return True
+
+        # 3. Built-in executable resolution via AppResolver
+        b1 = self.app_resolver._resolve_builtin(l1)
+        b2 = self.app_resolver._resolve_builtin(l2)
+        if b1 and b2 and b1.lower() == b2.lower():
+            return True
+
+        # 4. Resolved executable path match
+        r1 = self.app_resolver.resolve(l1)
+        r2 = self.app_resolver.resolve(l2)
+        if r1 and r2 and os.path.normcase(os.path.normpath(r1)) == os.path.normcase(os.path.normpath(r2)):
+            return True
+
+        # 5. Website / URL match
+        if self._looks_like_website(l1) or self._looks_like_website(l2):
+            def _extract_domain_and_path(url_str: str) -> Tuple[Optional[str], str]:
+                u = url_str.strip()
+                if not (u.lower().startswith("http://") or u.lower().startswith("https://")):
+                    u = "https://" + u
+                try:
+                    parsed = urllib.parse.urlparse(u)
+                    host = parsed.netloc.lower()
+                    if host.startswith("www."):
+                        host = host[4:]
+                    if ":" in host:
+                        host = host.split(":")[0]
+                    path = parsed.path.rstrip("/")
+                    return host, path
+                except Exception:
+                    return None, ""
+
+            h1, p1 = _extract_domain_and_path(c1)
+            h2, p2 = _extract_domain_and_path(c2)
+            if h1 and h2:
+                # Different domains must NEVER match (e.g. google.com vs google.org, apple.com vs apple.co)
+                if h1 != h2:
+                    return False
+                # Same domain: paths match, or one is empty/root (e.g. google.com vs https://www.google.com/search)
+                if not p1 or not p2 or p1 == p2:
+                    return True
+                return False
+
+        # 6. File path matching
+        is_path1 = bool(os.path.splitdrive(c1)[0] or ("\\" in c1) or ("/" in c1))
+        is_path2 = bool(os.path.splitdrive(c2)[0] or ("\\" in c2) or ("/" in c2))
+        has_ext1 = bool(os.path.splitext(c1)[1])
+        has_ext2 = bool(os.path.splitext(c2)[1])
+
+        if (is_path1 or is_path2 or has_ext1 or has_ext2):
+            if is_path1 and is_path2:
+                # Both contain directory paths: compare normalized paths
+                # Different drives or directories must not match even if basenames are identical!
+                norm1 = os.path.normcase(os.path.normpath(c1))
+                norm2 = os.path.normcase(os.path.normpath(c2))
+                return norm1 == norm2
+            elif (not is_path1 and is_path2) or (is_path1 and not is_path2):
+                # Legitimate bare filename vs resolved path comparison
+                bare = c1 if not is_path1 else c2
+                path_str = c2 if not is_path1 else c1
+                return os.path.normcase(os.path.basename(path_str)) == os.path.normcase(bare)
+            elif not is_path1 and not is_path2 and has_ext1 and has_ext2:
+                # Both are bare filenames with extensions
+                return os.path.normcase(c1) == os.path.normcase(c2)
+
+        # 7. Word token inclusion for recognized multi-word apps (e.g. "word" in "microsoft word")
+        generic_tokens = {"studio", "code", "app", "application", "viewer", "player", "editor", "terminal", "tool"}
+        words1 = l1.split()
+        words2 = l2.split()
+        if len(words1) == 1 and len(words2) > 1 and l1 not in generic_tokens:
+            if l1 in words2:
+                return True
+        elif len(words2) == 1 and len(words1) > 1 and l2 not in generic_tokens:
+            if l2 in words1:
+                return True
+
+        return False
+
+    def _reconcile_target_integrity(
+        self, action_cmd: str, proposal: ReasoningProposal
+    ) -> Tuple[bool, Optional[str]]:
+        """
+        Verify target integrity between original user command, verified context,
+        and proposed reasoning intents.
+
+        The reasoning model must never silently redefine or substitute the user's intended target.
+        Returns: (is_consistent, error_message)
+        """
+        if not proposal or not proposal.proposed_intents:
+            return True, None
+
+        cmd_clean = action_cmd.strip().lower()
+
+        # Abstract workflow detection (Mode C2)
+        # Commands that describe high-level workflows rather than targeting an explicit entity
+        abstract_prefixes = ("prepare ", "setup ", "set up ", "configure ", "clean up ", "cleanup ", "organize ", "initialize ")
+        is_abstract = cmd_clean.startswith(abstract_prefixes)
+        if not is_abstract and cmd_clean.startswith("restart "):
+            if any(w in cmd_clean for w in ["environment", "workspace", "system"]):
+                is_abstract = True
+
+        if is_abstract:
+            # Mode C2: Genuinely unconstrained abstract workflow
+            return True, None
+
+        user_intent = self.intent_parser.parse(action_cmd)
+        user_raw_target = None
+        if user_intent:
+            user_raw_target = (
+                user_intent.entities.get("target")
+                or user_intent.entities.get("target_app")
+                or user_intent.entities.get("path_ref")
+                or user_intent.entities.get("website")
+                or user_intent.entities.get("browser")
+            )
+            if user_raw_target:
+                user_raw_target = user_raw_target.strip()
+
+        # If user_raw_target was not parsed cleanly, inspect action_cmd for action verb + target
+        # E.g. "Open Blender", "shut down notepad"
+        if not user_raw_target:
+            cmd_lower = action_cmd.strip().lower()
+            for verb in ["open", "launch", "start", "run", "execute", "close", "shut down", "kill", "show"]:
+                if cmd_lower.startswith(verb + " "):
+                    cand = cmd_lower[len(verb) + 1:].strip()
+                    if cand:
+                        user_raw_target = cand
+                    break
+
+        context = self.context_store.get_context()
+
+        # Check if the user command target is a contextual reference
+        is_contextual = False
+        if user_raw_target and self.context_resolver._is_contextual_reference(user_raw_target):
+            is_contextual = True
+        elif self.context_resolver._is_contextual_reference(action_cmd):
+            is_contextual = True
+        elif user_intent and user_intent.goal in [
+            IntentParser.INTENT_CLOSE, IntentParser.INTENT_CLOSE_APP, IntentParser.INTENT_CLOSE_TAB
+        ] and not user_raw_target:
+            is_contextual = True
+
+        # Mode A: User command refers to verified context
+        if is_contextual:
+            ref_str = user_raw_target or "it"
+            goal = user_intent.goal if user_intent else proposal.proposed_intents[0].goal
+            candidates = self.context_resolver._get_action_aware_candidates(goal, ref_str, context)
+            unique_candidates = [c for c in candidates if c]
+
+            if len(unique_candidates) == 0:
+                return False, f"Could not resolve contextual reference '{ref_str}'. No matching item found in verified context."
+            if len(unique_candidates) > 1:
+                return False, f"Ambiguous contextual reference '{ref_str}'. Candidates in verified context: {', '.join(unique_candidates)}."
+
+            expected_contextual_target = unique_candidates[0]
+            for p_intent in proposal.proposed_intents:
+                p_target = (
+                    p_intent.entities.get("target_app")
+                    or p_intent.entities.get("path_ref")
+                    or p_intent.entities.get("website")
+                    or p_intent.entities.get("target")
+                )
+                if not p_target:
+                    continue
+                # If proposed target is itself contextual (e.g. "it", "the app"), it will resolve correctly
+                if self.context_resolver._is_contextual_reference(p_target):
+                    continue
+                # If proposed target is explicit, it must match the verified contextual target
+                if not self._targets_match(p_target, expected_contextual_target):
+                    return False, (
+                        f"Proposed action target '{p_target}' conflicts with verified "
+                        f"contextual target '{expected_contextual_target}'."
+                    )
+            return True, None
+
+        # Mode C1: Category-Constrained Reasoning
+        # User requested an application category (e.g. "text editor", "browser", "terminal")
+        cmd_clean = action_cmd.lower()
+        target_clean = user_raw_target.lower() if user_raw_target else ""
+        matched_cat_name = None
+        matched_cat_data = None
+        for cat_name, cat_data in self.CATEGORY_MAP.items():
+            for kw in cat_data["keywords"]:
+                if kw in cmd_clean or kw in target_clean:
+                    matched_cat_name = cat_name
+                    matched_cat_data = cat_data
+                    break
+            if matched_cat_name:
+                break
+
+        if matched_cat_name:
+            for p_intent in proposal.proposed_intents:
+                p_target = (
+                    p_intent.entities.get("target_app")
+                    or p_intent.entities.get("path_ref")
+                    or p_intent.entities.get("website")
+                    or p_intent.entities.get("target")
+                )
+                if not p_target:
+                    continue
+                p_target_clean = p_target.strip().lower()
+                is_compatible = (
+                    p_target_clean in matched_cat_data["apps"]
+                    or any(self._targets_match(p_target_clean, app) for app in matched_cat_data["apps"])
+                )
+                if not is_compatible:
+                    return False, (
+                        f"Proposed application '{p_target}' is incompatible with "
+                        f"requested category '{matched_cat_name.replace('_', ' ')}'."
+                    )
+            return True, None
+
+        # Check for unknown / unsupported category phrasing: e.g. "open a quantum simulator", "open my CAD tool"
+        category_pattern = r'\b(a|an|my|the)\s+([a-z0-9_-]+\s+)?(app|application|tool|program|editor|viewer|player|browser|simulator|modeler)\b'
+        if target_clean and re.search(category_pattern, target_clean):
+            # User attempted to request a category of application that ARC does not have compatibility rules for
+            return False, f"Unsupported application category '{user_raw_target}'. Please specify the application name directly."
+
+        # Mode B: User command specifies an explicit concrete entity
+        # (Preserved authoritative regardless of whether recognized, resolved, or currently installed)
+        if user_raw_target:
+            for p_intent in proposal.proposed_intents:
+                p_target = (
+                    p_intent.entities.get("target_app")
+                    or p_intent.entities.get("path_ref")
+                    or p_intent.entities.get("website")
+                    or p_intent.entities.get("target")
+                )
+                if not p_target:
+                    continue
+                if not self._targets_match(p_target, user_raw_target):
+                    return False, (
+                        f"Proposed action target '{p_target}' conflicts with "
+                        f"user-requested target '{user_raw_target}'."
+                    )
+            return True, None
+
+        # Mode C2: Genuinely unconstrained abstract workflow (e.g. "Prepare my development environment")
+        # Proposals are accepted subject to standard plan & action validation boundaries
+        return True, None
 
     def _present_selection(self, results, target: str) -> str:
         self.pending_selection = results
