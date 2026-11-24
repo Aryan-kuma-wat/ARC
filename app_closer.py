@@ -35,6 +35,21 @@ class AppCloser:
             'notepad': 'notepad.exe',
             'calculator': 'CalculatorApp.exe',
             'paint': 'mspaint.exe',
+            'task manager': 'Taskmgr.exe',
+            'taskmgr': 'Taskmgr.exe',
+            'file explorer': 'explorer.exe',
+            'explorer': 'explorer.exe',
+            'settings': 'SystemSettings.exe',
+            'windows settings': 'SystemSettings.exe',
+            'registry editor': 'regedit.exe',
+            'regedit': 'regedit.exe',
+            'command prompt': 'cmd.exe',
+            'cmd': 'cmd.exe',
+            'powershell': 'powershell.exe',
+            'control panel': 'control.exe',
+            'control': 'control.exe',
+            'snipping tool': 'SnippingTool.exe',
+            'wordpad': 'write.exe',
             'vscode': 'Code.exe',
             'vs code': 'Code.exe',
             'visual studio code': 'Code.exe',
@@ -276,7 +291,7 @@ class AppCloser:
         except Exception:
             return False
     
-    def _resolve_process_name(self, app_name: str) -> str:
+    def _resolve_process_name(self, app_name: str) -> Optional[str]:
         """
         Resolve app name to process name
         
@@ -284,19 +299,23 @@ class AppCloser:
             app_name: User-friendly app name (e.g., "chrome")
             
         Returns:
-            Process name (e.g., "chrome.exe")
+            Process name (e.g., "chrome.exe") or None if unmapped
         """
+        if not app_name:
+            return None
+
         app_name_lower = app_name.lower().strip()
         
         # Check if it's in our mapping
         if app_name_lower in self.process_name_map:
             return self.process_name_map[app_name_lower]
         
-        # If not in map, assume it's already a process name or try adding .exe
-        if app_name_lower.endswith('.exe'):
+        # If it's already an explicit executable filename without spaces
+        if app_name_lower.endswith('.exe') and ' ' not in app_name_lower:
             return app_name_lower
-        else:
-            return f"{app_name_lower}.exe"
+
+        # Do NOT blindly append .exe to arbitrary strings with spaces or unknown names
+        return None
     
     def resolve_app_name_to_process(self, app_name: str) -> Optional[str]:
         """

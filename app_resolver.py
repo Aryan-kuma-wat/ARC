@@ -14,6 +14,21 @@ from typing import Optional, Dict, List
 class AppResolver:
     """Resolve application names to executable paths"""
     
+    # Sensitive administrative applications that must NEVER be matched via fuzzy/partial matching
+    SENSITIVE_ADMIN_APPS = {
+        "registry editor", "regedit",
+        "command prompt", "cmd", "powershell", "windows powershell",
+        "task manager", "taskmgr",
+        "device manager", "disk management", "computer management",
+        "services", "event viewer", "group policy editor", "gpedit",
+        "local security policy", "secpol", "system configuration", "msconfig",
+    }
+
+    # Generic terms that are ambiguous and must never silently resolve to compound application names
+    GENERIC_AMBIGUOUS_TERMS = {
+        "editor", "text editor", "prompt", "terminal", "tool", "manager", "app", "application"
+    }
+
     def __init__(self):
         self.app_cache: Dict[str, str] = {}
         
@@ -87,6 +102,15 @@ class AppResolver:
             self.app_cache[app_name_lower] = builtin
             return builtin
         
+        # Check if query is a generic ambiguous term
+        if app_name_lower in self.GENERIC_AMBIGUOUS_TERMS:
+            # Only exact builtin or alias is allowed; do not fall through to fuzzy or legacy substring matching
+            builtin = self._resolve_builtin(app_name_lower)
+            if builtin:
+                self.app_cache[app_name_lower] = builtin
+                return builtin
+            return None
+
         # PRIORITY 5: App Index (Start Menu + Install directories) with fuzzy matching
         # This is where most user-installed apps are found
         app_index = self._get_app_index()
@@ -220,43 +244,55 @@ class AppResolver:
     
     def _fuzzy_match(self, query: str, app_names: List[str]) -> Optional[str]:
         """
-        Match user query to app name using fuzzy logic
-        Returns: matched app name or None
+        Safely match user query to an app name.
+        Enforces:
+        1. Exact match priority.
+        2. Exclusion of sensitive administrative tools from partial/fuzzy matching.
+        3. Exclusion of generic ambiguous terms from matching compound names.
+        4. Whole-word token matching requiring unique unambiguous resolution.
+        Returns: matched app name or None.
         """
         query_lower = query.lower().strip()
-        
-        # 1. Exact match
-        if query_lower in app_names:
-            return query_lower
-        
-        # 2. Contains match
+        if not query_lower:
+            return None
+
+        # 1. Exact match (case-insensitive and stripping .lnk if present)
         for name in app_names:
-            if query_lower in name:
+            clean_name = name.lower().strip()
+            if clean_name.endswith('.lnk'):
+                clean_name = clean_name[:-4].strip()
+            if query_lower == clean_name or query_lower == name.lower().strip():
                 return name
-        
-        # 3. Reversed contains (name contains query)
+
+        # 2. Block generic ambiguous terms from silently matching compound apps
+        if query_lower in self.GENERIC_AMBIGUOUS_TERMS:
+            return None
+
+        # 3. Whole-word token-based matching for specific multi-word or compound queries
+        query_tokens = [t for t in query_lower.split() if t]
+        if not query_tokens:
+            return None
+
+        candidates = []
         for name in app_names:
-            if name in query_lower:
-                return name
-        
-        # 4. Token-based match (e.g., "vs code" matches "visual studio code")
-        query_tokens = set(query_lower.split())
-        best_match = None
-        best_score = 0
-        
-        for name in app_names:
-            name_tokens = set(name.split())
-            # Count matching tokens
-            matching_tokens = query_tokens & name_tokens
-            if matching_tokens:
-                score = len(matching_tokens)
-                if score > best_score:
-                    best_score = score
-                    best_match = name
-        
-        if best_score >= len(query_tokens):  # All query tokens must match
-            return best_match
-        
+            clean_name = name.lower().strip()
+            if clean_name.endswith('.lnk'):
+                clean_name = clean_name[:-4].strip()
+
+            # Sensitive admin apps MUST NEVER be selected via partial/fuzzy matching
+            if clean_name in self.SENSITIVE_ADMIN_APPS or any(admin_app == clean_name for admin_app in self.SENSITIVE_ADMIN_APPS):
+                continue
+
+            name_tokens = clean_name.split()
+            # Whole-word token check: all query tokens must match words in name_tokens
+            if all(qt in name_tokens for qt in query_tokens):
+                candidates.append(name)
+
+        # Unambiguous resolution: return candidate only if exactly one matched
+        if len(candidates) == 1:
+            return candidates[0]
+
+        # If 0 or >1 candidates match, return None (requires clarification or not found)
         return None
     
     def _get_app_index(self) -> Dict[str, str]:
@@ -305,12 +341,15 @@ class AppResolver:
             "command prompt": "cmd.exe",
             "powershell": "powershell.exe",
             "explorer": "explorer.exe",
+            "file explorer": "explorer.exe",
             "wordpad": "write.exe",
             "snipping tool": "SnippingTool.exe",
             "task manager": "taskmgr.exe",
             "taskmgr": "taskmgr.exe",
             "control panel": "control.exe",
             "control": "control.exe",
+            "registry editor": "regedit.exe",
+            "regedit": "regedit.exe",
         }
         
         if app_name in builtins:
@@ -511,15 +550,26 @@ class AppResolver:
             for root, dirs, files in os.walk(start_path):
                 for file in files:
                     if file.lower().endswith(".lnk"):
-                        file_name_no_ext = file[:-4].lower()
-                        if app_name in file_name_no_ext or file_name_no_ext in app_name:
-                            # Return the shortcut path - Windows will handle it
+                        file_name_no_ext = file[:-4].lower().strip()
+                        # Exclude sensitive admin tools from partial matching
+                        if file_name_no_ext in self.SENSITIVE_ADMIN_APPS and app_name != file_name_no_ext:
+                            continue
+                        if app_name == file_name_no_ext:
                             return os.path.join(root, file)
+                        # Whole-word token match (only for non-generic multi-token queries)
+                        if app_name not in self.GENERIC_AMBIGUOUS_TERMS:
+                            q_tokens = app_name.split()
+                            f_tokens = file_name_no_ext.split()
+                            if len(q_tokens) > 1 and all(qt in f_tokens for qt in q_tokens):
+                                return os.path.join(root, file)
         
         return None
     
     def _resolve_program_files(self, app_name: str) -> Optional[str]:
         """Search Program Files directories"""
+        if app_name in self.GENERIC_AMBIGUOUS_TERMS:
+            return None
+
         program_paths = [
             os.environ.get("PROGRAMFILES", "C:\\Program Files"),
             os.environ.get("PROGRAMFILES(X86)", "C:\\Program Files (x86)"),
@@ -537,8 +587,8 @@ class AppResolver:
             
             # Search for matching directories
             for item in os.listdir(program_path):
-                item_lower = item.lower()
-                if app_name in item_lower or item_lower in app_name:
+                item_lower = item.lower().strip()
+                if app_name == item_lower:
                     app_dir = os.path.join(program_path, item)
                     if os.path.isdir(app_dir):
                         # Look for executable in this directory

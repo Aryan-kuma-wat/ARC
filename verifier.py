@@ -67,20 +67,38 @@ class Verifier:
             else:
                 unmatched_conditions.append(f"Target path '{expected_state.file_path}' does NOT exist")
 
+        # Check if process verification was unsupported/uncertain (no process name and no file path)
+        if not expected_state.process_name and not expected_state.file_path:
+            return VerificationResult(
+                verified=False,
+                status=ExecutionStatus.NOT_VERIFIED,
+                category=FailureCategory.OBSERVATION_FAILED,
+                details=expected_state.description or f"Process verification unsupported or uncertain for {action_name}.",
+                telemetry_available=False
+            )
+
         # Evaluate conditions
         if unmatched_conditions:
-            # Verification failed
+            # Verification failed or timed out
             category = FailureCategory.VERIFICATION_FAILED
             if expected_state.file_path and observation_data.get("file_exists") is False:
                 category = FailureCategory.FILE_NOT_FOUND
             elif expected_state.process_name and observation_data.get("process_running") is False:
-                category = FailureCategory.APP_NOT_FOUND
+                if observation_data.get("timed_out"):
+                    category = FailureCategory.TIMEOUT
+                else:
+                    category = FailureCategory.APP_NOT_FOUND
+
+            if category == FailureCategory.TIMEOUT:
+                details = f"Verification timed out for {action_name}: Process '{expected_state.process_name}' did not appear within observation settlement window."
+            else:
+                details = f"Verification failed for {action_name}: {', '.join(unmatched_conditions)}"
 
             return VerificationResult(
                 verified=False,
                 status=ExecutionStatus.FAILED,
                 category=category,
-                details=f"Verification failed for {action_name}: {', '.join(unmatched_conditions)}",
+                details=details,
                 telemetry_available=True,
                 matched_conditions=matched_conditions,
                 unmatched_conditions=unmatched_conditions

@@ -124,6 +124,14 @@ class ContextResolver:
                 # Allow original intent to proceed to Planner as-is
                 return intent, ContextResolutionResult(status=ResolutionStatus.RESOLVED)
 
+            # Special case for generic bare "browser" in open actions:
+            # If the user says "open browser" in a fresh session (no recent browser in context),
+            # allow it to proceed to AppResolver where default browser mapping handles it.
+            if target_entity.lower().strip() == "browser" and goal in [
+                "OPEN_TARGET", "OPEN_APP", "OPEN_BROWSER", "OPEN_WEBSITE"
+            ]:
+                return intent, ContextResolutionResult(status=ResolutionStatus.RESOLVED)
+
             # Explicit pronoun reference (e.g. "close it") with no candidates
             msg = f"Could not resolve reference '{target_entity}'. No matching item found in recent context."
             return intent, ContextResolutionResult(

@@ -89,20 +89,64 @@ class AppLaunchAction(Action):
 
     def get_expected_state(self) -> ExpectedState:
         app_name = self.parameters.get("app_name", "")
-        app_closer = AppCloser()
-        proc_name = app_closer.resolve_app_name_to_process(app_name)
-        return ExpectedState(
-            process_name=proc_name,
-            expect_process_running=True,
-            is_intermediate=False,
-            description=f"Application process '{proc_name}' is active."
-        )
+        if not self.resolved_path:
+            self.resolved_path = self.app_resolver.resolve(app_name)
+
+        proc_name: Optional[str] = None
+
+        # 1. Derive process name from resolved target if available
+        if self.resolved_path:
+            # UWP app mapping
+            if self.resolved_path.startswith("uwp:"):
+                uwp_id = self.resolved_path[4:].lower()
+                if "immersivecontrolpanel" in uwp_id:
+                    proc_name = "SystemSettings.exe"
+                elif "calculator" in uwp_id:
+                    proc_name = "CalculatorApp.exe"
+                elif "paint" in uwp_id:
+                    proc_name = "mspaint.exe"
+                elif "windowsstore" in uwp_id:
+                    proc_name = "WinStore.App.exe"
+                elif "photos" in uwp_id:
+                    proc_name = "Photos.exe"
+                elif "camera" in uwp_id:
+                    proc_name = "WindowsCamera.exe"
+            # Executable file path
+            elif self.resolved_path.endswith(".exe"):
+                proc_name = os.path.basename(self.resolved_path)
+            # Shortcut (.lnk)
+            elif self.resolved_path.endswith(".lnk"):
+                base_lnk = os.path.splitext(os.path.basename(self.resolved_path))[0].lower().strip()
+                app_closer = AppCloser()
+                proc_name = app_closer.resolve_app_name_to_process(base_lnk)
+
+        # 2. Fallback to AppCloser mapping for the application name
+        if not proc_name:
+            app_closer = AppCloser()
+            proc_name = app_closer.resolve_app_name_to_process(app_name)
+
+        if proc_name:
+            return ExpectedState(
+                process_name=proc_name,
+                expect_process_running=True,
+                is_intermediate=False,
+                description=f"Application process '{proc_name}' is active."
+            )
+        else:
+            # Process verification is unsupported or uncertain: do not fabricate false process name
+            return ExpectedState(
+                process_name=None,
+                expect_process_running=False,
+                is_intermediate=False,
+                description=f"Process verification unsupported or uncertain for '{app_name}'."
+            )
 
     def observe(self) -> Tuple[bool, str]:
-        app_closer = AppCloser()
-        proc_name = app_closer.resolve_app_name_to_process(self.parameters.get("app_name", ""))
-        if app_closer.is_process_running(proc_name):
-            return True, f"Basic observation: Process '{proc_name}' is active."
+        exp = self.get_expected_state()
+        if exp.process_name:
+            app_closer = AppCloser()
+            if app_closer.is_process_running(exp.process_name):
+                return True, f"Basic observation: Process '{exp.process_name}' is active."
         return True, f"Basic observation: App launch initiated for '{self.parameters.get('app_name')}'."
 
     def rollback(self) -> Tuple[bool, str]:

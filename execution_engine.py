@@ -169,13 +169,36 @@ class ExecutionEngine:
             # Record step in execution trace
             self.trace_logger.record_step(trace.execution_id, action.name, exec_data, ver_result)
 
-            # Check if verification failed
+            # Check if verification failed or was not verified
             if ver_result.status == ExecutionStatus.FAILED:
                 self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, ver_result.category)
+                if exec_success and ver_result.category == FailureCategory.TIMEOUT:
+                    msg = f"{exec_msg} Launch initiated, but process confirmation timed out."
+                else:
+                    msg = ver_result.details
+
                 return ExecutionResult(
                     status=ExecutionStatus.FAILED,
-                    message=ver_result.details,
+                    message=msg,
                     failure_category=ver_result.category,
+                    action_results=action_results,
+                    observations=observations,
+                    verification_results=verification_results,
+                    error=ver_result.details,
+                    trace_id=trace.execution_id
+                )
+
+            if ver_result.status == ExecutionStatus.NOT_VERIFIED:
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.NOT_VERIFIED, ver_result.category)
+                if exec_success:
+                    msg = f"{exec_msg} Launch initiated, but verification could not reliably determine process state."
+                else:
+                    msg = ver_result.details
+
+                return ExecutionResult(
+                    status=ExecutionStatus.NOT_VERIFIED,
+                    message=msg,
+                    failure_category=ver_result.category or FailureCategory.OBSERVATION_FAILED,
                     action_results=action_results,
                     observations=observations,
                     verification_results=verification_results,

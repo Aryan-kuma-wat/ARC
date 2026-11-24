@@ -204,6 +204,8 @@ class ArcEngine:
         if intent.goal in [IntentParser.INTENT_OPEN_TARGET, IntentParser.INTENT_OPEN_APP]:
             if target in ["app", "an app", "application", "some app"]:
                 return True
+            if target in ["editor", "an editor", "the editor", "text editor"]:
+                return True
 
         return False
 
@@ -214,6 +216,8 @@ class ArcEngine:
             or intent.entities.get("path_ref", "")
             or intent.entities.get("target_app", "")
         ).strip().lower()
+        if target in ["editor", "an editor", "the editor", "text editor"]:
+            return "Which editor would you like to open? Please specify the application name (e.g., Notepad, VS Code)."
         if target in ["app", "an app", "application", "some app"]:
             return "Which app would you like to open? Please specify the application name."
         return "Which file would you like to open? Please specify the file name or path."
