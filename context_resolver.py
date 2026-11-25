@@ -10,6 +10,26 @@ from models import Intent, Context, ContextResolutionResult, ResolutionStatus
 class ContextResolver:
     """Action-aware reference and pronoun resolver operating on session Context"""
 
+    RECOGNIZED_BROWSERS = {
+        "chrome", "google chrome", "chrome.exe",
+        "edge", "microsoft edge", "msedge", "msedge.exe",
+        "firefox", "mozilla firefox", "firefox.exe",
+        "brave", "brave browser", "brave.exe",
+        "opera", "opera browser", "opera.exe",
+        "safari", "safari.exe",
+    }
+
+    @classmethod
+    def _is_browser(cls, name: Optional[str]) -> bool:
+        if not name or not isinstance(name, str):
+            return False
+        clean = name.lower().strip()
+        if clean.endswith(".exe"):
+            clean_base = clean[:-4].strip()
+        else:
+            clean_base = clean
+        return clean in cls.RECOGNIZED_BROWSERS or clean_base in cls.RECOGNIZED_BROWSERS
+
     PRONOUNS = [
         "it", "this", "that", "them",
         # Generic bare references
@@ -214,10 +234,19 @@ class ContextResolver:
 
         if goal in ["CLOSE", "CLOSE_APP", "CLOSE_TAB"]:
             # Close action targets active or recently opened app
-            if context.active_app:
-                candidates.append(context.active_app)
-            elif context.last_opened_app:
-                candidates.append(context.last_opened_app)
+            if is_browser_ref:
+                if context.last_opened_browser:
+                    candidates.append(context.last_opened_browser)
+                elif context.active_app and self._is_browser(context.active_app):
+                    candidates.append(context.active_app)
+            elif is_file_ref:
+                if context.last_referenced_file:
+                    candidates.append(context.last_referenced_file)
+            else:
+                if context.active_app:
+                    candidates.append(context.active_app)
+                elif context.last_opened_app:
+                    candidates.append(context.last_opened_app)
 
         elif goal in ["OPEN_APP", "CREATE_NEW_FILE"] or is_app_ref:
             if context.active_app:
@@ -233,9 +262,7 @@ class ContextResolver:
             if is_browser_ref:
                 if context.last_opened_browser:
                     candidates.append(context.last_opened_browser)
-                elif context.active_app and context.active_app.lower() in [
-                    "chrome", "edge", "firefox", "brave", "opera", "safari"
-                ]:
+                elif context.active_app and self._is_browser(context.active_app):
                     candidates.append(context.active_app)
             elif context.last_referenced_website:
                 candidates.append(context.last_referenced_website)

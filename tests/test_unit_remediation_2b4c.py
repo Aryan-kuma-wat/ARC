@@ -353,5 +353,259 @@ class TestMilestone2B4CExecutionSemantics(unittest.TestCase):
         self.assertEqual(res.failure_category, FailureCategory.TIMEOUT)
 
 
+class TestBrowserContextContinuityRemediation(unittest.TestCase):
+    """
+    TG-1: Browser Context Continuity & Target Integrity Remediation Tests (Tests A-E)
+    """
+
+    def setUp(self):
+        self.resolver = ContextResolver()
+
+    def test_tg1_a_browser_launch_context(self):
+        """
+        Test A — Browser launch context:
+        Mock application execution for 'open Chrome'.
+        Verify:
+        - active_app = Chrome
+        - last_opened_app = Chrome
+        - last_opened_browser = Chrome
+        """
+        engine = ArcEngine()
+        engine.state = ArcEngine.STATE_ACTIVE
+        with patch.dict("os.environ", {}, clear=True), \
+             patch("executor.Executor.execute_app", return_value=(True, "Opening Chrome...")), \
+             patch.object(engine.execution_engine.observer, "is_process_running", return_value=True), \
+             patch.object(engine.execution_engine.observer, "observe_state", return_value={"telemetry_available": True, "process_running": True, "process_checked": "chrome.exe", "timed_out": False}), \
+             patch.object(engine.app_resolver, "resolve", return_value="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"):
+            res = engine.process_command_to_result("open Chrome")
+            self.assertTrue(res.success)
+            ctx = engine.context_store.get_context()
+            self.assertEqual(ctx.active_app, "Chrome")
+            self.assertEqual(ctx.last_opened_app, "Chrome")
+            self.assertEqual(ctx.last_opened_browser, "Chrome")
+
+    def test_tg1_b_browser_ref_not_overridden_by_notepad(self):
+        """
+        Test B — Browser reference is not overridden by Notepad:
+        Sequence:
+        1. Open Chrome
+        2. Open Notepad
+        3. Execute 'close browser'
+        Verify:
+        - Resolution target is Chrome.
+        - Notepad is NOT selected.
+        - Edge is NOT selected.
+        - No real applications are launched.
+        """
+        engine = ArcEngine()
+        engine.state = ArcEngine.STATE_ACTIVE
+        engine.controller_mode = False
+
+        with patch.dict("os.environ", {}, clear=True), \
+             patch("executor.Executor.execute_app", return_value=(True, "Opened")), \
+             patch.object(engine.execution_engine.observer, "is_process_running", return_value=True), \
+             patch.object(engine.execution_engine.observer, "observe_state", return_value={"telemetry_available": True, "process_running": True, "timed_out": False}):
+            
+            # 1. Open Chrome
+            with patch.object(engine.app_resolver, "resolve", return_value="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"):
+                res1 = engine.process_command_to_result("open Chrome")
+                self.assertTrue(res1.success)
+
+            # 2. Open Notepad
+            with patch.object(engine.app_resolver, "resolve", return_value="C:\\Windows\\notepad.exe"):
+                res2 = engine.process_command_to_result("open Notepad")
+                self.assertTrue(res2.success)
+
+            ctx = engine.context_store.get_context()
+            self.assertEqual(ctx.active_app, "notepad")
+            self.assertEqual(ctx.last_opened_browser, "Chrome")
+
+            # 3. Execute 'close browser'
+            with patch("app_closer.AppCloser.close_app", return_value=(True, "Closed Chrome")) as mock_close, \
+                 patch.object(engine.execution_engine.observer, "observe_state", return_value={"telemetry_available": True, "process_running": False, "process_checked": "chrome.exe", "timed_out": False}):
+                res3 = engine.process_command_to_result("close browser")
+                self.assertTrue(res3.success)
+                # Verify Chrome was closed, NOT Notepad and NOT Edge
+                mock_close.assert_called_once()
+                called_app = mock_close.call_args[0][0]
+                self.assertIn("chrome", called_app.lower())
+                self.assertNotIn("notepad", called_app.lower())
+                self.assertNotIn("edge", called_app.lower())
+
+    def test_tg1_c_no_browser_context(self):
+        """
+        Test C — No browser context:
+        When no browser identity exists:
+        'close browser'
+        Verify:
+        - ARC returns unresolved/unavailable.
+        - No unrelated application is selected.
+        - No default browser is silently selected.
+        """
+        engine = ArcEngine()
+        engine.state = ArcEngine.STATE_ACTIVE
+        engine.controller_mode = False
+
+        # Only Notepad in context
+        engine.context_store.get_context().active_app = "notepad"
+        engine.context_store.get_context().last_opened_app = "notepad"
+        engine.context_store.get_context().last_opened_browser = None
+
+        with patch.dict("os.environ", {}, clear=True), \
+             patch("app_closer.AppCloser.close_app") as mock_close:
+            res = engine.process_command_to_result("close browser")
+            self.assertFalse(res.success)
+            self.assertIn("Could not resolve reference 'browser'", res.message)
+            mock_close.assert_not_called()
+
+    def test_tg1_d_explicit_browser_target(self):
+        """
+        Test D — Explicit browser target:
+        Verify:
+        - 'close chrome' resolves to Chrome.
+        - 'close edge' resolves to Edge.
+        """
+        ctx = Context()
+        intent_chrome = Intent(raw_command="close chrome", goal="CLOSE_APP", entities={"target_app": "chrome"})
+        enriched_c, res_c = self.resolver.resolve(intent_chrome, ctx)
+        self.assertEqual(res_c.status, ResolutionStatus.RESOLVED)
+        self.assertEqual(enriched_c.entities.get("target_app"), "chrome")
+
+        intent_edge = Intent(raw_command="close edge", goal="CLOSE_APP", entities={"target_app": "edge"})
+        enriched_e, res_e = self.resolver.resolve(intent_edge, ctx)
+        self.assertEqual(res_e.status, ResolutionStatus.RESOLVED)
+        self.assertEqual(enriched_e.entities.get("target_app"), "edge")
+
+    def test_tg1_e_existing_contextual_behavior(self):
+        """
+        Test E — Existing contextual behavior:
+        Ensure existing behavior for 'close it' remains intact.
+        Test both:
+        - Empty context -> unresolved/unavailable.
+        - Populated context -> resolves to the correct last contextual target.
+        """
+        # Empty context
+        ctx_empty = Context()
+        intent_it = Intent(raw_command="close it", goal="CLOSE", entities={"target": "it"})
+        _, res_empty = self.resolver.resolve(intent_it, ctx_empty)
+        self.assertEqual(res_empty.status, ResolutionStatus.UNAVAILABLE)
+
+        # Populated context with active_app = "notepad"
+        ctx_populated = Context(active_app="notepad")
+        enriched, res_pop = self.resolver.resolve(intent_it, ctx_populated)
+        self.assertEqual(res_pop.status, ResolutionStatus.RESOLVED)
+        self.assertEqual(res_pop.resolved_entity, "notepad")
+        self.assertEqual(enriched.entities.get("target_app"), "notepad")
+
+
+class TestMultiWordAliasResolutionRemediation(unittest.TestCase):
+    """
+    TG-2: Multi-Word Alias Resolution Remediation Tests
+    """
+
+    def setUp(self):
+        self.resolver = AppResolver()
+        self.uwp_patcher = patch.object(self.resolver, "_get_uwp_index", return_value={})
+        self.uwp_patcher.start()
+
+    def tearDown(self):
+        self.uwp_patcher.stop()
+
+    def test_tg2_vs_code_alias_resolution_environment_independent(self):
+        """
+        Verify these all resolve to the same canonical VS Code target:
+        - 'VS Code'
+        - 'Visual Studio Code'
+        - 'vscode'
+        - 'code'
+        Mock external resolver dependencies.
+        """
+        canonical_target = "C:\\Program Files\\Microsoft VS Code\\Code.exe"
+        mock_index = {
+            "visual studio code": canonical_target,
+            "notepad": "notepad.exe"
+        }
+
+        with patch.object(self.resolver, "_get_app_index", return_value=mock_index), \
+             patch.object(self.resolver, "_check_execution_alias", return_value=None):
+
+            res_vs_code = self.resolver.resolve("VS Code")
+            res_full = self.resolver.resolve("Visual Studio Code")
+            res_vscode = self.resolver.resolve("vscode")
+            res_code = self.resolver.resolve("code")
+
+            self.assertEqual(res_vs_code, canonical_target)
+            self.assertEqual(res_full, canonical_target)
+            self.assertEqual(res_vscode, canonical_target)
+            self.assertEqual(res_code, canonical_target)
+
+    def test_tg2_ms_edge_resolution(self):
+        """
+        Verify:
+        - 'MS Edge' resolves to Edge.
+        """
+        edge_path = "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
+        with patch.object(self.resolver, "_find_browser", side_effect=lambda b: edge_path if b == "edge" else None), \
+             patch.object(self.resolver, "_check_execution_alias", return_value=None):
+            res_ms_edge = self.resolver.resolve("MS Edge")
+            res_edge = self.resolver.resolve("Edge")
+            res_full = self.resolver.resolve("Microsoft Edge")
+
+            self.assertEqual(res_ms_edge, edge_path)
+            self.assertEqual(res_edge, edge_path)
+            self.assertEqual(res_full, edge_path)
+
+    def test_tg2_ms_word_resolution(self):
+        """
+        Verify:
+        - 'MS Word' resolves to Word.
+        """
+        word_path = "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE"
+        mock_index = {
+            "word": word_path
+        }
+        with patch.object(self.resolver, "_get_app_index", return_value=mock_index), \
+             patch.object(self.resolver, "_check_execution_alias", return_value=None):
+
+            res_ms_word = self.resolver.resolve("MS Word")
+            res_word = self.resolver.resolve("Word")
+            res_full = self.resolver.resolve("Microsoft Word")
+
+            self.assertEqual(res_ms_word, word_path)
+            self.assertEqual(res_word, word_path)
+            self.assertEqual(res_full, word_path)
+
+    def test_tg2_negative_matching_visual_studio_vs_code(self):
+        """
+        Verify negative matching: 'Visual Studio' does NOT resolve to 'Code.exe'.
+        """
+        code_path = "C:\\Program Files\\Microsoft VS Code\\Code.exe"
+        mock_index = {
+            "visual studio code": code_path
+        }
+        with patch.object(self.resolver, "_get_app_index", return_value=mock_index), \
+             patch.object(self.resolver, "_check_execution_alias", return_value=None):
+
+            res = self.resolver.resolve("Visual Studio")
+            self.assertIsNone(res)
+
+    def test_tg2_ambiguous_terms_remain_ambiguous(self):
+        """
+        Verify ambiguous terms remain ambiguous and no unintended substring matching is introduced.
+        """
+        mock_index = {
+            "registry editor": "C:\\Windows\\regedit.exe",
+            "task manager": "C:\\Windows\\system32\\taskmgr.exe",
+            "visual studio code": "C:\\Program Files\\Microsoft VS Code\\Code.exe"
+        }
+        with patch.object(self.resolver, "_get_app_index", return_value=mock_index), \
+             patch.object(self.resolver, "_check_execution_alias", return_value=None):
+
+            self.assertIsNone(self.resolver.resolve("editor"))
+            self.assertIsNone(self.resolver.resolve("terminal"))
+            self.assertIsNone(self.resolver.resolve("tool"))
+            self.assertIsNone(self.resolver.resolve("manager"))
+
+
 if __name__ == "__main__":
     unittest.main()

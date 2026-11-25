@@ -10,9 +10,60 @@ from models import Context, ExecutionResult, ExecutionStatus, Intent
 class ContextStore:
     """In-memory store managing session context state with verified execution update filtering"""
 
+    RECOGNIZED_BROWSERS = {
+        "chrome": "Chrome",
+        "google chrome": "Chrome",
+        "chrome.exe": "Chrome",
+        "edge": "Edge",
+        "microsoft edge": "Edge",
+        "msedge": "Edge",
+        "msedge.exe": "Edge",
+        "firefox": "Firefox",
+        "mozilla firefox": "Firefox",
+        "firefox.exe": "Firefox",
+        "brave": "Brave",
+        "brave browser": "Brave",
+        "brave.exe": "Brave",
+        "opera": "Opera",
+        "opera browser": "Opera",
+        "opera.exe": "Opera",
+        "safari": "Safari",
+        "safari.exe": "Safari",
+    }
+
     def __init__(self, max_history: int = 50):
         self._context = Context()
         self.max_history = max_history
+
+    def _identify_browser(self, app_name: Optional[str], result: Optional[ExecutionResult] = None) -> Optional[str]:
+        """
+        Safely and strictly identify if an opened application is a recognized browser.
+        Checks resolved execution data if available, followed by the target app name.
+        Avoids broad substring matching and arbitrary classifications.
+        """
+        # 1. Check resolved execution data if available
+        if result and getattr(result, "action_results", None):
+            for ar in result.action_results:
+                data = ar.get("data") if isinstance(ar, dict) else getattr(ar, "data", None)
+                if isinstance(data, dict):
+                    app_path = data.get("app_path") or data.get("resolved_path")
+                    if app_path and isinstance(app_path, str):
+                        import os
+                        base = os.path.basename(app_path).lower().strip()
+                        if base in self.RECOGNIZED_BROWSERS:
+                            return self.RECOGNIZED_BROWSERS[base]
+                        if base.endswith(".exe") and base[:-4] in self.RECOGNIZED_BROWSERS:
+                            return self.RECOGNIZED_BROWSERS[base[:-4]]
+
+        # 2. Check app_name
+        if app_name and isinstance(app_name, str):
+            clean = app_name.lower().strip()
+            if clean in self.RECOGNIZED_BROWSERS:
+                return self.RECOGNIZED_BROWSERS[clean]
+            if clean.endswith(".exe") and clean[:-4] in self.RECOGNIZED_BROWSERS:
+                return self.RECOGNIZED_BROWSERS[clean[:-4]]
+
+        return None
 
     def get_context(self) -> Context:
         """Retrieve current session Context"""
@@ -54,8 +105,14 @@ class ContextStore:
         if goal in ["OPEN_APP", "OPEN_TARGET"]:
             app_name = entities.get("target_app") or entities.get("target")
             if app_name:
-                self._context.active_app = app_name
-                self._context.last_opened_app = app_name
+                browser_name = self._identify_browser(app_name, result)
+                if browser_name:
+                    self._context.active_app = browser_name
+                    self._context.last_opened_app = browser_name
+                    self._context.last_opened_browser = browser_name
+                else:
+                    self._context.active_app = app_name
+                    self._context.last_opened_app = app_name
 
         elif goal in ["OPEN_WEBSITE", "OPEN_IN_BROWSER"]:
             website = entities.get("website") or entities.get("target")
@@ -63,8 +120,9 @@ class ContextStore:
             if website:
                 self._context.last_referenced_website = website
             if browser:
-                self._context.last_opened_browser = browser
-                self._context.active_app = browser
+                normalized_b = self._identify_browser(browser, result) or browser
+                self._context.last_opened_browser = normalized_b
+                self._context.active_app = normalized_b
 
         elif goal == "OPEN_FILE":
             path_ref = entities.get("path_ref") or entities.get("target")

@@ -20,12 +20,15 @@ class AppCloser:
             'google chrome': 'chrome.exe',
             'edge': 'msedge.exe',
             'microsoft edge': 'msedge.exe',
+            'ms edge': 'msedge.exe',
             'firefox': 'firefox.exe',
             'brave': 'brave.exe',
             'opera': 'opera.exe',
             
             # Microsoft Office
             'word': 'WINWORD.EXE',
+            'ms word': 'WINWORD.EXE',
+            'microsoft word': 'WINWORD.EXE',
             'excel': 'EXCEL.EXE',
             'powerpoint': 'POWERPNT.EXE',
             'outlook': 'OUTLOOK.EXE',

@@ -820,8 +820,9 @@ class ArcEngine:
         aliases = [
             {"calculator", "calc", "calc.exe", "calculatorapp.exe"},
             {"google chrome", "chrome", "chrome.exe"},
-            {"microsoft edge", "edge", "msedge.exe", "msedge"},
-            {"visual studio code", "vscode", "code", "code.exe"},
+            {"microsoft edge", "ms edge", "edge", "msedge.exe", "msedge"},
+            {"visual studio code", "vscode", "vs code", "code", "code.exe"},
+            {"microsoft word", "ms word", "word", "winword", "winword.exe"},
             {"paint", "mspaint", "mspaint.exe"},
             {"command prompt", "cmd", "cmd.exe"},
             {"powershell", "powershell.exe", "pwsh", "pwsh.exe"},

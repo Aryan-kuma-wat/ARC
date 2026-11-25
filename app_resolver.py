@@ -29,6 +29,20 @@ class AppResolver:
         "editor", "text editor", "prompt", "terminal", "tool", "manager", "app", "application"
     }
 
+    # Canonical alias normalization for deterministic, environment-independent resolution
+    CANONICAL_APP_ALIASES: Dict[str, str] = {
+        "vs code": "visual studio code",
+        "vscode": "visual studio code",
+        "code": "visual studio code",
+        "visual studio code": "visual studio code",
+        "ms edge": "edge",
+        "microsoft edge": "edge",
+        "edge": "edge",
+        "ms word": "word",
+        "microsoft word": "word",
+        "word": "word",
+    }
+
     def __init__(self):
         self.app_cache: Dict[str, str] = {}
         
@@ -57,6 +71,7 @@ class AppResolver:
             Full path to executable, .lnk file, or uwp: prefix, or None if not found
         """
         app_name_lower = app_name.lower().strip()
+        app_name_lower = self.CANONICAL_APP_ALIASES.get(app_name_lower, app_name_lower)
         
         # PRIORITY 0: Check cache first (fastest)
         if app_name_lower in self.app_cache:
@@ -65,6 +80,8 @@ class AppResolver:
         # PRIORITY 1: App Execution Alias (modern Windows apps)
         # Examples: code (VS Code), python, node, etc.
         alias_path = self._check_execution_alias(app_name_lower)
+        if not alias_path and app_name_lower == "visual studio code":
+            alias_path = self._check_execution_alias("code")
         if alias_path:
             self.app_cache[app_name_lower] = alias_path
             return alias_path
@@ -75,6 +92,7 @@ class AppResolver:
             "google chrome": "chrome",
             "edge": "edge",
             "microsoft edge": "edge",
+            "ms edge": "edge",
             "browser": "edge",  # Default to Edge on Windows
             "firefox": "firefox",
             "mozilla firefox": "firefox",
@@ -283,6 +301,10 @@ class AppResolver:
             if clean_name in self.SENSITIVE_ADMIN_APPS or any(admin_app == clean_name for admin_app in self.SENSITIVE_ADMIN_APPS):
                 continue
 
+            # Negative matching protection: Visual Studio must NEVER resolve to Visual Studio Code
+            if query_lower in ["visual studio", "microsoft visual studio"] and "code" in clean_name.split():
+                continue
+
             name_tokens = clean_name.split()
             # Whole-word token check: all query tokens must match words in name_tokens
             if all(qt in name_tokens for qt in query_tokens):
@@ -485,6 +507,7 @@ class AppResolver:
         Used to prioritize app launch over file search
         """
         app_name_lower = app_name.lower().strip()
+        app_name_lower = self.CANONICAL_APP_ALIASES.get(app_name_lower, app_name_lower)
         
         # Check builtins first
         if self._resolve_builtin(app_name_lower):
@@ -493,7 +516,7 @@ class AppResolver:
         # Browser name mappings for detection
         browser_keywords = {
             "chrome": ["chrome", "google chrome"],
-            "edge": ["edge", "microsoft edge", "browser"],
+            "edge": ["edge", "microsoft edge", "ms edge", "browser"],
             "firefox": ["firefox", "mozilla firefox"],
             "brave": ["brave", "brave browser"],
             "opera": ["opera"],
