@@ -2,3 +2,16 @@
 __pycache__/
 *.py[cod]
 *$py.class
+
+# Test and tool caches
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local secrets
+.env
+*.env
+
+# Build output (PyInstaller)
+build/
+dist/
