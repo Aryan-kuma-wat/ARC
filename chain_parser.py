@@ -12,6 +12,7 @@ class ChainParser:
     
     # Chain connectors in priority order (longer phrases first to avoid partial matches)
     CONNECTORS = [
+        "and then",
         "after that",
         "then",
         "and"
@@ -41,8 +42,9 @@ class ChainParser:
         
         # Check if command contains any connectors
         has_connector = False
+        norm_lower = normalized.lower()
         for connector in ChainParser.CONNECTORS:
-            if f" {connector} " in normalized.lower():
+            if f" {connector} " in norm_lower or f",{connector} " in norm_lower or f", {connector} " in norm_lower:
                 has_connector = True
                 break
         
@@ -78,8 +80,9 @@ class ChainParser:
             
             for segment in result:
                 # Split each segment by the current connector (case-insensitive)
+                # Supports optional comma and whitespace before connector
                 parts = re.split(
-                    f"\\s+{re.escape(connector)}\\s+",
+                    rf"(?:,\s*|\s+){re.escape(connector)}\s+",
                     segment,
                     flags=re.IGNORECASE
                 )
@@ -106,7 +109,7 @@ class ChainParser:
         normalized = command.lower()
         
         for connector in ChainParser.CONNECTORS:
-            if f" {connector} " in normalized:
+            if f" {connector} " in normalized or f",{connector} " in normalized or f", {connector} " in normalized:
                 return True
         
         return False

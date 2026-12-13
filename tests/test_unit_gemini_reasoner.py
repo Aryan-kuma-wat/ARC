@@ -149,7 +149,8 @@ class TestUnitGeminiReasoner(unittest.TestCase):
 
     def test_action_registry_get_capability_descriptors_default(self):
         descriptors = self.registry.get_capability_descriptors()
-        self.assertEqual(len(descriptors), 6)
+        # 6 core open/close-app goals + 7 integrated Gate 5D window goals (M6.3)
+        self.assertEqual(len(descriptors), 13)
         for desc in descriptors:
             self.assertIn("goal", desc)
             self.assertIn("description", desc)
@@ -163,7 +164,7 @@ class TestUnitGeminiReasoner(unittest.TestCase):
         descriptors = self.registry.get_capability_descriptors()
         goals = [d["goal"] for d in descriptors]
         self.assertNotIn("CLOSE_APP", goals)
-        self.assertEqual(len(descriptors), 5)
+        self.assertEqual(len(descriptors), 12)
 
     # -------------------------------------------------------------------------
     # 3. Gemini Reasoner Propose & MockTransport Integration Tests
@@ -341,7 +342,7 @@ class TestUnitGeminiReasoner(unittest.TestCase):
         sent_payload = transport.recorded_payloads[0]
         self.assertEqual(sent_payload["user_goal"], "organize my workspace")
         self.assertEqual(sent_payload["verified_context"], {"active_app": "notepad"})
-        self.assertEqual(len(sent_payload["supported_capabilities"]), 6)
+        self.assertEqual(len(sent_payload["supported_capabilities"]), 13)
 
 
 if __name__ == "__main__":

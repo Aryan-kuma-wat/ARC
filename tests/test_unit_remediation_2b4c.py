@@ -271,7 +271,7 @@ class TestMilestone2B4CContextResolver(unittest.TestCase):
         enriched, res = self.resolver.resolve(intent, ctx)
 
         self.assertEqual(res.status, ResolutionStatus.UNAVAILABLE)
-        self.assertIn("Could not resolve reference 'it'", res.clarification_message)
+        self.assertIn("unavailable", res.clarification_message.lower())
 
 
 class TestMilestone2B4CExecutionSemantics(unittest.TestCase):
@@ -285,6 +285,7 @@ class TestMilestone2B4CExecutionSemantics(unittest.TestCase):
         """
         mock_action = MagicMock()
         mock_action.name = "AppLaunch"
+        mock_action.parameters = {"app_name": "Chrome"}
         mock_action.risk_level = MagicMock()
         mock_action.validate.return_value = (True, "Valid")
         mock_action.execute.return_value = (True, "Opening Chrome...", {"app_name": "Chrome"})
@@ -304,7 +305,7 @@ class TestMilestone2B4CExecutionSemantics(unittest.TestCase):
             "timed_out": True
         }
 
-        engine = ExecutionEngine(observer=mock_observer)
+        engine = ExecutionEngine(observer=mock_observer, allow_test_doubles=True)
         res = engine.execute_plan(plan)
 
         self.assertEqual(res.status, ExecutionStatus.FAILED)
@@ -320,6 +321,7 @@ class TestMilestone2B4CExecutionSemantics(unittest.TestCase):
         """
         action1 = MagicMock()
         action1.name = "AppLaunch"
+        action1.parameters = {"app_name": "Paint"}
         action1.validate.return_value = (True, "Valid")
         action1.execute.return_value = (True, "Opening Paint...", {"app_name": "Paint"})
         action1.get_expected_state.return_value = ExpectedState(
@@ -329,6 +331,7 @@ class TestMilestone2B4CExecutionSemantics(unittest.TestCase):
 
         action2 = MagicMock()
         action2.name = "AppLaunch"
+        action2.parameters = {"app_name": "Calc"}
         action2.validate.return_value = (True, "Valid")
 
         plan = Plan(intent=Intent(goal="OPEN_APP", raw_command="open paint and open calc"))
@@ -343,7 +346,7 @@ class TestMilestone2B4CExecutionSemantics(unittest.TestCase):
             "timed_out": True
         }
 
-        engine = ExecutionEngine(observer=mock_observer)
+        engine = ExecutionEngine(observer=mock_observer, allow_test_doubles=True)
         res = engine.execute_plan(plan)
 
         # Action 1 ran, but timed out
@@ -397,7 +400,7 @@ class TestBrowserContextContinuityRemediation(unittest.TestCase):
         - Edge is NOT selected.
         - No real applications are launched.
         """
-        engine = ArcEngine()
+        engine = ArcEngine(allow_close=True)
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 
@@ -478,24 +481,36 @@ class TestBrowserContextContinuityRemediation(unittest.TestCase):
 
     def test_tg1_e_existing_contextual_behavior(self):
         """
-        Test E — Existing contextual behavior:
-        Ensure existing behavior for 'close it' remains intact.
-        Test both:
-        - Empty context -> unresolved/unavailable.
-        - Populated context -> resolves to the correct last contextual target.
+        Test E — Contextual close fail-closed & live foreground behavior:
+        - Missing window_resolver or empty desktop -> UNAVAILABLE (never falls back to AppCloser).
+        - Populated matching live foreground window -> resolves to CLOSE_WINDOW with binding.
         """
-        # Empty context
+        from models import WindowDisplayState, WindowInfo
+        from window_resolver import MockWindowResolver
+
+        # Empty context without resolver
         ctx_empty = Context()
         intent_it = Intent(raw_command="close it", goal="CLOSE", entities={"target": "it"})
         _, res_empty = self.resolver.resolve(intent_it, ctx_empty)
         self.assertEqual(res_empty.status, ResolutionStatus.UNAVAILABLE)
 
-        # Populated context with active_app = "notepad"
+        # Populated context without window_resolver MUST also fail closed
         ctx_populated = Context(active_app="notepad")
-        enriched, res_pop = self.resolver.resolve(intent_it, ctx_populated)
+        _, res_no_wr = self.resolver.resolve(intent_it, ctx_populated)
+        self.assertEqual(res_no_wr.status, ResolutionStatus.UNAVAILABLE)
+
+        # With live matching Notepad foreground window -> resolves to CLOSE_WINDOW
+        wr = MockWindowResolver()
+        wr.add_window(WindowInfo(
+            hwnd=101, pid=2001, title="Untitled - Notepad", class_name="Notepad",
+            is_visible=True, is_responsive=True, display_state=WindowDisplayState.NORMAL,
+            is_foreground=True,
+        ))
+        enriched, res_pop = self.resolver.resolve(intent_it, ctx_populated, window_resolver=wr)
         self.assertEqual(res_pop.status, ResolutionStatus.RESOLVED)
-        self.assertEqual(res_pop.resolved_entity, "notepad")
-        self.assertEqual(enriched.entities.get("target_app"), "notepad")
+        self.assertEqual(res_pop.resolved_entity, "Untitled - Notepad")
+        self.assertEqual(enriched.goal, "CLOSE_WINDOW")
+        self.assertEqual(enriched.entities.get("target"), "Untitled - Notepad")
 
 
 class TestMultiWordAliasResolutionRemediation(unittest.TestCase):

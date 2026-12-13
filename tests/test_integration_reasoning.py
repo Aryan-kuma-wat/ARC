@@ -140,7 +140,9 @@ class TestIntegrationReasoning(unittest.TestCase):
     @patch("verifier.Verifier.verify")
     def test_chain_halts_on_unavailable_context_reference(self, mock_verify, mock_observe, mock_launch):
         """Verify chain halts cleanly when contextual reference cannot be resolved"""
-        with patch.dict(os.environ, {}, clear=True):
+        clean_env = dict(os.environ)
+        clean_env.pop("ANTIGRAVITY_AGENT", None)
+        with patch.dict(os.environ, clean_env, clear=True):
             self.engine.controller_mode = False
             self.engine.context_store.clear_context()
 
@@ -149,30 +151,47 @@ class TestIntegrationReasoning(unittest.TestCase):
             # Step 2 (open notepad) must NOT have executed
             mock_launch.assert_not_called()
 
-            # Chain halted at step 1 due to unavailable reference
+            # Chain halted at step 1 due to unavailable foreground/context resolution
             self.assertIn("Chain stopped at step 1 of 2", res)
             self.assertIn("Completed: 0 actions", res)
-            self.assertIn("Could not resolve reference 'it'", res)
+            self.assertIn("unavailable", res.lower())
 
     @patch("executor.Executor.execute_app")
     @patch("app_closer.AppCloser.close_app")
     @patch("observer.Observer.observe_state")
     @patch("verifier.Verifier.verify")
     def test_chain_with_valid_contextual_reference_succeeds(self, mock_verify, mock_observe, mock_close, mock_launch):
-        """Verify chain preflight permits valid contextual references that resolve at runtime"""
-        with patch.dict(os.environ, {}, clear=True):
-            self.engine.controller_mode = False
-            mock_launch.return_value = (True, "Notepad launched")
-            mock_close.return_value = (True, "Closed notepad")
+        """Verify chain preflight permits valid contextual references resolved via fresh foreground window"""
+        from models import WindowDisplayState, WindowInfo
+        from window_resolver import MockWindowResolver
+
+        clean_env = dict(os.environ)
+        clean_env.pop("ANTIGRAVITY_AGENT", None)
+        with patch.dict(os.environ, clean_env, clear=True):
+            wr = MockWindowResolver()
+            engine = ArcEngine(allow_close=True, window_resolver=wr)
+            engine.process_command("start")
+            engine.controller_mode = False
+
+            def _launch_with_fg(*args, **kwargs):
+                wr.add_window(WindowInfo(
+                    hwnd=101, pid=2001, title="Untitled - Notepad", class_name="Notepad",
+                    is_visible=True, is_responsive=True, display_state=WindowDisplayState.NORMAL,
+                    is_foreground=True,
+                ))
+                return (True, "Notepad launched")
+
+            mock_launch.side_effect = _launch_with_fg
             mock_observe.return_value = {"telemetry_available": True, "process_running": True}
             mock_verify.return_value = VerificationResult(
                 verified=True, status=ExecutionStatus.SUCCESS, category=None, details="Verified"
             )
 
-            res = self.engine.process_command("open notepad then close it")
+            res = engine.process_command("open notepad then close it")
             self.assertIn("completed 2 actions", res.lower())
             mock_launch.assert_called_once()
-            mock_close.assert_called_once_with("notepad")
+            self.assertIsNone(wr.get_window_by_hwnd(101))
+            mock_close.assert_not_called()
 
 
 if __name__ == "__main__":

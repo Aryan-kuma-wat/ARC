@@ -8,6 +8,8 @@ import subprocess
 import os
 from typing import Optional, List, Tuple
 
+from close_authorization import dispatch_close_operation, verify_close_authorization
+
 
 class AppCloser:
     """Close Windows applications gracefully with focus-safety"""
@@ -53,6 +55,7 @@ class AppCloser:
             'control': 'control.exe',
             'snipping tool': 'SnippingTool.exe',
             'wordpad': 'write.exe',
+            'code': 'Code.exe',
             'vscode': 'Code.exe',
             'vs code': 'Code.exe',
             'visual studio code': 'Code.exe',
@@ -76,6 +79,19 @@ class AppCloser:
             'conhost.exe'
         ]
     
+    def _check_close_authorization(self, app_name: str, *, stage: str = "verify") -> Optional[str]:
+        """Enforce development freeze and ExecutionEngine close authorization on every close path."""
+        if os.environ.get("ANTIGRAVITY_AGENT") is not None:
+            return "Close actions are disabled in development mode."
+        auth_ok, auth_msg = verify_close_authorization(
+            action_name="AppClose",
+            target=app_name,
+            stage=stage,
+        )
+        if not auth_ok:
+            return auth_msg
+        return None
+
     def close_app(self, app_name: str) -> Tuple[bool, str]:
         """
         Close an application with window-focus safety
@@ -84,6 +100,7 @@ class AppCloser:
         Falls back to taskkill if Windows API is unavailable.
         
         SAFETY PROTOCOL:
+        0. Verify development freeze is inactive and active ExecutionEngine close authorization grant exists
         1. Find target application window by process name
         2. Verify target is NOT the ARC controller process
         3. Focus the target window
@@ -96,6 +113,10 @@ class AppCloser:
         Returns:
             Tuple of (success, message)
         """
+        auth_err = self._check_close_authorization(app_name, stage="closer")
+        if auth_err is not None:
+            return False, auth_err
+
         # Try window-safe close first
         try:
             import win32gui
@@ -117,13 +138,19 @@ class AppCloser:
         Returns:
             Tuple of (success, message)
         """
+        auth_err = self._check_close_authorization(app_name, stage="safe")
+        if auth_err is not None:
+            return False, auth_err
+
         import win32gui
         import win32process
         import pyautogui
         
         # Resolve app name to process name
         process_name = self._resolve_process_name(app_name)
-        
+        if not process_name:
+            return False, f"Unknown or unsupported application '{app_name}'."
+
         # Check if process is running
         if not self.is_process_running(process_name):
             return False, f"{app_name.title()} is not running."
@@ -203,8 +230,16 @@ class AppCloser:
         
         # SAFE TO CLOSE: Target window is in foreground and verified
         try:
-            # Send Alt+F4 to close the focused window
-            pyautogui.hotkey('alt', 'f4')
+            # Synchronize final authorization check + dispatch under _DISPATCH_LOCK
+            dispatched, dispatch_msg, _ = dispatch_close_operation(
+                action_name="AppClose",
+                target=app_name,
+                dispatch_fn=lambda: pyautogui.hotkey('alt', 'f4'),
+                verify_fn=verify_close_authorization,
+            )
+            if not dispatched:
+                return False, dispatch_msg
+
             time.sleep(0.5)
             
             # Check if process closed
@@ -230,9 +265,15 @@ class AppCloser:
         Returns:
             Tuple of (success, message)
         """
+        auth_err = self._check_close_authorization(app_name, stage="verify")
+        if auth_err is not None:
+            return False, auth_err
+
         # Resolve app name to process name
         process_name = self._resolve_process_name(app_name)
-        
+        if not process_name:
+            return False, f"Unknown or unsupported application '{app_name}'."
+
         # Check if process is running
         if not self.is_process_running(process_name):
             return False, f"{app_name.title()} is not running."
@@ -245,14 +286,21 @@ class AppCloser:
         
         # Try to close gracefully using taskkill
         try:
-            # Use taskkill with /IM flag to close by image name
+            # Use taskkill with /IM flag to close by image name inside synchronized dispatch
             # We use the graceful close option first (without /F)
-            result = subprocess.run(
-                ['taskkill', '/IM', process_name],
-                capture_output=True,
-                text=True,
-                timeout=5
+            dispatched, dispatch_msg, result = dispatch_close_operation(
+                action_name="AppClose",
+                target=app_name,
+                dispatch_fn=lambda: subprocess.run(
+                    ['taskkill', '/IM', process_name],
+                    capture_output=True,
+                    text=True,
+                    timeout=5
+                ),
+                verify_fn=verify_close_authorization,
             )
+            if not dispatched:
+                return False, dispatch_msg
             
             # Wait a moment for the process to close
             time.sleep(0.5)

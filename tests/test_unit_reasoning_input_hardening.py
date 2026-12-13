@@ -444,18 +444,21 @@ class TestTargetIntegrityReconciliation(unittest.TestCase):
         self.engine.reasoner.transport = DummyTransport(response_text=proposal_json)
 
         # In controller/dev mode close actions are safety-frozen; temporarily disable controller_mode for logic test
-        self.engine.controller_mode = False
+        engine = ArcEngine(reasoner=self.engine.reasoner, allow_close=True)
+        engine.state = ArcEngine.STATE_ACTIVE
+        engine.context_store.get_context().active_app = "notepad"
+        engine.controller_mode = False
         with patch.dict("os.environ", {}, clear=True):
             # When evaluated through reasoning, contextual conflict must fail validation
-            with patch.object(self.engine, "_is_direct_command", return_value=False):
-                result = self.engine.process_command_to_result("Close the application I just opened")
+            with patch.object(engine, "_is_direct_command", return_value=False):
+                result = engine.process_command_to_result("Close the application I just opened")
                 self.assertEqual(result.status, ExecutionStatus.FAILED)
                 self.assertEqual(result.failure_category, FailureCategory.ACTION_VALIDATION_FAILED)
                 self.assertIn("conflicts with verified contextual target", result.message)
                 mock_close.assert_not_called()
 
             # In direct command resolution, verified context (notepad) is closed, never calculator
-            fast_result = self.engine.process_command_to_result("Close the application I just opened")
+            fast_result = engine.process_command_to_result("Close the application I just opened")
             self.assertIn(fast_result.status, [ExecutionStatus.SUCCESS, ExecutionStatus.NOT_VERIFIED])
             self.assertEqual(mock_close.call_count, 1)
             self.assertIn("notepad", mock_close.call_args[0][0].lower())

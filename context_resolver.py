@@ -3,8 +3,15 @@ ARC Context Resolver Component - Milestone 1C
 Action-aware deterministic pronoun and reference resolver.
 """
 
+import re
+import time
 from typing import Tuple, List, Optional
-from models import Intent, Context, ContextResolutionResult, ResolutionStatus
+from models import (
+    Intent, Context, ContextResolutionResult, ResolutionStatus,
+    EphemeralForegroundIdentity, WindowDisplayState, WindowInfo,
+)
+from window_resolver import IWindowResolver, WindowResolverError
+from actions import is_raw_numeric_window_target, is_tab_reference_text
 
 
 class ContextResolver:
@@ -33,10 +40,12 @@ class ContextResolver:
     PRONOUNS = [
         "it", "this", "that", "them",
         # Generic bare references
-        "app", "application", "file", "document", "website", "site", "browser",
+        "app", "application", "file", "document", "website", "site", "browser", "window",
         # Apps
         "the app", "that app", "this app",
         "the application", "that application", "this application",
+        # Windows
+        "the window", "that window", "this window",
         # Files / Documents
         "the file", "that file", "this file",
         "the document", "that document", "this document",
@@ -70,13 +79,252 @@ class ContextResolver:
         "whatever i opened",
     ]
 
-    def resolve(self, intent: Intent, context: Context) -> Tuple[Intent, ContextResolutionResult]:
+    _WINDOW_MANAGEMENT_GOALS = frozenset({
+        "FOCUS_WINDOW", "MINIMIZE_WINDOW", "MAXIMIZE_WINDOW",
+        "RESTORE_WINDOW", "CLOSE_WINDOW", "MOVE_WINDOW", "RESIZE_WINDOW",
+    })
+
+    _APP_ALIASES = {
+        "chrome": ("chrome", "google chrome"),
+        "edge": ("edge", "microsoft edge", "msedge"),
+        "firefox": ("firefox", "mozilla firefox"),
+        "brave": ("brave",),
+        "opera": ("opera",),
+        "vscode": ("vscode", "vs code", "visual studio code"),
+        "code": ("visual studio code", "vscode", "code"),
+        "word": ("word", "microsoft word", "winword"),
+        "calc": ("calc", "calculator"),
+        "calculator": ("calc", "calculator"),
+        "notepad": ("notepad",),
+    }
+
+    @classmethod
+    def _matches_window_identity(cls, stored_app: Optional[str], fg_win: WindowInfo) -> bool:
+        """Check whether stored active_app consistently matches the live foreground window."""
+        if not stored_app or not isinstance(stored_app, str):
+            return False
+        s_norm = stored_app.strip().lower().removesuffix(".exe")
+        if not s_norm:
+            return False
+        title_low = (fg_win.title or "").lower()
+        cls_low = (fg_win.class_name or "").lower()
+        terms = cls._APP_ALIASES.get(s_norm, (s_norm,))
+        for term in terms:
+            if term and (term in title_low or term in cls_low):
+                return True
+        if len(s_norm) >= 3 and title_low and title_low in s_norm:
+            return True
+        return False
+
+    @classmethod
+    def _is_browser_window(cls, fg_win: WindowInfo) -> bool:
+        title_low = (fg_win.title or "").lower()
+        cls_low = (fg_win.class_name or "").lower()
+        browser_markers = ("chrome", "edge", "firefox", "brave", "opera", "safari")
+        return any(m in title_low or m in cls_low for m in browser_markers)
+
+    @staticmethod
+    def _is_active_explicit_ref(ref: str) -> bool:
+        return (
+            any(m in ref for m in ["active ", "current ", "foreground"])
+            or ref in [
+                "active window", "current window",
+                "active app", "current app",
+                "active application", "current application",
+            ]
+        )
+
+    @staticmethod
+    def _is_last_explicit_ref(ref: str) -> bool:
+        return any(
+            m in ref for m in [
+                "last opened", "just opened", "previously opened",
+                "previous app", "previous application", "previous window",
+                "last app", "last application", "last window",
+                "i just opened", "was opened", "i opened",
+            ]
+        )
+
+    def _resolve_window_foreground(
+        self,
+        intent: Intent,
+        goal: str,
+        raw_ref: str,
+        ref_key: Optional[str],
+        target_entity: Optional[str],
+        context: Context,
+        window_resolver: Optional[IWindowResolver],
+    ) -> Tuple[Intent, ContextResolutionResult]:
+        """Resolve contextual window references via fresh read-only foreground observation."""
+        is_active_explicit = self._is_active_explicit_ref(raw_ref)
+        is_browser_ref = ("browser" in raw_ref)
+
+        if window_resolver is None:
+            return intent, ContextResolutionResult(
+                status=ResolutionStatus.UNAVAILABLE,
+                clarification_message=(
+                    "Window resolution is unavailable; cannot safely identify the active foreground window."
+                ),
+                candidates=[],
+            )
+
+        try:
+            fg_win = window_resolver.get_foreground_window()
+        except (WindowResolverError, OSError, RuntimeError) as exc:
+            return intent, ContextResolutionResult(
+                status=ResolutionStatus.UNAVAILABLE,
+                clarification_message=(
+                    f"Could not resolve '{target_entity or raw_ref}': foreground window observation "
+                    f"failed ({type(exc).__name__}: {exc})."
+                ),
+                candidates=[],
+            )
+        if fg_win is None:
+            return intent, ContextResolutionResult(
+                status=ResolutionStatus.UNAVAILABLE,
+                clarification_message=(
+                    f"Could not resolve '{target_entity or raw_ref}': no active foreground window is available."
+                ),
+                candidates=[],
+            )
+
+        if (
+            isinstance(fg_win.hwnd, bool)
+            or not isinstance(fg_win.hwnd, int)
+            or fg_win.hwnd <= 0
+            or isinstance(fg_win.pid, bool)
+            or not isinstance(fg_win.pid, int)
+            or fg_win.pid <= 0
+        ):
+            return intent, ContextResolutionResult(
+                status=ResolutionStatus.UNAVAILABLE,
+                clarification_message="Current foreground window lacks valid HWND or PID identity.",
+                candidates=[],
+            )
+
+        if (
+            not fg_win.is_visible
+            or fg_win.display_state in (WindowDisplayState.HIDDEN, WindowDisplayState.MINIMIZED)
+            or not fg_win.is_foreground
+        ):
+            return intent, ContextResolutionResult(
+                status=ResolutionStatus.UNAVAILABLE,
+                clarification_message="Current foreground window is not visible in the foreground.",
+                candidates=[],
+            )
+
+        fg_title = (fg_win.title or "").strip()
+        if not fg_title:
+            return intent, ContextResolutionResult(
+                status=ResolutionStatus.UNAVAILABLE,
+                clarification_message="Current foreground window has no identifiable title.",
+                candidates=[],
+            )
+
+        if is_browser_ref and not self._is_browser_window(fg_win):
+            return intent, ContextResolutionResult(
+                status=ResolutionStatus.UNAVAILABLE,
+                clarification_message=(
+                    f"Current foreground window '{fg_title}' is not a recognized browser."
+                ),
+                candidates=[],
+            )
+
+        try:
+            proc_name = window_resolver.get_process_name(fg_win)
+        except (WindowResolverError, OSError, RuntimeError) as exc:
+            return intent, ContextResolutionResult(
+                status=ResolutionStatus.UNAVAILABLE,
+                clarification_message=(
+                    f"Could not resolve '{target_entity or raw_ref}': process identity observation "
+                    f"failed ({type(exc).__name__}: {exc})."
+                ),
+                candidates=[],
+            )
+
+        require_proc_id = bool(
+            getattr(window_resolver, "require_process_identity", False)
+            or intent.constraints.get("require_process_identity", False)
+        )
+        if require_proc_id and not proc_name:
+            return intent, ContextResolutionResult(
+                status=ResolutionStatus.UNAVAILABLE,
+                clarification_message=(
+                    f"Could not resolve '{target_entity or raw_ref}': trustworthy process identity "
+                    f"is required but unavailable for foreground window '{fg_title}'."
+                ),
+                candidates=[],
+            )
+
+        fg_binding = EphemeralForegroundIdentity(
+            hwnd=fg_win.hwnd,
+            pid=fg_win.pid,
+            title=fg_title,
+            observed_at_monotonic=time.monotonic(),
+            process_name=proc_name,
+            require_still_foreground=True,
+            require_process_identity=require_proc_id,
+        )
+
+        # Explicit "active window" / "current window" binds the fresh foreground observation
+        if not is_active_explicit:
+            # Generic pronoun/demonstrative ("it", "this window", "that window"):
+            # Reject unexplained stored active/last_opened disagreement OR stored vs live foreground conflict.
+            if (
+                context.active_app
+                and context.last_opened_app
+                and not getattr(context, "active_app_from_focus", False)
+            ):
+                act_norm = context.active_app.strip().lower().removesuffix(".exe")
+                last_norm = context.last_opened_app.strip().lower().removesuffix(".exe")
+                if act_norm != last_norm:
+                    cands = [context.active_app, context.last_opened_app]
+                    return intent, ContextResolutionResult(
+                        status=ResolutionStatus.AMBIGUOUS,
+                        clarification_message=(
+                            f"Which item do you mean by '{target_entity or 'it'}'? "
+                            f"Candidates: {', '.join(cands)}."
+                        ),
+                        candidates=cands,
+                    )
+
+            if context.active_app and not self._matches_window_identity(context.active_app, fg_win):
+                cands = [context.active_app, fg_title]
+                return intent, ContextResolutionResult(
+                    status=ResolutionStatus.AMBIGUOUS,
+                    clarification_message=(
+                        f"Stored active application '{context.active_app}' conflicts with current "
+                        f"foreground window '{fg_title}'. Please specify the target explicitly."
+                    ),
+                    candidates=cands,
+                )
+
+        enriched_intent = self._enrich_intent(
+            intent,
+            fg_title,
+            ref_key=ref_key,
+            foreground_binding=fg_binding,
+            raw_ref=raw_ref,
+        )
+        return enriched_intent, ContextResolutionResult(
+            status=ResolutionStatus.RESOLVED,
+            resolved_entity=fg_title,
+            candidates=[fg_title],
+        )
+
+    def resolve(
+        self,
+        intent: Intent,
+        context: Context,
+        window_resolver: Optional[IWindowResolver] = None,
+    ) -> Tuple[Intent, ContextResolutionResult]:
         """
         Inspect intent entities for contextual pronouns or references.
         
         Args:
             intent: Initial Intent object from IntentParser
             context: Current session Context from ContextStore
+            window_resolver: Optional read-only IWindowResolver for fresh foreground queries
             
         Returns:
             Tuple of (Enriched Intent, ContextResolutionResult)
@@ -111,22 +359,94 @@ class ContextResolver:
         if target_entity:
             is_contextual_ref = self._is_contextual_reference(target_entity)
 
+        # Unsupported tab-close & raw numeric defense-in-depth BEFORE contextual or app resolution
+        if goal == "CLOSE_TAB":
+            return intent, ContextResolutionResult(
+                status=ResolutionStatus.UNAVAILABLE,
+                clarification_message=(
+                    "Unsupported action goal 'CLOSE_TAB'. ARC cannot address or close individual browser tabs."
+                ),
+                candidates=[],
+            )
+        if target_entity and goal in {
+            "CLOSE", "CLOSE_APP", "CLOSE_WINDOW", "WINDOW_CLOSE",
+            "FOCUS_WINDOW", "MINIMIZE_WINDOW", "MAXIMIZE_WINDOW",
+            "RESTORE_WINDOW", "MOVE_WINDOW", "RESIZE_WINDOW",
+        }:
+            if is_tab_reference_text(target_entity) or self._is_independent_tab_reference(target_entity):
+                return intent, ContextResolutionResult(
+                    status=ResolutionStatus.UNAVAILABLE,
+                    clarification_message=(
+                        f"Unsupported tab close target '{target_entity}'. ARC cannot address or close individual browser tabs."
+                    ),
+                    candidates=[],
+                )
+            if (
+                goal in {"CLOSE", "CLOSE_APP", "CLOSE_WINDOW", "WINDOW_CLOSE"}
+                and is_raw_numeric_window_target(target_entity)
+                and getattr(intent, "_foreground_binding", None) is None
+            ):
+                return intent, ContextResolutionResult(
+                    status=ResolutionStatus.UNAVAILABLE,
+                    clarification_message=(
+                        f"Invalid numeric target '{target_entity}' for '{goal}'."
+                    ),
+                    candidates=[],
+                )
+
         # If entity is present and NOT a contextual reference, return resolved
         if target_entity and not is_contextual_ref:
             return intent, ContextResolutionResult(status=ResolutionStatus.RESOLVED)
 
-        # Missing required entity check for target-required actions
         if not target_entity:
-            if goal in ["OPEN_APP", "OPEN_FILE", "OPEN_WEBSITE", "OPEN_IN_BROWSER", "CREATE_NEW_FILE"]:
+            if goal in [
+                "OPEN_APP", "OPEN_FILE", "OPEN_WEBSITE", "OPEN_IN_BROWSER", "CREATE_NEW_FILE",
+                "FOCUS_WINDOW", "MINIMIZE_WINDOW", "MAXIMIZE_WINDOW", "RESTORE_WINDOW",
+                "CLOSE_WINDOW", "MOVE_WINDOW", "RESIZE_WINDOW",
+            ]:
                 return intent, ContextResolutionResult(
                     status=ResolutionStatus.UNAVAILABLE,
                     clarification_message=f"Missing required target for action '{goal}'.",
                     candidates=[]
                 )
-            if goal not in ["CLOSE", "CLOSE_APP", "CLOSE_TAB"]:
-                return intent, ContextResolutionResult(status=ResolutionStatus.RESOLVED)
+            if goal in ["CLOSE", "CLOSE_APP"]:
+                return intent, ContextResolutionResult(
+                    status=ResolutionStatus.UNAVAILABLE,
+                    clarification_message=(
+                        "Missing close target: please specify which application or window to close "
+                        "(e.g., 'close Notepad' or 'close this window')."
+                    ),
+                    candidates=[],
+                )
+            return intent, ContextResolutionResult(status=ResolutionStatus.RESOLVED)
 
         raw_ref = target_entity.strip().lower() if target_entity else "it"
+        is_last_explicit = self._is_last_explicit_ref(raw_ref)
+        is_active_explicit = self._is_active_explicit_ref(raw_ref)
+        is_generic_close_pronoun = (
+            goal in ["CLOSE", "CLOSE_TAB"]
+            and bool(target_entity)
+            and raw_ref in ("it", "that", "this")
+        )
+        needs_live_foreground = (
+            (goal in self._WINDOW_MANAGEMENT_GOALS and not (is_last_explicit and not is_active_explicit))
+            or (
+                goal in ["CLOSE", "CLOSE_TAB"]
+                and "window" in raw_ref
+                and not (is_last_explicit and not is_active_explicit)
+            )
+            or is_generic_close_pronoun
+        )
+        if needs_live_foreground:
+            return self._resolve_window_foreground(
+                intent=intent,
+                goal=goal,
+                raw_ref=raw_ref,
+                ref_key=ref_key,
+                target_entity=target_entity,
+                context=context,
+                window_resolver=window_resolver,
+            )
 
         # Action-aware candidate selection
         candidates = self._get_action_aware_candidates(goal, raw_ref, context)
@@ -173,13 +493,65 @@ class ContextResolver:
         resolved_val = unique_candidates[0]
         
         # Enrich Intent with resolved entity
-        enriched_intent = self._enrich_intent(intent, resolved_val, ref_key=ref_key)
+        enriched_intent = self._enrich_intent(intent, resolved_val, ref_key=ref_key, raw_ref=raw_ref)
         
         return enriched_intent, ContextResolutionResult(
             status=ResolutionStatus.RESOLVED,
             resolved_entity=resolved_val,
             candidates=[resolved_val]
         )
+
+    @staticmethod
+    def _is_independent_tab_reference(text: str) -> bool:
+        """ContextResolver-local semantic check against browser tab targets (defense-in-depth)."""
+        if not isinstance(text, str):
+            return False
+        s = re.sub(r"\s+", " ", text.strip()).rstrip(".,;!? \t").lower().replace("\u2019", "'")
+        if not s or " - " in s or not re.search(r"\btabs?\b", s):
+            return False
+        owners = (
+            r"(?:google\s+chrome|chrome|microsoft\s+edge|ms\s+edge|edge|mozilla\s+firefox|firefox|"
+            r"brave\s+browser|brave|opera|safari|vivaldi|arc\s+browser|arc|comet\s+browser|browser|"
+            r"(?:(?:this|that|the|my|active|current|focused|foreground|same)\s+)?windows?)"
+        )
+        prev = None
+        while s != prev:
+            prev = s
+            s = re.sub(r"(?:,\s*|\s+)(?:right\s+now|now|please|immediately|quickly|already|pls|plz)$", "", s).strip(" ,.;!?\t")
+            s = re.sub(r"\s+(?:that|which)\s+(?:is|are|was|were)(?:\s+\w+){0,2}\s+(?:open|active|focused|selected|current|pinned|duplicated)\b", "", s).strip(" ,.;!?\t")
+            s = re.sub(rf"^(?:in|on|of|from|inside|for|within)\s+(?:the\s+|my\s+)?{owners},?\s+(.+)$", r"\1", s).strip()
+        owner_words = frozenset({
+            "chrome", "google", "edge", "microsoft", "ms", "firefox", "mozilla",
+            "brave", "opera", "safari", "vivaldi", "arc", "comet", "browser",
+            "window", "windows", "tab", "tabs", "one",
+        })
+        vocab = frozenset({
+            "tab", "tabs", "the", "a", "an", "this", "that", "my", "our", "your",
+            "all", "every", "each", "any", "another", "other", "both", "these",
+            "those", "one", "ones", "it", "me", "here", "there", "currently",
+            "presently", "still",
+            "chrome", "google", "edge", "microsoft", "ms", "firefox", "mozilla",
+            "brave", "opera", "safari", "vivaldi", "arc", "comet", "browser",
+            "window", "windows",
+            "current", "active", "present", "focused", "foreground", "previous", "prev",
+            "last", "open", "opened", "new", "next", "pinned", "unpinned", "duplicate",
+            "duplicated", "selected", "highlighted", "remaining", "corresponding",
+            "matching", "cloned", "main", "primary", "inactive", "background",
+            "incognito", "private", "blank", "empty", "recent", "muted", "audible",
+            "left", "right", "leftmost", "rightmost", "middle", "center", "centre",
+            "front", "back", "end", "far", "immediate", "immediately", "direct",
+            "directly", "just", "very", "hand", "side", "adjacent", "neighboring",
+            "neighbouring", "beside", "near", "by", "around", "to", "on", "at", "from",
+            "of", "in", "for", "within", "inside", "before", "after", "relative",
+            "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+            "eighth", "ninth", "tenth", "penultimate",
+        })
+        s = re.sub(r"\b([a-z0-9]+)(?:'s|s')\b", lambda m: m.group(1) if m.group(1) in owner_words else m.group(0), s)
+        s = re.sub(r"[,.;!?-]", " ", s)
+        tokens = [t for t in s.split() if t]
+        if not tokens or ("tab" not in tokens and "tabs" not in tokens):
+            return False
+        return all(t in vocab or bool(re.match(r"^(?:#?\d+|\d+(?:st|nd|rd|th))$", t)) for t in tokens)
 
     def _is_contextual_reference(self, text: str) -> bool:
         """Check if string is a contextual pronoun or reference"""
@@ -195,7 +567,7 @@ class ContextResolver:
         demonstrative_prefixes = ["that ", "this "]
         generic_nouns = [
             "app", "application", "website", "site", "file", "document", "browser",
-            "tool", "window", "tab", "page", "report", "notes", "doc", "folder"
+            "tool", "window", "page", "report", "notes", "doc", "folder"
         ]
         if any(clean.startswith(dp) for dp in demonstrative_prefixes) and any(n in clean for n in generic_nouns):
             return True
@@ -208,7 +580,7 @@ class ContextResolver:
         if any(sm in clean for sm in self_activity_markers) and any(n in clean for n in generic_nouns):
             return True
         # Stripped action verbs: "open it", "reopen the previous application", "open that website"
-        for verb in ["open ", "launch ", "start ", "run ", "close ", "reopen "]:
+        for verb in ["open ", "launch ", "start ", "run ", "close ", "reopen ", "focus ", "minimize ", "maximize ", "restore ", "move ", "resize ", "switch to "]:
             if clean.startswith(verb):
                 stripped = clean[len(verb):].strip()
                 if self._is_contextual_reference(stripped):
@@ -232,20 +604,75 @@ class ContextResolver:
             any(w in ref for w in ["app", "application", "tool", "program", "software", "window"])
         )
 
-        if goal in ["CLOSE", "CLOSE_APP", "CLOSE_TAB"]:
-            # Close action targets active or recently opened app
-            if is_browser_ref:
-                if context.last_opened_browser:
-                    candidates.append(context.last_opened_browser)
-                elif context.active_app and self._is_browser(context.active_app):
-                    candidates.append(context.active_app)
-            elif is_file_ref:
+        if goal in [
+            "FOCUS_WINDOW", "MINIMIZE_WINDOW", "MAXIMIZE_WINDOW",
+            "RESTORE_WINDOW", "CLOSE_WINDOW", "MOVE_WINDOW", "RESIZE_WINDOW",
+            "CLOSE", "CLOSE_APP", "CLOSE_TAB",
+        ]:
+            is_active_explicit = (
+                any(m in ref for m in ["active ", "current ", "foreground"])
+                or ref in ["active window", "current window", "active app", "current app", "active application", "current application"]
+            )
+            is_last_explicit = any(
+                m in ref for m in [
+                    "last opened", "just opened", "previously opened",
+                    "previous app", "previous application", "previous window",
+                    "last app", "last application", "last window",
+                    "i just opened", "was opened", "i opened",
+                ]
+            )
+
+            if goal in ["CLOSE", "CLOSE_APP", "CLOSE_TAB"] and is_file_ref:
                 if context.last_referenced_file:
                     candidates.append(context.last_referenced_file)
-            else:
+                return candidates
+
+            if is_browser_ref:
+                if is_active_explicit:
+                    if context.active_app and self._is_browser(context.active_app):
+                        candidates.append(context.active_app)
+                elif is_last_explicit:
+                    if context.last_opened_browser:
+                        candidates.append(context.last_opened_browser)
+                else:
+                    if context.last_opened_browser:
+                        candidates.append(context.last_opened_browser)
+                    elif context.active_app and self._is_browser(context.active_app):
+                        candidates.append(context.active_app)
+                return candidates
+
+            if is_active_explicit and not is_last_explicit:
                 if context.active_app:
                     candidates.append(context.active_app)
-                elif context.last_opened_app:
+                return candidates
+
+            if is_last_explicit and not is_active_explicit:
+                if context.last_opened_app:
+                    candidates.append(context.last_opened_app)
+                elif (
+                    goal in ["CLOSE", "CLOSE_APP", "CLOSE_TAB"]
+                    and "window" not in ref
+                    and context.active_app
+                ):
+                    # Preserve legacy app-close anaphora ("close the application I just opened") when
+                    # only active_app is populated in verified context.
+                    candidates.append(context.active_app)
+                return candidates
+
+            # Generic contextual reference (e.g., "it", "this window", "that window"):
+            # Never substitute last_opened_app when active_app is unavailable, and never
+            # silently resolve unexplained disagreement between active_app and last_opened_app.
+            if not context.active_app:
+                return candidates
+
+            candidates.append(context.active_app)
+            if (
+                context.last_opened_app
+                and not getattr(context, "active_app_from_focus", False)
+            ):
+                act_norm = context.active_app.strip().lower().removesuffix(".exe")
+                last_norm = context.last_opened_app.strip().lower().removesuffix(".exe")
+                if act_norm != last_norm:
                     candidates.append(context.last_opened_app)
 
         elif goal in ["OPEN_APP", "CREATE_NEW_FILE"] or is_app_ref:
@@ -278,13 +705,24 @@ class ContextResolver:
 
         return candidates
 
-    def _enrich_intent(self, intent: Intent, resolved_val: str, ref_key: Optional[str] = None) -> Intent:
-        """Enrich Intent dataclass with resolved entity"""
+    def _enrich_intent(
+        self,
+        intent: Intent,
+        resolved_val: str,
+        ref_key: Optional[str] = None,
+        foreground_binding: Optional[EphemeralForegroundIdentity] = None,
+        raw_ref: str = "",
+    ) -> Intent:
+        """Enrich Intent dataclass with resolved entity and optional ephemeral foreground binding."""
         new_entities = dict(intent.entities)
         new_goal = intent.goal
 
         if ref_key == "browser":
             new_entities["browser"] = resolved_val
+        elif intent.goal in ["CLOSE", "CLOSE_TAB"] and ("window" in raw_ref or foreground_binding is not None):
+            new_entities.pop("target_app", None)
+            new_entities["target"] = resolved_val
+            new_goal = "CLOSE_WINDOW"
         elif intent.goal in ["CLOSE", "CLOSE_APP", "CLOSE_TAB"]:
             new_entities["target_app"] = resolved_val
             new_entities["target"] = resolved_val
@@ -308,5 +746,6 @@ class ContextResolver:
             context=dict(intent.context),
             confidence=intent.confidence,
             required_actions=list(intent.required_actions),
-            raw_command=intent.raw_command
+            raw_command=intent.raw_command,
+            _foreground_binding=foreground_binding,
         )
