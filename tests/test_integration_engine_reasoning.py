@@ -199,11 +199,20 @@ class TestIntegrationEngineReasoning(unittest.TestCase):
         Verify contextual pronoun references without context ('close it') are resolved
         deterministically by ContextResolver without calling the reasoner.
         """
-        # Engine context is empty
-        res = self.engine.process_command("close it")
-        self.assertIn("Could not resolve reference 'it'", res)
-        # Reasoner was not called
-        self.assertEqual(len(self.transport.recorded_payloads), 0)
+        # Isolate normal mode locally so host ANTIGRAVITY_AGENT does not trigger dev freeze
+        clean_env = dict(os.environ)
+        clean_env.pop("ANTIGRAVITY_AGENT", None)
+        with patch.dict(os.environ, clean_env, clear=True):
+            orig_cm = self.engine.controller_mode
+            self.engine.controller_mode = False
+            try:
+                # Engine context and window_resolver unavailable
+                res = self.engine.process_command("close it")
+                self.assertIn("unavailable", res.lower())
+                # Reasoner was not called
+                self.assertEqual(len(self.transport.recorded_payloads), 0)
+            finally:
+                self.engine.controller_mode = orig_cm
 
     @patch("executor.Executor.execute_app")
     @patch("observer.Observer.observe_state")

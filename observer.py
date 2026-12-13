@@ -3,19 +3,48 @@ ARC Observer Component - Milestone 1B
 Gathers current OS system state telemetry without evaluation.
 """
 
+import csv
+import io
 import os
 import time
 import subprocess
-from typing import Dict, Any, Optional
-from models import ExpectedState
+from typing import Dict, Any, Optional, List, Tuple
+from models import ExpectedState, ExpectedWindowState, WindowDisplayState, WindowInfo
+from window_resolver import IWindowResolver, WindowResolverError
 
 
 class Observer:
     """Gathers actual OS system state observations into raw telemetry objects"""
 
-    def __init__(self, timeout_seconds: float = 2.0, poll_interval: float = 0.15):
-        self.timeout_seconds = timeout_seconds
-        self.poll_interval = poll_interval
+    SHARED_UWP_HOST_PROCESSES = frozenset({"applicationframehost.exe"})
+
+    _IGNORED_BACKGROUND_PROCESSES = frozenset({
+        "svchost.exe", "conhost.exe", "tasklist.exe", "dllhost.exe",
+        "runtimebroker.exe", "searchprotocolhost.exe", "searchindexer.exe",
+        "wmiprvse.exe", "backgroundtaskhost.exe", "ctfmon.exe",
+        "csrss.exe", "wininit.exe", "services.exe", "smartscreen.exe", "audiodg.exe",
+    })
+
+    _GENERIC_FILE_VIEWER_PROCESSES = frozenset({
+        "explorer.exe", "notepad.exe", "winword.exe", "excel.exe", "powerpnt.exe",
+        "acrord32.exe", "acrobat.exe", "foxitpdfreader.exe", "code.exe",
+        "msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "photos.exe",
+        "mediaplayer.exe", "vlc.exe",
+    })
+
+    def __init__(
+        self,
+        timeout_seconds: float = 2.0,
+        poll_interval: float = 0.15,
+        window_resolver: Optional[IWindowResolver] = None,
+    ):
+        if not isinstance(timeout_seconds, (int, float)) or timeout_seconds < 0:
+            raise ValueError(f"timeout_seconds must be a non-negative number, got {timeout_seconds!r}")
+        if not isinstance(poll_interval, (int, float)) or poll_interval <= 0:
+            raise ValueError(f"poll_interval must be a positive number, got {poll_interval!r}")
+        self.timeout_seconds = float(timeout_seconds)
+        self.poll_interval = float(poll_interval)
+        self.window_resolver = window_resolver
 
     def _check_process_running_once(self, process_name: str) -> Optional[bool]:
         """Execute tasklist once to check if process_name is running"""
@@ -102,6 +131,760 @@ class Observer:
         except Exception:
             return None
 
+    def _get_running_processes(self) -> Optional[List[Tuple[int, str]]]:
+        """Query running processes as [(pid, image_name_lower), ...] using tasklist CSV."""
+        try:
+            res = subprocess.run(
+                ["tasklist", "/FO", "CSV", "/NH"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=2,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            if res.returncode != 0:
+                return None
+            processes: List[Tuple[int, str]] = []
+            reader = csv.reader(io.StringIO(res.stdout or ""))
+            for row in reader:
+                if len(row) >= 2:
+                    img = row[0].strip().lower()
+                    try:
+                        pid = int(row[1].strip())
+                    except ValueError:
+                        continue
+                    if img:
+                        processes.append((pid, img))
+            return processes
+        except Exception:
+            return None
+
+    def _capture_window_snapshot(self) -> Optional[List[Dict[str, Any]]]:
+        """Capture a lightweight read-only snapshot of current desktop windows if resolver is configured."""
+        if self.window_resolver is None:
+            return None
+        try:
+            windows = self.window_resolver.enumerate_windows()
+            return [
+                {
+                    "hwnd": w.hwnd,
+                    "pid": w.pid,
+                    "title": w.title,
+                    "class_name": w.class_name,
+                    "is_visible": w.is_visible,
+                    "is_responsive": w.is_responsive,
+                }
+                for w in windows
+            ]
+        except Exception:
+            return None
+
+    def capture_pre_execution_snapshot(self, expected_state: Optional[ExpectedState]) -> Optional[Dict[str, Any]]:
+        """Capture pre-execution baseline telemetry for launch-delta and window-delta checks."""
+        if expected_state is None:
+            return None
+        snapshot: Dict[str, Any] = {
+            "processes": self._get_running_processes(),
+            "windows": self._capture_window_snapshot(),
+            "file_exists_before": self.file_exists(expected_state.file_path) if expected_state.file_path else None,
+            "captured_at": time.time(),
+        }
+        return snapshot
+
+    def _find_matching_windows(
+        self,
+        keywords: Tuple[str, ...],
+        after_windows: Optional[List[Dict[str, Any]]],
+        before_windows: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Match visible windows against non-fabricated title keywords without inspecting page/document DOM."""
+        if after_windows is None:
+            return {"window_telemetry_available": False, "matched": False, "new_match": False, "matches": []}
+
+        clean_keywords = [kw.strip().lower() for kw in (keywords or ()) if isinstance(kw, str) and len(kw.strip()) >= 2]
+        if not clean_keywords:
+            return {"window_telemetry_available": True, "matched": False, "new_match": False, "matches": []}
+
+        before_titles_by_hwnd = {w["hwnd"]: (w.get("title") or "").lower() for w in (before_windows or [])}
+        matches: List[Dict[str, Any]] = []
+        new_match = False
+
+        for w in after_windows:
+            if not w.get("is_visible", True):
+                continue
+            title = w.get("title") or ""
+            title_lower = title.lower()
+            if any(kw in title_lower for kw in clean_keywords):
+                matches.append(w)
+                prev_title = before_titles_by_hwnd.get(w.get("hwnd"))
+                if prev_title is None or not any(kw in prev_title for kw in clean_keywords):
+                    new_match = True
+
+        # Require either new window/title change when baseline windows were recorded,
+        # or visible window match when baseline had no windows snapshot
+        if before_windows is not None and matches and not new_match:
+            # Target window already had the same title prior to execution; do not claim fresh launch
+            return {
+                "window_telemetry_available": True,
+                "matched": True,
+                "new_match": False,
+                "matches": matches,
+            }
+
+        return {
+            "window_telemetry_available": True,
+            "matched": bool(matches),
+            "new_match": bool(matches),
+            "matches": matches,
+        }
+
+    def _query_uwp_package_processes(
+        self,
+        package_family: Optional[str],
+        uwp_app_id: Optional[str] = None,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """
+        Query running processes linked to a UWP PackageFamilyName under WindowsApps.
+        Returns list of {'pid': int, 'process_name': str, 'is_shared_host': bool}, or None if unavailable.
+        """
+        pkg_prefix = (package_family or "").split("_", 1)[0].strip()
+        if not pkg_prefix:
+            return None
+
+        ps_script = (
+            "$ErrorActionPreference='SilentlyContinue'; "
+            f"$pfx='{pkg_prefix}'.ToLowerInvariant(); "
+            "Get-Process | Where-Object { $_.Path -and $_.Path.ToLowerInvariant().Contains('\\windowsapps\\' + $pfx) } | "
+            "ForEach-Object { ($_.Id.ToString()) + '|' + ($_.ProcessName + '.exe') }"
+        )
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=4,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            if res.returncode != 0:
+                return None
+            found: List[Dict[str, Any]] = []
+            for line in (res.stdout or "").splitlines():
+                if "|" not in line:
+                    continue
+                pid_str, proc_name = line.split("|", 1)
+                proc_clean = proc_name.strip()
+                try:
+                    pid_val = int(pid_str.strip())
+                except ValueError:
+                    pid_val = 0
+                if proc_clean:
+                    found.append({
+                        "pid": pid_val,
+                        "process_name": proc_clean,
+                        "is_shared_host": proc_clean.lower() in self.SHARED_UWP_HOST_PROCESSES,
+                    })
+            return found
+        except Exception:
+            return None
+
+    def _observe_uwp_outcome(
+        self,
+        expected_state: ExpectedState,
+        proc_running: Optional[bool],
+        baseline: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Gather package/process/window telemetry for UWP apps without substituting display-name matching."""
+        after_windows = self._capture_window_snapshot()
+        before_windows = baseline.get("windows") if isinstance(baseline, dict) else None
+        win_match = self._find_matching_windows(
+            getattr(expected_state, "expected_title_keywords", ()),
+            after_windows,
+            before_windows=before_windows,
+        )
+
+        running_procs = self._get_running_processes()
+        shared_host_pids = {
+            pid for pid, img in (running_procs or []) if img in self.SHARED_UWP_HOST_PROCESSES
+        }
+        shared_host_running = bool(shared_host_pids)
+
+        # Resolve dedicated non-shared package processes first when package_family is available
+        pkg_procs: Optional[List[Dict[str, Any]]] = None
+        if not (expected_state.process_name and expected_state.process_name.lower() not in self.SHARED_UWP_HOST_PROCESSES):
+            pkg_procs = self._query_uwp_package_processes(
+                getattr(expected_state, "uwp_package_family", None),
+                getattr(expected_state, "uwp_app_id", None),
+            )
+
+        non_shared = [p for p in (pkg_procs or []) if not p.get("is_shared_host")]
+        non_shared_pids = {p.get("pid") for p in non_shared if p.get("pid")}
+
+        # Dedicated package-attributed window (window PID belongs to non-shared package process)
+        package_win = None
+        shared_host_win = None
+        if win_match.get("matched") and win_match.get("new_match", True):
+            for w in win_match.get("matches", []):
+                wpid = w.get("pid")
+                if wpid in non_shared_pids:
+                    package_win = w
+                    break
+                if (
+                    wpid in shared_host_pids
+                    and (w.get("class_name") or "").lower() == "applicationframewindow"
+                    and shared_host_win is None
+                ):
+                    shared_host_win = w
+
+        # 1. Authoritative dedicated process_name (e.g., SystemSettings.exe, CalculatorApp.exe)
+        if expected_state.process_name and expected_state.process_name.lower() not in self.SHARED_UWP_HOST_PROCESSES:
+            return {
+                "uwp_app_id": getattr(expected_state, "uwp_app_id", None),
+                "uwp_package_family": getattr(expected_state, "uwp_package_family", None),
+                "window_matched": False,
+                "shared_host_window_matched": False,
+                "matched_window": None,
+                "package_process_running": proc_running,
+                "package_processes": [expected_state.process_name] if proc_running else [],
+                "shared_host_only": False,
+                "evidence_source": "process_name",
+            }
+
+        # 2. Dedicated non-shared WindowsApps process genuinely associated with package_family
+        if non_shared:
+            return {
+                "uwp_app_id": getattr(expected_state, "uwp_app_id", None),
+                "uwp_package_family": getattr(expected_state, "uwp_package_family", None),
+                "window_matched": bool(package_win),
+                "shared_host_window_matched": False,
+                "matched_window": package_win,
+                "package_process_running": True,
+                "package_processes": [p["process_name"] for p in non_shared],
+                "shared_host_only": False,
+                "evidence_source": "package_window_and_process" if package_win else "package_process",
+            }
+
+        # 3. Shared ApplicationFrameHost.exe window matching display title without package PID -> PARTIAL only
+        if shared_host_win is not None:
+            return {
+                "uwp_app_id": getattr(expected_state, "uwp_app_id", None),
+                "uwp_package_family": getattr(expected_state, "uwp_package_family", None),
+                "window_matched": False,
+                "shared_host_window_matched": True,
+                "matched_window": shared_host_win,
+                "package_process_running": None,
+                "package_processes": [],
+                "shared_host_only": True,
+                "evidence_source": "shared_host_window_title_only",
+            }
+
+        only_shared = (
+            shared_host_running or any(p.get("is_shared_host") for p in (pkg_procs or []))
+        ) and not non_shared
+
+        return {
+            "uwp_app_id": getattr(expected_state, "uwp_app_id", None),
+            "uwp_package_family": getattr(expected_state, "uwp_package_family", None),
+            "window_matched": False,
+            "shared_host_window_matched": False,
+            "matched_window": None,
+            "package_process_running": None,
+            "package_processes": [],
+            "shared_host_only": bool(only_shared),
+            "evidence_source": "shared_host_only" if only_shared else "unavailable",
+        }
+
+    def _observe_file_outcome(
+        self,
+        expected_state: ExpectedState,
+        baseline: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Gather pre/post viewer process and window evidence for FileOpen without claiming document rendering."""
+        after_windows = self._capture_window_snapshot()
+        before_windows = baseline.get("windows") if isinstance(baseline, dict) else None
+        win_match = self._find_matching_windows(
+            getattr(expected_state, "expected_title_keywords", ()),
+            after_windows,
+            before_windows=before_windows,
+        )
+
+        before_procs = baseline.get("processes") if isinstance(baseline, dict) else None
+        after_procs = self._get_running_processes()
+
+        new_viewer_pids: List[Tuple[int, str]] = []
+        already_running_viewers: List[str] = []
+        if before_procs is not None and after_procs is not None:
+            before_set = set(before_procs)
+            after_set = set(after_procs)
+            new_viewer_pids = sorted(
+                (pid, img)
+                for pid, img in (after_set - before_set)
+                if img not in self._IGNORED_BACKGROUND_PROCESSES
+            )
+            already_running_viewers = sorted({
+                img for _, img in before_procs if img in self._GENERIC_FILE_VIEWER_PROCESSES
+            })
+
+        matched_win = win_match["matches"][0] if win_match.get("matched") and win_match.get("new_match", True) else None
+        return {
+            "file_exists_before": baseline.get("file_exists_before") if isinstance(baseline, dict) else None,
+            "window_matched": bool(matched_win),
+            "matched_window": matched_win,
+            "new_viewer_process": bool(new_viewer_pids),
+            "new_viewer_processes": [img for _, img in new_viewer_pids],
+            "already_running_generic_viewers": already_running_viewers,
+            "process_telemetry_available": (before_procs is not None and after_procs is not None),
+        }
+
+    def _observe_web_outcome(
+        self,
+        expected_state: ExpectedState,
+        proc_running: Optional[bool],
+        baseline: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Distinguish already-running browser, fresh launch, host-title match, and exact URL acceptance."""
+        proc_lower = (expected_state.process_name or "").lower().strip()
+        after_windows = self._capture_window_snapshot()
+        before_windows = baseline.get("windows") if isinstance(baseline, dict) else None
+        win_match = self._find_matching_windows(
+            getattr(expected_state, "expected_title_keywords", ()),
+            after_windows,
+            before_windows=before_windows,
+        )
+
+        before_procs = baseline.get("processes") if isinstance(baseline, dict) else None
+        after_procs = self._get_running_processes()
+
+        process_telemetry_available = (before_procs is not None and after_procs is not None)
+        browser_already_running = False
+        new_browser_pid = False
+        browser_after_pids = set()
+        if proc_lower and after_procs is not None:
+            browser_after_pids = {pid for pid, img in after_procs if img == proc_lower}
+        if proc_lower and before_procs is not None:
+            before_browser_pids = {pid for pid, img in before_procs if img == proc_lower}
+            browser_already_running = bool(before_browser_pids)
+            if after_procs is not None:
+                new_browser_pid = bool(browser_after_pids - before_browser_pids)
+
+        # Restrict window title corroboration to windows owned by the target browser PIDs when known
+        matched_win = None
+        if win_match.get("matched") and win_match.get("new_match", True):
+            for cand in win_match.get("matches", []):
+                if not browser_after_pids or cand.get("pid") in browser_after_pids:
+                    matched_win = cand
+                    break
+
+        window_detail = None
+        if matched_win:
+            window_detail = (
+                f"Browser window HWND {matched_win.get('hwnd')} title '{matched_win.get('title')}' "
+                f"matched host keywords for '{expected_state.url_domain}'"
+            )
+
+        # Standard Win32 title/process telemetry cannot independently verify exact URL acceptance
+        # (no CDP/DOM/UIA inspection); only reliable target-specific telemetry sets exact_url_confirmed=True.
+        return {
+            "url_domain": expected_state.url_domain,
+            "browser_process": expected_state.process_name,
+            "browser_process_running": proc_running,
+            "process_telemetry_available": process_telemetry_available,
+            "browser_already_running": browser_already_running,
+            "new_browser_pid": new_browser_pid,
+            "window_matched": bool(matched_win),
+            "matched_window": matched_win,
+            "window_match_detail": window_detail,
+            "exact_url_confirmed": False,
+            "confirmed_url": None,
+        }
+
+    def observe_window_state(self, expected_window: Optional[ExpectedWindowState]) -> Dict[str, Any]:
+        """
+        Gather raw, read-only desktop window observation telemetry.
+
+        Args:
+            expected_window: ExpectedWindowState specifying target criteria.
+
+        Returns:
+            Structured observation dictionary.
+        """
+        if not expected_window:
+            return {
+                "telemetry_available": False,
+                "error": "NO_CRITERIA",
+                "details": "No ExpectedWindowState criteria provided.",
+                "exists": False,
+                "hwnd": None,
+                "pid": None,
+                "title": None,
+                "is_visible": None,
+                "is_responsive": None,
+                "is_foreground": False,
+                "display_state": None,
+                "foreground_hwnd": None,
+                "candidate_hwnds": [],
+            }
+
+        if self.window_resolver is None:
+            return {
+                "telemetry_available": False,
+                "error": "RESOLVER_UNAVAILABLE",
+                "details": "No window_resolver configured on Observer.",
+                "exists": False,
+                "hwnd": None,
+                "pid": None,
+                "title": None,
+                "is_visible": None,
+                "is_responsive": None,
+                "is_foreground": False,
+                "display_state": None,
+                "foreground_hwnd": None,
+                "candidate_hwnds": [],
+            }
+
+        try:
+            return self._observe_window_state_inner(expected_window)
+        except (WindowResolverError, OSError, RuntimeError) as exc:
+            diag = f"{type(exc).__name__}: {exc}"
+            return {
+                "telemetry_available": False,
+                "error": "RESOLVER_ERROR",
+                "exception_class": type(exc).__name__,
+                "details": f"Window observation failed due to resolver error ({diag}).",
+                "exists": False,
+                "hwnd": getattr(expected_window, "target_hwnd", None),
+                "pid": None,
+                "title": None,
+                "is_visible": None,
+                "is_responsive": None,
+                "is_foreground": False,
+                "display_state": None,
+                "foreground_hwnd": None,
+                "candidate_hwnds": [],
+            }
+
+    def _observe_window_state_inner(self, expected_window: ExpectedWindowState) -> Dict[str, Any]:
+        target_hwnd = getattr(expected_window, "target_hwnd", None)
+        title_query = expected_window.expected_title_contains
+        app_query = expected_window.target_app
+
+        target_window: Optional[WindowInfo] = None
+        candidate_hwnds: List[int] = []
+
+        # 1. Exact HWND lookup validation
+        if target_hwnd is not None:
+            if not isinstance(target_hwnd, int) or target_hwnd <= 0:
+                fg_w = self.window_resolver.get_foreground_window()
+                return {
+                    "telemetry_available": True,
+                    "error": "INVALID_TARGET",
+                    "details": f"Invalid HWND target: {target_hwnd!r}",
+                    "exists": False,
+                    "hwnd": target_hwnd,
+                    "pid": None,
+                    "title": None,
+                    "is_visible": None,
+                    "is_responsive": None,
+                    "is_foreground": False,
+                    "display_state": None,
+                    "foreground_hwnd": fg_w.hwnd if fg_w else None,
+                    "candidate_hwnds": [],
+                }
+            target_window = self.window_resolver.get_window_by_hwnd(target_hwnd)
+
+        # 2. Title substring lookup validation
+        elif title_query:
+            clean_title = title_query.strip()
+            if not clean_title:
+                fg_w = self.window_resolver.get_foreground_window()
+                return {
+                    "telemetry_available": True,
+                    "error": "INVALID_TARGET",
+                    "details": "Title query cannot be empty.",
+                    "exists": False,
+                    "hwnd": None,
+                    "pid": None,
+                    "title": None,
+                    "is_visible": None,
+                    "is_responsive": None,
+                    "is_foreground": False,
+                    "display_state": None,
+                    "foreground_hwnd": fg_w.hwnd if fg_w else None,
+                    "candidate_hwnds": [],
+                }
+            matches = self.window_resolver.find_windows_by_title(clean_title)
+            if len(matches) > 1:
+                candidate_hwnds = [m.hwnd for m in matches]
+                fg_w = self.window_resolver.get_foreground_window()
+                return {
+                    "telemetry_available": True,
+                    "error": "AMBIGUOUS_TARGET",
+                    "details": f"Ambiguous target: {len(matches)} windows match '{clean_title}'. Candidates: {candidate_hwnds}",
+                    "exists": True,
+                    "hwnd": None,
+                    "pid": None,
+                    "title": None,
+                    "is_visible": None,
+                    "is_responsive": None,
+                    "is_foreground": False,
+                    "display_state": None,
+                    "foreground_hwnd": fg_w.hwnd if fg_w else None,
+                    "candidate_hwnds": candidate_hwnds,
+                }
+            elif len(matches) == 1:
+                target_window = matches[0]
+
+        # 3. Application query lookup validation
+        elif app_query:
+            clean_app = app_query.strip()
+            matches = self.window_resolver.find_windows_by_title(clean_app)
+            if len(matches) > 1:
+                candidate_hwnds = [m.hwnd for m in matches]
+                fg_w = self.window_resolver.get_foreground_window()
+                return {
+                    "telemetry_available": True,
+                    "error": "AMBIGUOUS_TARGET",
+                    "details": f"Ambiguous target for app '{clean_app}'. Candidates: {candidate_hwnds}",
+                    "exists": True,
+                    "hwnd": None,
+                    "pid": None,
+                    "title": None,
+                    "is_visible": None,
+                    "is_responsive": None,
+                    "is_foreground": False,
+                    "display_state": None,
+                    "foreground_hwnd": fg_w.hwnd if fg_w else None,
+                    "candidate_hwnds": candidate_hwnds,
+                }
+            elif len(matches) == 1:
+                target_window = matches[0]
+
+        timeout_s = getattr(expected_window, "timeout_seconds", 3.0)
+        if timeout_s is None or timeout_s < 0:
+            timeout_s = 0.0
+
+        # Handle window closure verification path (Milestone M5D.10)
+        if getattr(expected_window, "expect_closed", False):
+            if target_window is None:
+                fg_w = self.window_resolver.get_foreground_window()
+                return {
+                    "telemetry_available": True,
+                    "error": None,
+                    "details": f"Target window HWND {target_hwnd} is not present (confirmed closed).",
+                    "exists": False,
+                    "is_closed": True,
+                    "hwnd": target_hwnd,
+                    "pid": None,
+                    "title": None,
+                    "is_visible": False,
+                    "is_responsive": None,
+                    "is_foreground": False,
+                    "display_state": None,
+                    "foreground_hwnd": fg_w.hwnd if fg_w else None,
+                    "candidate_hwnds": [],
+                    "expect_closed": True,
+                    "timeout_seconds": timeout_s,
+                    "elapsed_seconds": 0.0,
+                }
+            else:
+                # Target window was still present at start; bounded poll for closure
+                target_hwnd_resolved = target_window.hwnd
+                start_time = time.monotonic()
+                deadline = start_time + timeout_s
+                poll_interval = 0.025
+                closed = False
+
+                while True:
+                    refreshed = self.window_resolver.get_window_by_hwnd(target_hwnd_resolved)
+                    if refreshed is None:
+                        closed = True
+                        break
+                    target_window = refreshed
+                    if time.monotonic() >= deadline or timeout_s <= 0:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(poll_interval, remaining))
+
+                elapsed = time.monotonic() - start_time
+                fg_w = self.window_resolver.get_foreground_window()
+                fg_hwnd = fg_w.hwnd if fg_w else None
+
+                if closed:
+                    return {
+                        "telemetry_available": True,
+                        "error": None,
+                        "details": f"Target window HWND {target_hwnd_resolved} closed after {elapsed:.4f}s.",
+                        "exists": False,
+                        "is_closed": True,
+                        "hwnd": target_hwnd_resolved,
+                        "pid": None,
+                        "title": None,
+                        "is_visible": False,
+                        "is_responsive": None,
+                        "is_foreground": False,
+                        "display_state": None,
+                        "foreground_hwnd": fg_hwnd,
+                        "candidate_hwnds": [],
+                        "expect_closed": True,
+                        "timeout_seconds": timeout_s,
+                        "elapsed_seconds": round(elapsed, 4),
+                    }
+                else:
+                    is_responsive = self.window_resolver.is_window_responsive(target_window.hwnd)
+                    return {
+                        "telemetry_available": True,
+                        "error": "WINDOW_STILL_PRESENT",
+                        "details": f"Target window HWND {target_window.hwnd} remained open after close request.",
+                        "exists": True,
+                        "is_closed": False,
+                        "hwnd": target_window.hwnd,
+                        "pid": target_window.pid,
+                        "title": target_window.title,
+                        "is_visible": target_window.is_visible,
+                        "is_responsive": is_responsive,
+                        "is_foreground": (fg_hwnd is not None and fg_hwnd == target_window.hwnd),
+                        "display_state": (
+                            target_window.display_state.value
+                            if isinstance(target_window.display_state, WindowDisplayState)
+                            else str(target_window.display_state)
+                        ),
+                        "foreground_hwnd": fg_hwnd,
+                        "candidate_hwnds": [target_window.hwnd],
+                        "expect_closed": True,
+                        "timeout_seconds": timeout_s,
+                        "elapsed_seconds": round(elapsed, 4),
+                    }
+
+        # Evaluate observed window for open window states (Focus, Minimize, Maximize, Restore)
+        if target_window is None:
+            fg_w = self.window_resolver.get_foreground_window()
+            return {
+                "telemetry_available": True,
+                "error": "WINDOW_NOT_FOUND",
+                "details": "Target window was not found in resolver.",
+                "exists": False,
+                "hwnd": target_hwnd,
+                "pid": None,
+                "title": None,
+                "is_visible": None,
+                "is_responsive": None,
+                "is_foreground": False,
+                "display_state": None,
+                "foreground_hwnd": fg_w.hwnd if fg_w else None,
+                "candidate_hwnds": [],
+            }
+
+        target_hwnd_resolved = target_window.hwnd
+        timeout_s = getattr(expected_window, "timeout_seconds", 3.0)
+        if timeout_s is None or timeout_s < 0:
+            timeout_s = 0.0
+
+        needs_fg = expected_window.require_foreground
+        needs_ds = expected_window.expected_display_state is not None
+        needs_pos = (getattr(expected_window, "expected_x", None) is not None or getattr(expected_window, "expected_y", None) is not None)
+        needs_dim = (getattr(expected_window, "expected_width", None) is not None or getattr(expected_window, "expected_height", None) is not None)
+        should_poll = (needs_fg or needs_ds or needs_pos or needs_dim)
+
+        # Bounded polling for foreground, display state, coordinate, or dimension convergence (Milestones M5D.6-LR, M5D.7, M5D.12, M5D.13)
+        fg_hwnd: Optional[int] = None
+        elapsed = 0.0
+        start_time = time.monotonic()
+
+        if should_poll:
+            poll_interval = 0.025  # 25 ms bounded polling interval
+            deadline = start_time + timeout_s
+
+            while True:
+                # Refresh target_window snapshot to observe state transition
+                refreshed = self.window_resolver.get_window_by_hwnd(target_hwnd_resolved)
+                if refreshed is not None:
+                    target_window = refreshed
+
+                fg_w = self.window_resolver.get_foreground_window()
+                fg_hwnd = fg_w.hwnd if fg_w else None
+                elapsed = time.monotonic() - start_time
+
+                fg_ok = (not needs_fg) or (fg_hwnd is not None and fg_hwnd == target_hwnd_resolved)
+                ds_ok = (not needs_ds) or (
+                    target_window.display_state == expected_window.expected_display_state
+                    or (
+                        expected_window.expected_display_state == WindowDisplayState.NORMAL
+                        and target_window.display_state in (WindowDisplayState.NORMAL, WindowDisplayState.MAXIMIZED)
+                    )
+                )
+                pos_ok = (not needs_pos) or (
+                    (expected_window.expected_x is None or target_window.x == expected_window.expected_x)
+                    and (expected_window.expected_y is None or target_window.y == expected_window.expected_y)
+                )
+                dim_ok = (not needs_dim) or (
+                    (expected_window.expected_width is None or target_window.width == expected_window.expected_width)
+                    and (expected_window.expected_height is None or target_window.height == expected_window.expected_height)
+                )
+
+                if fg_ok and ds_ok and pos_ok and dim_ok:
+                    break
+
+                if time.monotonic() >= deadline or timeout_s <= 0:
+                    break
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(poll_interval, remaining))
+
+            # Final refresh after loop exit
+            refreshed = self.window_resolver.get_window_by_hwnd(target_hwnd_resolved)
+            if refreshed is not None:
+                target_window = refreshed
+        else:
+            fg_w = self.window_resolver.get_foreground_window()
+            fg_hwnd = fg_w.hwnd if fg_w else None
+            elapsed = time.monotonic() - start_time
+
+        # Determine responsiveness and foreground status
+        is_responsive = self.window_resolver.is_window_responsive(target_window.hwnd)
+        is_fg = (fg_hwnd is not None and fg_hwnd == target_window.hwnd)
+
+        return {
+            "telemetry_available": True,
+            "error": None,
+            "details": f"Observed window HWND {target_window.hwnd} ('{target_window.title}').",
+            "exists": True,
+            "hwnd": target_window.hwnd,
+            "pid": target_window.pid,
+            "title": target_window.title,
+            "is_visible": target_window.is_visible,
+            "is_responsive": is_responsive,
+            "is_foreground": is_fg,
+            "display_state": (
+                target_window.display_state.value
+                if isinstance(target_window.display_state, WindowDisplayState)
+                else str(target_window.display_state)
+            ),
+            "x": target_window.x,
+            "y": target_window.y,
+            "width": target_window.width,
+            "height": target_window.height,
+            "expected_x": getattr(expected_window, "expected_x", None),
+            "expected_y": getattr(expected_window, "expected_y", None),
+            "expected_width": getattr(expected_window, "expected_width", None),
+            "expected_height": getattr(expected_window, "expected_height", None),
+            "foreground_hwnd": fg_hwnd,
+            "candidate_hwnds": [target_window.hwnd],
+            "expected_foreground_hwnd": target_hwnd_resolved if expected_window.require_foreground else None,
+            "expected_display_state": (
+                expected_window.expected_display_state.value
+                if expected_window.expected_display_state
+                else None
+            ),
+            "timeout_seconds": timeout_s if should_poll else None,
+            "elapsed_seconds": round(elapsed, 4) if should_poll else None,
+        }
+
     def observe_state(self, expected_state: Optional[ExpectedState]) -> Dict[str, Any]:
         """
         Gather raw OS observation telemetry for an ExpectedState invariant.
@@ -114,6 +897,9 @@ class Observer:
                 'process_running': bool or None,
                 'file_checked': str or None,
                 'file_exists': bool or None,
+                'url_domain': str or None,
+                'timed_out': bool,
+                'window': Dict[str, Any] or None,
                 'timestamp': float
             }
         """
@@ -124,6 +910,9 @@ class Observer:
                 'process_running': None,
                 'file_checked': None,
                 'file_exists': None,
+                'url_domain': None,
+                'timed_out': False,
+                'window': None,
                 'timestamp': time.time()
             }
 
@@ -145,6 +934,27 @@ class Observer:
         if file_checked and file_exists is None:
             telemetry_available = False
 
+        # Gather window telemetry if requested by expected_state
+        window_telemetry = None
+        if expected_state.window_state:
+            window_telemetry = self.observe_window_state(expected_state.window_state)
+            if not window_telemetry.get("telemetry_available", True):
+                telemetry_available = False
+
+        # Gather action-specific outcome telemetry for UWP, FileOpen, and WebOpen
+        action_kind = getattr(expected_state, "action_kind", None)
+        baseline = getattr(expected_state, "baseline_observation", None)
+        uwp_outcome = None
+        file_outcome = None
+        web_outcome = None
+
+        if action_kind == "uwp_launch":
+            uwp_outcome = self._observe_uwp_outcome(expected_state, proc_running, baseline)
+        elif action_kind == "file_open" and file_exists is True:
+            file_outcome = self._observe_file_outcome(expected_state, baseline)
+        elif action_kind == "web_open" and proc_running is True:
+            web_outcome = self._observe_web_outcome(expected_state, proc_running, baseline)
+
         return {
             'telemetry_available': telemetry_available,
             'process_checked': proc_checked,
@@ -153,5 +963,10 @@ class Observer:
             'file_exists': file_exists,
             'url_domain': expected_state.url_domain,
             'timed_out': (proc_checked is not None and expect_running is True and proc_running is False),
+            'window': window_telemetry,
+            'action_kind': action_kind,
+            'uwp': uwp_outcome,
+            'file_outcome': file_outcome,
+            'web_outcome': web_outcome,
             'timestamp': time.time()
         }

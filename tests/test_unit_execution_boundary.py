@@ -123,7 +123,7 @@ class TestFileExecutionBoundary(unittest.TestCase):
 
     @patch("os.startfile")
     def test_executor_defense_blocks_when_action_validation_bypassed(self, mock_startfile):
-        """Executor blocks execution even if resolved_path was spoofed on FileOpenAction"""
+        """FileOpenAction blocks spoofed resolved_path and Executor blocks unsafe extensions directly."""
         real_executor = Executor()
         action = FileOpenAction(path_ref="bypassed", file_resolver=self.mock_file_resolver, executor=real_executor)
         # Manually force invalid path without calling validate()
@@ -131,7 +131,12 @@ class TestFileExecutionBoundary(unittest.TestCase):
 
         success, msg, data = action.execute()
         self.assertFalse(success)
-        self.assertIn("Execution blocked", msg)
+        mock_startfile.assert_not_called()
+
+        # Direct Executor boundary independently rejects unsafe extension
+        exec_ok, exec_msg = real_executor.execute_file("C:\\dangerous\\attack.ps1")
+        self.assertFalse(exec_ok)
+        self.assertIn("Execution blocked", exec_msg)
         mock_startfile.assert_not_called()
 
     @patch("os.startfile")
@@ -389,7 +394,7 @@ class TestWebExecutionBoundary(unittest.TestCase):
     @patch("subprocess.Popen")
     def test_executor_execute_website_passes_argument_list_with_shell_false(self, mock_popen):
         """Executor.execute_website executes browser with argument list and shell=False"""
-        executor = Executor()
+        executor = Executor(trusted_roots=("C:\\",))
         success, msg = executor.execute_website("https://example.com/search?q=test", "C:\\browser.exe")
         self.assertTrue(success)
         mock_popen.assert_called_once_with(["C:\\browser.exe", "--new-window", "https://example.com/search?q=test"])

@@ -1,0 +1,648 @@
+"""
+Unit tests for ARC M6.2: Truthful Outcome Verification (UWP, FileOpen, WebOpen)
+and IntentParser-to-ActionRegistry consistency.
+
+100% offline/mocked; zero live desktop mutations.
+"""
+
+import os
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+from action_registry import ActionRegistry
+from actions import AppLaunchAction, FileOpenAction, WebOpenAction
+from app_resolver import AppResolver
+from arc_engine import ArcEngine
+from execution_engine import ExecutionEngine
+from executor import Executor
+from file_resolver import FileResolver
+from intent_parser import IntentParser
+from models import (
+    ExecutionStatus,
+    FailureCategory,
+    Intent,
+    Plan,
+    WindowDisplayState,
+    WindowInfo,
+)
+from observer import Observer
+from verifier import Verifier
+from web_resolver import WebResolver
+from window_resolver import MockWindowResolver
+
+
+class TestM62DynamicUwpVerification(unittest.TestCase):
+    """M6.2 Phase 2: Truthful verification for dynamically discovered UWP apps."""
+
+    def test_dynamic_uwp_preserves_aumid_without_fabricating_process_name(self):
+        app_res = AppResolver()
+        app_res._uwp_index = {"custom music tool": "Vendor.CustomMusicTool_9z1x2c3v!App"}
+        action = AppLaunchAction("custom music tool", app_resolver=app_res, executor=MagicMock())
+        valid, _ = action.validate()
+
+        self.assertTrue(valid)
+        self.assertEqual(action.resolved_path, "uwp:Vendor.CustomMusicTool_9z1x2c3v!App")
+
+        exp = action.get_expected_state()
+        self.assertEqual(exp.action_kind, "uwp_launch")
+        self.assertEqual(exp.uwp_app_id, "Vendor.CustomMusicTool_9z1x2c3v!App")
+        self.assertEqual(exp.uwp_package_family, "Vendor.CustomMusicTool_9z1x2c3v")
+        self.assertEqual(exp.uwp_display_name, "custom music tool")
+        # Must NOT invent e.g. 'custom music tool.exe' or 'CustomMusicTool.exe'
+        self.assertIsNone(exp.process_name)
+        self.assertFalse(exp.expect_process_running)
+
+    def test_known_uwp_still_maps_authoritative_process_identity(self):
+        app_res = AppResolver()
+        action = AppLaunchAction("calculator", app_resolver=app_res, executor=MagicMock())
+        action.resolved_path = "uwp:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+        exp = action.get_expected_state()
+        self.assertEqual(exp.action_kind, "uwp_launch")
+        self.assertEqual(exp.process_name, "CalculatorApp.exe")
+        self.assertEqual(exp.uwp_package_family, "Microsoft.WindowsCalculator_8wekyb3d8bbwe")
+
+    def test_dynamic_uwp_verified_via_package_process_telemetry(self):
+        app_res = AppResolver()
+        app_res._uwp_index = {"spotify": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"}
+        mock_exec = MagicMock(spec=Executor)
+        mock_exec.execute_app.return_value = (True, "Launched UWP application")
+
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
+        engine = ExecutionEngine(observer=observer, verifier=Verifier())
+        action = AppLaunchAction("spotify", app_resolver=app_res, executor=mock_exec)
+        plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": "spotify"}), actions=[action], is_valid=True)
+
+        with patch.object(observer, "_get_running_processes", return_value=[(111, "explorer.exe")]), \
+             patch.object(
+                 observer,
+                 "_query_uwp_package_processes",
+                 return_value=[{"pid": 5020, "process_name": "Spotify.exe", "is_shared_host": False}],
+             ):
+            result = engine.execute_plan(plan)
+
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS)
+        self.assertTrue(result.success)
+        self.assertIn("Spotify.exe", result.verification_results[0].details)
+
+    def test_dynamic_uwp_shared_host_window_title_without_package_pid_is_partial_not_success(self):
+        app_res = AppResolver()
+        app_res._uwp_index = {"my store dashboard": "Contoso.StoreDash_12345abcde!App"}
+        mock_exec = MagicMock(spec=Executor)
+
+        win_res = MockWindowResolver()
+        def launch_shared_uwp(_path):
+            win_res.add_window(WindowInfo(
+                hwnd=9001,
+                pid=7070,
+                title="My Store Dashboard",
+                class_name="ApplicationFrameWindow",
+                is_visible=True,
+                is_responsive=True,
+                display_state=WindowDisplayState.NORMAL,
+                is_foreground=True,
+            ))
+            return (True, "Launched UWP application")
+
+        mock_exec.execute_app.side_effect = launch_shared_uwp
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01, window_resolver=win_res)
+        engine = ExecutionEngine(observer=observer, verifier=Verifier(), window_resolver=win_res)
+        action = AppLaunchAction("my store dashboard", app_resolver=app_res, executor=mock_exec)
+        plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": "my store dashboard"}), actions=[action], is_valid=True)
+
+        with patch.object(observer, "_get_running_processes", return_value=[(7070, "applicationframehost.exe")]), \
+             patch.object(observer, "_query_uwp_package_processes", return_value=[]):
+            result = engine.execute_plan(plan)
+
+        # Shared-host window title match alone must NOT masquerade as verified package SUCCESS
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertFalse(result.success)
+        self.assertIn("HWND 9001", " ".join(result.verification_results[0].matched_conditions))
+
+    def test_dynamic_uwp_unrelated_desktop_window_display_match_returns_not_verified(self):
+        app_res = AppResolver()
+        app_res._uwp_index = {"my store dashboard": "Contoso.StoreDash_12345abcde!App"}
+        mock_exec = MagicMock(spec=Executor)
+
+        win_res = MockWindowResolver()
+        def launch_unrelated(_path):
+            win_res.add_window(WindowInfo(
+                hwnd=9002,
+                pid=9999,  # Unrelated Chrome/Notepad PID, neither package nor ApplicationFrameHost.exe
+                title="My Store Dashboard - Google Chrome",
+                class_name="Chrome_WidgetWin_1",
+                is_visible=True,
+                is_responsive=True,
+                display_state=WindowDisplayState.NORMAL,
+                is_foreground=True,
+            ))
+            return (True, "Launched UWP application")
+
+        mock_exec.execute_app.side_effect = launch_unrelated
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01, window_resolver=win_res)
+        engine = ExecutionEngine(observer=observer, verifier=Verifier(), window_resolver=win_res)
+        action = AppLaunchAction("my store dashboard", app_resolver=app_res, executor=mock_exec)
+        plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": "my store dashboard"}), actions=[action], is_valid=True)
+
+        with patch.object(observer, "_get_running_processes", return_value=[(9999, "chrome.exe")]), \
+             patch.object(observer, "_query_uwp_package_processes", return_value=[]):
+            result = engine.execute_plan(plan)
+
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertFalse(result.success)
+
+    def test_dynamic_uwp_package_pid_and_window_corroboration_returns_success(self):
+        app_res = AppResolver()
+        app_res._uwp_index = {"spotify": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"}
+        mock_exec = MagicMock(spec=Executor)
+
+        win_res = MockWindowResolver()
+        def launch_spotify(_path):
+            win_res.add_window(WindowInfo(
+                hwnd=9003,
+                pid=5020,
+                title="Spotify Free",
+                class_name="Chrome_WidgetWin_0",
+                is_visible=True,
+                is_responsive=True,
+                display_state=WindowDisplayState.NORMAL,
+                is_foreground=True,
+            ))
+            return (True, "Launched UWP application")
+
+        mock_exec.execute_app.side_effect = launch_spotify
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01, window_resolver=win_res)
+        engine = ExecutionEngine(observer=observer, verifier=Verifier(), window_resolver=win_res)
+        action = AppLaunchAction("spotify", app_resolver=app_res, executor=mock_exec)
+        plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": "spotify"}), actions=[action], is_valid=True)
+
+        with patch.object(observer, "_get_running_processes", return_value=[(5020, "spotify.exe")]), \
+             patch.object(
+                 observer,
+                 "_query_uwp_package_processes",
+                 return_value=[{"pid": 5020, "process_name": "Spotify.exe", "is_shared_host": False}],
+             ):
+            result = engine.execute_plan(plan)
+
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS)
+        self.assertTrue(result.success)
+        self.assertIn("HWND 9003", " ".join(result.verification_results[0].matched_conditions))
+
+    def test_dynamic_uwp_shared_host_only_without_window_returns_not_verified(self):
+        app_res = AppResolver()
+        app_res._uwp_index = {"contoso board": "Contoso.Board_777!App"}
+        mock_exec = MagicMock(spec=Executor)
+        mock_exec.execute_app.return_value = (True, "Launched UWP application")
+
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
+        engine = ExecutionEngine(observer=observer, verifier=Verifier())
+        action = AppLaunchAction("contoso board", app_resolver=app_res, executor=mock_exec)
+        plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": "contoso board"}), actions=[action], is_valid=True)
+
+        with patch.object(observer, "_get_running_processes", return_value=[(888, "applicationframehost.exe")]), \
+             patch.object(observer, "_query_uwp_package_processes", return_value=[
+                 {"pid": 888, "process_name": "ApplicationFrameHost.exe", "is_shared_host": True}
+             ]):
+            result = engine.execute_plan(plan)
+
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertFalse(result.success)
+        self.assertIn("shared host", result.message.lower())
+
+    def test_dynamic_uwp_launch_accepted_with_unavailable_telemetry_returns_not_verified(self):
+        app_res = AppResolver()
+        app_res._uwp_index = {"obscure uwp": "Vendor.Obscure_123!App"}
+        mock_exec = MagicMock(spec=Executor)
+        mock_exec.execute_app.return_value = (True, "Launched UWP application")
+
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
+        engine = ExecutionEngine(observer=observer, verifier=Verifier())
+        action = AppLaunchAction("obscure uwp", app_resolver=app_res, executor=mock_exec)
+        plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": "obscure uwp"}), actions=[action], is_valid=True)
+
+        with patch.object(observer, "_get_running_processes", return_value=[]), \
+             patch.object(observer, "_query_uwp_package_processes", return_value=None):
+            result = engine.execute_plan(plan)
+
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertFalse(result.success)
+
+
+class TestM62FileOpenVerification(unittest.TestCase):
+    """M6.2 Phase 3: Truthful FileOpen verification distinguishing existence from opening."""
+
+    def test_file_exists_but_viewer_launch_fails_returns_failed(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_path = os.path.join(tmp_dir, "notes.txt")
+            with open(file_path, "w", encoding="utf-8") as fh:
+                fh.write("hello")
+
+            file_res = FileResolver(user_home=tmp_dir)
+            mock_exec = MagicMock(spec=Executor)
+            mock_exec.execute_file.return_value = (False, "No associated application")
+
+            observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
+            engine = ExecutionEngine(observer=observer, verifier=Verifier())
+            action = FileOpenAction(path_ref=file_path, file_resolver=file_res, executor=mock_exec)
+            plan = Plan(intent=Intent(goal="OPEN_FILE", entities={"path_ref": file_path}), actions=[action], is_valid=True)
+
+            with patch.object(observer, "_get_running_processes", return_value=[]):
+                result = engine.execute_plan(plan)
+
+            self.assertEqual(result.status, ExecutionStatus.FAILED)
+            self.assertEqual(result.failure_category, FailureCategory.EXECUTION_FAILED)
+            self.assertIn("No associated application", result.message)
+
+    def test_file_open_already_running_generic_viewer_returns_not_verified(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_path = os.path.join(tmp_dir, "annual_report.txt")
+            with open(file_path, "w", encoding="utf-8") as fh:
+                fh.write("report")
+
+            file_res = FileResolver(user_home=tmp_dir)
+            mock_exec = MagicMock(spec=Executor)
+            mock_exec.execute_file.return_value = (True, "Opened file")
+
+            observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
+            engine = ExecutionEngine(observer=observer, verifier=Verifier())
+            action = FileOpenAction(path_ref=file_path, file_resolver=file_res, executor=mock_exec)
+            plan = Plan(intent=Intent(goal="OPEN_FILE", entities={"path_ref": file_path}), actions=[action], is_valid=True)
+
+            # Generic viewer already running with identical PID before & after, no window match
+            with patch.object(observer, "_get_running_processes", side_effect=[
+                [(4001, "notepad.exe")],
+                [(4001, "notepad.exe")],
+            ]):
+                result = engine.execute_plan(plan)
+
+            self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+            self.assertFalse(result.success)
+            self.assertEqual(result.failure_category, FailureCategory.OBSERVATION_FAILED)
+
+    def test_file_open_new_viewer_process_without_target_window_returns_partial(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_path = os.path.join(tmp_dir, "annual_report.txt")
+            with open(file_path, "w", encoding="utf-8") as fh:
+                fh.write("report")
+
+            file_res = FileResolver(user_home=tmp_dir)
+            mock_exec = MagicMock(spec=Executor)
+            mock_exec.execute_file.return_value = (True, "Opened file")
+
+            observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
+            engine = ExecutionEngine(observer=observer, verifier=Verifier())
+            action = FileOpenAction(path_ref=file_path, file_resolver=file_res, executor=mock_exec)
+            plan = Plan(intent=Intent(goal="OPEN_FILE", entities={"path_ref": file_path}), actions=[action], is_valid=True)
+
+            with patch.object(observer, "_get_running_processes", side_effect=[
+                [(100, "explorer.exe")],
+                [(100, "explorer.exe"), (4550, "notepad.exe")],
+            ]):
+                result = engine.execute_plan(plan)
+
+            self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+            self.assertFalse(result.success)
+            self.assertTrue(result.verification_results[0].verified)
+            self.assertIn("could not be independently confirmed", result.verification_results[0].details)
+
+    def test_file_open_with_matching_viewer_window_returns_success(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_path = os.path.join(tmp_dir, "annual_report.txt")
+            with open(file_path, "w", encoding="utf-8") as fh:
+                fh.write("report")
+
+            file_res = FileResolver(user_home=tmp_dir)
+            mock_exec = MagicMock(spec=Executor)
+            mock_exec.execute_file.return_value = (True, "Opened file")
+
+            win_res = MockWindowResolver()
+            observer = Observer(timeout_seconds=0.05, poll_interval=0.01, window_resolver=win_res)
+            engine = ExecutionEngine(observer=observer, verifier=Verifier(), window_resolver=win_res)
+            action = FileOpenAction(path_ref=file_path, file_resolver=file_res, executor=mock_exec)
+            plan = Plan(intent=Intent(goal="OPEN_FILE", entities={"path_ref": file_path}), actions=[action], is_valid=True)
+
+            def launch_side_effect(_path):
+                win_res.add_window(WindowInfo(
+                    hwnd=5501,
+                    pid=4550,
+                    title="annual_report.txt - Notepad",
+                    class_name="Notepad",
+                    is_visible=True,
+                    is_responsive=True,
+                    display_state=WindowDisplayState.NORMAL,
+                    is_foreground=True,
+                ))
+                return (True, "Opened file")
+
+            mock_exec.execute_file.side_effect = launch_side_effect
+
+            with patch.object(observer, "_get_running_processes", side_effect=[
+                [],
+                [(4550, "notepad.exe")],
+            ]):
+                result = engine.execute_plan(plan)
+
+            self.assertEqual(result.status, ExecutionStatus.SUCCESS)
+            self.assertTrue(result.success)
+            self.assertIn("document contents not inspected", result.verification_results[0].details.lower())
+
+    def test_file_open_multiple_matches_still_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp_home:
+            desk = os.path.join(tmp_home, "Desktop")
+            docs = os.path.join(tmp_home, "Documents")
+            os.makedirs(desk, exist_ok=True)
+            os.makedirs(docs, exist_ok=True)
+            for d in (desk, docs):
+                with open(os.path.join(d, "budget.txt"), "w", encoding="utf-8") as fh:
+                    fh.write("1")
+
+            file_res = FileResolver(user_home=tmp_home)
+            action = FileOpenAction(path_ref="budget.txt", file_resolver=file_res, executor=MagicMock())
+            valid, msg = action.validate()
+            self.assertFalse(valid)
+            self.assertIn("Ambiguous file reference", msg)
+
+    def test_file_open_ignores_background_os_daemon_processes(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_path = os.path.join(tmp_dir, "annual_report.txt")
+            with open(file_path, "w", encoding="utf-8") as fh:
+                fh.write("report")
+
+            file_res = FileResolver(user_home=tmp_dir)
+            mock_exec = MagicMock(spec=Executor)
+            mock_exec.execute_file.return_value = (True, "Opened file")
+
+            observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
+            engine = ExecutionEngine(observer=observer, verifier=Verifier())
+            action = FileOpenAction(path_ref=file_path, file_resolver=file_res, executor=mock_exec)
+            plan = Plan(intent=Intent(goal="OPEN_FILE", entities={"path_ref": file_path}), actions=[action], is_valid=True)
+
+            # Random OS daemons (svchost.exe, conhost.exe) appearing must NOT fake a viewer launch
+            with patch.object(observer, "_get_running_processes", side_effect=[
+                [(100, "explorer.exe")],
+                [(100, "explorer.exe"), (901, "svchost.exe"), (902, "conhost.exe")],
+            ]):
+                result = engine.execute_plan(plan)
+
+            self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+            self.assertFalse(result.success)
+
+
+class TestM62WebOpenVerification(unittest.TestCase):
+    """M6.2 Phase 4: Truthful WebOpen verification without claiming page rendering from process presence."""
+
+    def _build_web_action(self, target_url: str, browser_path: str, mock_exec: MagicMock) -> WebOpenAction:
+        mock_web_res = MagicMock(spec=WebResolver)
+        mock_web_res.resolve.return_value = (target_url, browser_path)
+        return WebOpenAction(website_ref=target_url, web_resolver=mock_web_res, executor=mock_exec)
+
+    def test_web_open_already_running_browser_without_target_window_returns_not_verified(self):
+        browser_path = r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"
+        target_url = "https://Example.COM/Docs?Tab=Api#Top"
+        mock_exec = MagicMock(spec=Executor)
+        mock_exec.execute_website.return_value = (True, "Opened in browser")
+
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
+        engine = ExecutionEngine(observer=observer, verifier=Verifier())
+        action = self._build_web_action(target_url, browser_path, mock_exec)
+        plan = Plan(intent=Intent(goal="OPEN_WEBSITE", entities={"website": target_url}), actions=[action], is_valid=True)
+
+        with patch.object(observer, "is_process_running", return_value=True), \
+             patch.object(observer, "_get_running_processes", side_effect=[
+                 [(3100, "msedge.exe")],
+                 [(3100, "msedge.exe")],
+             ]):
+            result = engine.execute_plan(plan)
+
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertFalse(result.success)
+        self.assertEqual(result.observations[0]["telemetry"]["url_domain"], target_url)
+        self.assertIn("already running", result.message.lower())
+
+    def test_web_open_fresh_browser_launch_without_target_window_returns_partial(self):
+        browser_path = r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"
+        target_url = "https://github.com/ARC"
+        mock_exec = MagicMock(spec=Executor)
+        mock_exec.execute_website.return_value = (True, "Opened in browser")
+
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
+        engine = ExecutionEngine(observer=observer, verifier=Verifier())
+        action = self._build_web_action(target_url, browser_path, mock_exec)
+        plan = Plan(intent=Intent(goal="OPEN_WEBSITE", entities={"website": target_url}), actions=[action], is_valid=True)
+
+        with patch.object(observer, "is_process_running", return_value=True), \
+             patch.object(observer, "_get_running_processes", side_effect=[
+                 [],
+                 [(3200, "msedge.exe")],
+             ]):
+            result = engine.execute_plan(plan)
+
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertFalse(result.success)
+        self.assertIn("could not be confirmed", result.verification_results[0].details.lower())
+        self.assertEqual(result.observations[0]["telemetry"]["url_domain"], target_url)
+
+    def test_web_open_hostname_title_match_returns_partial_not_exact_url_success(self):
+        browser_path = r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"
+        target_url = "https://docs.python.org/3/"
+        mock_exec = MagicMock(spec=Executor)
+
+        win_res = MockWindowResolver()
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01, window_resolver=win_res)
+        engine = ExecutionEngine(observer=observer, verifier=Verifier(), window_resolver=win_res)
+        action = self._build_web_action(target_url, browser_path, mock_exec)
+        action.validate()
+        exp = action.get_expected_state()
+        # Subdomain prefix 'docs' must NOT become a generic title match keyword
+        self.assertEqual(exp.expected_title_keywords, ("docs.python.org",))
+
+        plan = Plan(intent=Intent(goal="OPEN_WEBSITE", entities={"website": target_url}), actions=[action], is_valid=True)
+
+        def launch_site(_url, _bpath):
+            win_res.add_window(WindowInfo(
+                hwnd=7701,
+                pid=3300,
+                title="3.13 Documentation - docs.python.org - Microsoft Edge",
+                class_name="Chrome_WidgetWin_1",
+                is_visible=True,
+                is_responsive=True,
+                display_state=WindowDisplayState.NORMAL,
+                is_foreground=True,
+            ))
+            return (True, "Opened in browser")
+
+        mock_exec.execute_website.side_effect = launch_site
+
+        with patch.object(observer, "is_process_running", return_value=True), \
+             patch.object(observer, "_get_running_processes", side_effect=[
+                 [],
+                 [(3300, "msedge.exe")],
+             ]):
+            result = engine.execute_plan(plan)
+
+        # Hostname/title match alone cannot prove exact URL acceptance -> PARTIAL, never SUCCESS
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertFalse(result.success)
+        self.assertEqual(result.observations[0]["telemetry"]["url_domain"], target_url)
+        self.assertIn("exact url acceptance", result.verification_results[0].details.lower())
+
+    def test_web_open_ignores_unrelated_non_browser_window_title(self):
+        browser_path = r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"
+        target_url = "https://docs.python.org/3/"
+        mock_exec = MagicMock(spec=Executor)
+        mock_exec.execute_website.return_value = (True, "Opened in browser")
+
+        win_res = MockWindowResolver()
+        win_res.add_window(WindowInfo(
+            hwnd=8801,
+            pid=9999,  # Notepad, NOT msedge.exe
+            title="notes on docs.python.org - Notepad",
+            class_name="Notepad",
+            is_visible=True,
+            is_responsive=True,
+            display_state=WindowDisplayState.NORMAL,
+            is_foreground=True,
+        ))
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01, window_resolver=win_res)
+        engine = ExecutionEngine(observer=observer, verifier=Verifier(), window_resolver=win_res)
+        action = self._build_web_action(target_url, browser_path, mock_exec)
+        plan = Plan(intent=Intent(goal="OPEN_WEBSITE", entities={"website": target_url}), actions=[action], is_valid=True)
+
+        with patch.object(observer, "is_process_running", return_value=True), \
+             patch.object(observer, "_get_running_processes", side_effect=[
+                 [(3300, "msedge.exe"), (9999, "notepad.exe")],
+                 [(3300, "msedge.exe"), (9999, "notepad.exe")],
+             ]):
+            result = engine.execute_plan(plan)
+
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertFalse(result.success)
+        self.assertFalse(result.observations[0]["telemetry"]["web_outcome"]["window_matched"])
+
+    def test_web_open_exact_url_confirmed_telemetry_only_yields_success(self):
+        verifier = Verifier()
+        browser_path = r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"
+        target_url = "https://docs.python.org/3/library/pathlib.html"
+        action = self._build_web_action(target_url, browser_path, MagicMock(spec=Executor))
+        action.validate()
+        exp = action.get_expected_state()
+
+        # Matching confirmed exact URL -> SUCCESS
+        obs_exact = {
+            "telemetry_available": True,
+            "process_checked": "msedge.exe",
+            "process_running": True,
+            "url_domain": target_url,
+            "action_kind": "web_open",
+            "web_outcome": {
+                "url_domain": target_url,
+                "browser_process": "msedge.exe",
+                "process_telemetry_available": True,
+                "browser_already_running": False,
+                "new_browser_pid": True,
+                "window_matched": True,
+                "exact_url_confirmed": True,
+                "confirmed_url": target_url,
+            },
+        }
+        res_ok = verifier.verify(exp, obs_exact, "WebOpen")
+        self.assertEqual(res_ok.status, ExecutionStatus.SUCCESS)
+        self.assertTrue(res_ok.verified)
+
+        # Confirmed URL differs from requested exact URL -> PARTIAL (never false SUCCESS)
+        obs_mismatch = dict(obs_exact)
+        obs_mismatch["web_outcome"] = dict(obs_exact["web_outcome"], confirmed_url="https://docs.python.org/404")
+        res_mismatch = verifier.verify(exp, obs_mismatch, "WebOpen")
+        self.assertEqual(res_mismatch.status, ExecutionStatus.PARTIAL)
+
+
+class TestM62IntentToActionConsistency(unittest.TestCase):
+    """M6.2 Phase 5: Explicit classification of every IntentParser goal vs ActionRegistry."""
+
+    def test_every_parser_recognized_intent_is_classified_in_registry_table(self):
+        registry = ActionRegistry()
+        table = registry.get_intent_capability_table()
+
+        all_parser_intents = set(IntentParser.get_all_intent_goals())
+        self.assertEqual(set(table.keys()), all_parser_intents)
+
+        for goal in all_parser_intents:
+            info = registry.classify_intent_goal(goal)
+            self.assertIn(
+                info["classification"],
+                {"supported", "system", "unsupported_recognized", "rejected_control", "unknown"},
+                f"Unexpected classification for {goal}: {info}",
+            )
+            if info["classification"] == "supported":
+                self.assertTrue(info["registered"], f"Supported goal {goal} must map to a registered action")
+
+    def test_supported_intents_map_to_registered_actions(self):
+        registry = ActionRegistry()
+        expected_actions = {
+            "OPEN_APP": "AppLaunch",
+            "OPEN_FILE": "FileOpen",
+            "OPEN_WEBSITE": "WebOpen",
+            "OPEN_IN_BROWSER": "WebOpen",
+            "CREATE_NEW_FILE": "CreateFilePrepare",
+            "CLOSE": "AppClose",
+            "CLOSE_APP": "AppClose",
+        }
+        for goal, expected_action_name in expected_actions.items():
+            info = registry.classify_intent_goal(goal)
+            self.assertEqual(info["classification"], "supported")
+            self.assertEqual(info["action"], expected_action_name)
+            self.assertTrue(registry.is_registered(expected_action_name))
+
+    def test_unsupported_recognized_intents_fail_explicitly_without_silent_routing(self):
+        clean_env = {k: v for k, v in os.environ.items() if k != "ANTIGRAVITY_AGENT"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            registry = ActionRegistry()
+            engine = ArcEngine()
+            engine.state = ArcEngine.STATE_ACTIVE
+
+            unsupported_commands = [
+                ("save file", IntentParser.INTENT_SAVE_FILE),
+                ("new tab", IntentParser.INTENT_NEW_TAB),
+                ("close tab", IntentParser.INTENT_CLOSE_TAB),
+                ("minimize", IntentParser.INTENT_MINIMIZE),
+                ("maximize", IntentParser.INTENT_MAXIMIZE),
+                ("copy", IntentParser.INTENT_COPY),
+                ("paste", IntentParser.INTENT_PASTE),
+                ("undo", IntentParser.INTENT_UNDO),
+                ("redo", IntentParser.INTENT_REDO),
+            ]
+
+            parser = IntentParser()
+            for cmd, expected_goal in unsupported_commands:
+                with self.subTest(command=cmd):
+                    parsed = parser.parse(cmd)
+                    self.assertEqual(parsed.goal, expected_goal)
+                    self.assertEqual(registry.create_action(parsed), [])
+
+                    info = registry.classify_intent_goal(expected_goal)
+                    self.assertEqual(info["classification"], "unsupported_recognized")
+
+                    result = engine.process_command_to_result(cmd)
+                    self.assertEqual(result.status, ExecutionStatus.FAILED)
+                    self.assertEqual(result.failure_category, FailureCategory.ACTION_VALIDATION_FAILED)
+                    self.assertIn("Unsupported action goal", result.message)
+
+    def test_negated_and_unknown_semantics_remain_unchanged(self):
+        parser = IntentParser()
+        engine = ArcEngine()
+        engine.state = ArcEngine.STATE_ACTIVE
+
+        neg_intent = parser.parse("don't open notepad")
+        self.assertEqual(neg_intent.goal, IntentParser.INTENT_NEGATED)
+        neg_res = engine.process_command_to_result("don't open notepad")
+        self.assertEqual(neg_res.status, ExecutionStatus.FAILED)
+        self.assertIn("Negated commands are not supported", neg_res.message)
+
+        unk_intent = parser.parse("!!!")
+        self.assertEqual(unk_intent.goal, IntentParser.INTENT_UNKNOWN)
+        unk_res = engine.process_command_to_result("!!!")
+        self.assertEqual(unk_res.status, ExecutionStatus.FAILED)
+
+
+if __name__ == "__main__":
+    unittest.main()

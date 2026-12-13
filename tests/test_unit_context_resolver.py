@@ -3,8 +3,9 @@ Unit tests for ARC ContextResolver component - Milestone 1C
 """
 
 import unittest
-from models import Context, Intent, ResolutionStatus
+from models import Context, Intent, ResolutionStatus, WindowDisplayState, WindowInfo
 from context_resolver import ContextResolver
+from window_resolver import MockWindowResolver
 
 
 class TestContextResolver(unittest.TestCase):
@@ -31,12 +32,24 @@ class TestContextResolver(unittest.TestCase):
             raw_command="close it"
         )
         ctx = Context(active_app="notepad")
-        enriched, res = self.resolver.resolve(intent, ctx)
+        # Without window_resolver, contextual close fails closed (never falls back to CLOSE_APP)
+        _, res_missing = self.resolver.resolve(intent, ctx)
+        self.assertEqual(res_missing.status, ResolutionStatus.UNAVAILABLE)
+
+        # With live matching foreground window, resolves strictly to CLOSE_WINDOW + binding
+        wr = MockWindowResolver()
+        wr.add_window(WindowInfo(
+            hwnd=101, pid=2001, title="Untitled - Notepad", class_name="Notepad",
+            is_visible=True, is_responsive=True, display_state=WindowDisplayState.NORMAL,
+            is_foreground=True,
+        ))
+        enriched, res = self.resolver.resolve(intent, ctx, window_resolver=wr)
 
         self.assertEqual(res.status, ResolutionStatus.RESOLVED)
-        self.assertEqual(res.resolved_entity, "notepad")
-        self.assertEqual(enriched.goal, "CLOSE_APP")
-        self.assertEqual(enriched.entities.get("target_app"), "notepad")
+        self.assertEqual(res.resolved_entity, "Untitled - Notepad")
+        self.assertEqual(enriched.goal, "CLOSE_WINDOW")
+        self.assertEqual(enriched.entities.get("target"), "Untitled - Notepad")
+        self.assertIsNotNone(getattr(enriched, "_foreground_binding", None))
 
     def test_open_the_file_single_candidate_resolved(self):
         intent = Intent(
@@ -74,7 +87,7 @@ class TestContextResolver(unittest.TestCase):
         enriched, res = self.resolver.resolve(intent, ctx)
 
         self.assertEqual(res.status, ResolutionStatus.UNAVAILABLE)
-        self.assertIn("Could not resolve reference 'it'", res.clarification_message)
+        self.assertIn("unavailable", res.clarification_message.lower())
         self.assertEqual(res.candidates, [])
 
     def test_ambiguous_reference_multiple_candidates(self):

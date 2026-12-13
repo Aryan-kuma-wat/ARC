@@ -4,9 +4,13 @@ Executes system actions (launch apps, open files, open websites)
 """
 
 import os
+import re
+import shutil
 import subprocess
 import urllib.parse
-from typing import Tuple, Set
+from typing import Tuple, Set, Optional, Sequence, List
+
+from models import ExecutableIdentity, compute_executable_identity
 
 # Explicit conservative allowlist of supported document, data, and media extensions
 SUPPORTED_FILE_EXTENSIONS: Set[str] = {
@@ -43,42 +47,270 @@ SUPPORTED_FILE_EXTENSIONS: Set[str] = {
 }
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+
+def _has_ntfs_ads(raw_path: str) -> bool:
+    """Detect NTFS Alternate Data Stream (:) suffixes beyond a legitimate drive-letter prefix."""
+    if not raw_path or not isinstance(raw_path, str):
+        return False
+    stripped = raw_path.strip()
+    if "%3a" in stripped.lower():
+        return True
+    for candidate in (stripped, urllib.parse.unquote(stripped)):
+        _, tail = os.path.splitdrive(candidate)
+        if ":" in tail:
+            return True
+    return False
+
+
+_UWP_APP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}(?:![A-Za-z0-9][A-Za-z0-9._-]{0,99})?$")
+
+
+def is_valid_uwp_app_id(app_id: str) -> bool:
+    """Strictly validate UWP AppUserModelID syntax without shell metacharacters, traversal, or spaces."""
+    if not isinstance(app_id, str):
+        return False
+    cleaned = app_id.strip()
+    if not cleaned or _has_path_traversal(cleaned) or _has_ntfs_ads(cleaned) or _has_control_chars(cleaned):
+        return False
+    return bool(_UWP_APP_ID_RE.match(cleaned))
+
+
+def _has_path_traversal(raw_path: str) -> bool:
+    """Detect raw, mixed-separator, or URL-encoded parent-directory traversal segments."""
+    if not raw_path or not isinstance(raw_path, str):
+        return False
+    lowered = raw_path.lower()
+    if "%2e%2e" in lowered or "%252e%252e" in lowered:
+        return True
+    candidates = (
+        raw_path,
+        urllib.parse.unquote(raw_path),
+        urllib.parse.unquote_plus(raw_path),
+    )
+    for cand in candidates:
+        cand_lower = cand.lower()
+        if "%2e%2e" in cand_lower:
+            return True
+        normalized_seps = cand.replace("/", "\\")
+        for seg in normalized_seps.split("\\"):
+            if seg == "..":
+                return True
+    return False
+
+
+def _is_unc_or_device_path(raw_path: str) -> bool:
+    """Detect UNC network paths and Windows NT/Win32 device namespace prefixes."""
+    stripped = raw_path.strip()
+    return (
+        stripped.startswith("\\\\")
+        or stripped.startswith("//")
+        or stripped.startswith("\\??\\")
+    )
+
+
+def get_default_trusted_executable_roots() -> Tuple[str, ...]:
+    """Return conservative trusted OS/application installation roots on Windows."""
+    windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows"
+    program_files = os.environ.get("PROGRAMFILES") or r"C:\Program Files"
+    program_files_x86 = os.environ.get("PROGRAMFILES(X86)") or r"C:\Program Files (x86)"
+    local_appdata = os.environ.get("LOCALAPPDATA", "")
+    appdata = os.environ.get("APPDATA", "")
+    program_data = os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
+
+    raw_roots: List[str] = [windir, program_files, program_files_x86]
+    if local_appdata:
+        raw_roots.extend(
+            [
+                os.path.join(local_appdata, "Programs"),
+                os.path.join(local_appdata, "Google", "Chrome", "Application"),
+                os.path.join(local_appdata, "BraveSoftware", "Brave-Browser", "Application"),
+                os.path.join(local_appdata, "Opera Software"),
+                os.path.join(local_appdata, "Microsoft", "WindowsApps"),
+            ]
+        )
+    if appdata:
+        raw_roots.append(os.path.join(appdata, "Microsoft", "Windows", "Start Menu"))
+    if program_data:
+        raw_roots.append(os.path.join(program_data, "Microsoft", "Windows", "Start Menu"))
+
+    seen: List[str] = []
+    for root in raw_roots:
+        if root and root.strip():
+            canonical = os.path.normcase(os.path.realpath(os.path.abspath(root.strip())))
+            if canonical not in seen:
+                seen.append(canonical)
+    return tuple(seen)
+
+
+def validate_trusted_executable_path(
+    target_path: str,
+    trusted_roots: Optional[Sequence[str]] = None,
+) -> Tuple[bool, str, str]:
+    """
+    Canonicalize and validate an executable/shortcut path against trusted roots.
+    Rejects traversal, UNC/device prefixes, relative paths, and symlink/junction
+    escapes outside trusted executable roots.
+    Returns (is_valid, canonical_real_path, rejection_reason).
+    """
+    if not target_path or not isinstance(target_path, str) or not target_path.strip():
+        return False, "", "Empty or non-string application path."
+    if _has_control_chars(target_path):
+        return False, "", "Application path contains control characters."
+
+    stripped = target_path.strip()
+    if _is_unc_or_device_path(stripped):
+        return False, "", f"UNC or device path rejected: '{stripped}'."
+    if _has_path_traversal(stripped):
+        return False, "", f"Path traversal sequence rejected: '{stripped}'."
+    if _has_ntfs_ads(stripped):
+        return False, "", f"NTFS Alternate Data Stream rejected: '{stripped}'."
+    if not os.path.isabs(stripped):
+        return False, "", f"Relative application path rejected: '{stripped}'."
+
+    try:
+        real_path = os.path.realpath(os.path.abspath(stripped))
+    except OSError as exc:
+        return False, "", f"Failed to canonicalize path '{stripped}': {exc}"
+
+    if _is_unc_or_device_path(real_path):
+        return False, "", f"Resolved path points to UNC or device namespace: '{real_path}'."
+
+    norm_real = os.path.normcase(real_path)
+    using_default_roots = trusted_roots is None
+    roots = (
+        get_default_trusted_executable_roots()
+        if using_default_roots
+        else tuple(
+            os.path.normcase(os.path.realpath(os.path.abspath(r)))
+            for r in trusted_roots
+            if isinstance(r, str) and r.strip()
+        )
+    )
+
+    if using_default_roots:
+        windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows"
+        win_temp = os.path.normcase(os.path.realpath(os.path.abspath(os.path.join(windir, "Temp"))))
+        try:
+            if os.path.commonpath([win_temp, norm_real]) == win_temp:
+                return False, "", f"Executable path in Windows Temp directory is untrusted: '{real_path}'."
+        except ValueError:
+            pass
+
+    for norm_root in roots:
+        try:
+            if os.path.commonpath([norm_root, norm_real]) == norm_root:
+                return True, real_path, ""
+        except ValueError:
+            continue
+
+    return False, "", f"Executable path escapes trusted roots: '{real_path}'."
+
+
 class Executor:
     """Execute system actions"""
-    
-    def execute_app(self, app_path: str) -> Tuple[bool, str]:
+
+    def __init__(self, trusted_roots: Optional[Sequence[str]] = None):
+        self._trusted_roots: Optional[Tuple[str, ...]] = (
+            tuple(trusted_roots) if trusted_roots is not None else None
+        )
+
+    def execute_app(
+        self,
+        app_path: str,
+        expected_identity: Optional[ExecutableIdentity] = None,
+    ) -> Tuple[bool, str]:
         """
-        Launch an application
-        
-        Args:
-            app_path: Path to application executable or shortcut, or UWP app ID
-            
-        Returns:
-            Tuple of (success, message)
+        Launch an application safely without shell invocation.
+
+        Limitations:
+            - Windows Store/UWP apps launch via ``explorer.exe shell:AppsFolder\\<id>``.
+            - Shortcuts (``.lnk``) delegate to ``os.startfile`` after trusted-root validation.
+            - Executables and PATH commands run via ``subprocess.Popen(..., shell=False)``
+              with explicit argument lists; ``.bat``/``.cmd`` batch scripts that require a
+              shell interpreter are explicitly rejected rather than falling back to
+              ``shell=True``.
+            - Directory-qualified paths must pass canonical trusted-root validation and,
+              when supplied, on-disk ``expected_identity`` verification immediately before launch.
         """
         try:
+            if not app_path or not isinstance(app_path, str) or not app_path.strip():
+                return False, "Failed to launch application: Invalid application path."
+
+            if _has_control_chars(app_path):
+                return False, "Failed to launch application: Invalid application path: contains control characters."
+
+            target = app_path.strip()
+            target_lower = target.lower()
+
             # Check if this is a UWP app (marked with "uwp:" prefix)
-            if app_path.startswith("uwp:"):
-                # Extract UWP app ID
-                app_id = app_path[4:]  # Remove "uwp:" prefix
-                
-                # Launch UWP app via Windows shell:AppsFolder
-                # This is the Windows-correct way to launch Store/UWP apps
-                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
+            if target_lower.startswith("uwp:"):
+                app_id = target[4:].strip()
+                if not is_valid_uwp_app_id(app_id):
+                    return False, "Failed to launch application: Invalid UWP application ID."
+
+                # Launch UWP app via Windows shell:AppsFolder without shell=True
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], shell=False)
                 return True, "Launched UWP application"
-            
-            # Classic app launching
-            if app_path.endswith(".lnk"):
-                # Use os.startfile for shortcuts
-                os.startfile(app_path)
-            elif app_path.endswith(".exe"):
-                # Use subprocess for executables
-                subprocess.Popen([app_path], shell=True)
+
+            if _is_unc_or_device_path(target) or _has_path_traversal(target) or _has_ntfs_ads(target):
+                return False, f"Failed to launch application: Unsafe application path '{target}'."
+
+            if target_lower.endswith((".bat", ".cmd")):
+                return False, (
+                    f"Direct non-shell execution cannot launch batch script '{target}' without a shell."
+                )
+
+            has_dir_sep = ("\\" in target) or ("/" in target) or bool(os.path.splitdrive(target)[0])
+            if has_dir_sep:
+                ok_path, launch_target, reason = validate_trusted_executable_path(
+                    target, trusted_roots=self._trusted_roots
+                )
+                if not ok_path:
+                    return False, f"Failed to launch application: {reason}"
             else:
-                # Try os.startfile for built-in commands
-                subprocess.Popen(app_path, shell=True)
-            
-            return True, f"Launched application"
+                resolved = shutil.which(target)
+                if resolved:
+                    if ("\\" in resolved) or ("/" in resolved) or bool(os.path.splitdrive(resolved)[0]):
+                        ok_res, canonical_res, reason = validate_trusted_executable_path(
+                            resolved, trusted_roots=self._trusted_roots
+                        )
+                        if not ok_res:
+                            return False, f"Failed to launch application: {reason}"
+                        launch_target = canonical_res
+                    else:
+                        launch_target = resolved
+                else:
+                    launch_target = target
+
+            launch_lower = launch_target.lower()
+            if launch_lower.endswith((".bat", ".cmd")):
+                return False, (
+                    f"Direct non-shell execution cannot launch batch script '{launch_target}' without a shell."
+                )
+
+            if expected_identity is not None:
+                if not isinstance(expected_identity, ExecutableIdentity):
+                    return False, "Failed to launch application: invalid executable identity binding."
+                try:
+                    current_identity = compute_executable_identity(launch_target)
+                except (OSError, ValueError) as id_err:
+                    return False, f"Failed to launch application: identity verification failed: {id_err}"
+                if not expected_identity.matches(current_identity):
+                    return False, (
+                        "Failed to launch application: executable identity mismatch or modification detected before launch."
+                    )
+
+            # Windows shortcut launching
+            if launch_lower.endswith(".lnk"):
+                os.startfile(launch_target)
+                return True, "Launched application"
+
+            # Direct executable launching (preserves spaces & Unicode via argv list)
+            subprocess.Popen([launch_target], shell=False)
+            return True, "Launched application"
         except Exception as e:
             return False, f"Failed to launch application: {str(e)}"
     
@@ -153,9 +385,37 @@ class Executor:
             if any(ord(c) < 32 or ord(c) == 127 for c in url_clean):
                 return False, "Execution blocked: URL contains control characters."
 
+            if not browser_path or not isinstance(browser_path, str) or not browser_path.strip():
+                return False, "Execution blocked: invalid browser path."
+            browser_clean = browser_path.strip()
+            if (
+                _has_control_chars(browser_clean)
+                or _is_unc_or_device_path(browser_clean)
+                or _has_path_traversal(browser_clean)
+                or _has_ntfs_ads(browser_clean)
+            ):
+                return False, "Execution blocked: unsafe browser executable path."
+
+            has_browser_sep = ("\\" in browser_clean) or ("/" in browser_clean) or bool(os.path.splitdrive(browser_clean)[0])
+            if has_browser_sep:
+                ok_bp, launch_browser, bp_reason = validate_trusted_executable_path(
+                    browser_clean, trusted_roots=self._trusted_roots
+                )
+                if not ok_bp:
+                    return False, f"Execution blocked: {bp_reason}"
+            else:
+                resolved_b = shutil.which(browser_clean)
+                if not resolved_b:
+                    return False, f"Execution blocked: unverified bare browser executable '{browser_clean}'."
+                ok_bp, launch_browser, bp_reason = validate_trusted_executable_path(
+                    resolved_b, trusted_roots=self._trusted_roots
+                )
+                if not ok_bp:
+                    return False, f"Execution blocked: {bp_reason}"
+
             # Use --new-window flag to force browser to open URL directly
             # Pass argument list with shell=False (default) to prevent shell execution
-            subprocess.Popen([browser_path, "--new-window", url_clean])
+            subprocess.Popen([launch_browser, "--new-window", url_clean])
             return True, f"Opened in browser"
         except Exception as e:
             return False, f"Failed to open website: {str(e)}"

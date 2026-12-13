@@ -5,14 +5,14 @@ Resolves file and folder references to actual paths
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Set, Tuple
 
 
 class FileResolver:
     """Resolve file and folder references to actual paths"""
     
-    def __init__(self):
-        self.user_home = str(Path.home())
+    def __init__(self, user_home: Optional[str] = None, search_roots: Optional[List[str]] = None):
+        self.user_home = os.path.abspath(user_home) if user_home else str(Path.home())
         
         # Common directory mappings
         self.common_dirs = {
@@ -24,6 +24,26 @@ class FileResolver:
             "music": os.path.join(self.user_home, "Music"),
             "home": self.user_home,
         }
+
+        if search_roots is not None:
+            configured_roots = [
+                os.path.abspath(str(r))
+                for r in search_roots
+                if isinstance(r, str) and r.strip() and not self._is_filesystem_root(r)
+            ]
+            self.search_roots = configured_roots
+        else:
+            self.search_roots = (
+                [self.user_home]
+                if not self._is_filesystem_root(self.user_home)
+                else []
+            )
+
+    @staticmethod
+    def _is_filesystem_root(path_str: str) -> bool:
+        """Return True if path_str points to a bare drive/filesystem root (e.g., C:\\ or /)."""
+        norm = os.path.normpath(os.path.abspath(path_str))
+        return os.path.dirname(norm) == norm
     
     def resolve(self, path_ref: str) -> Optional[str]:
         """
@@ -125,9 +145,9 @@ class FileResolver:
         """Check if resolved path is a file"""
         return os.path.isfile(path)
     
-    def search_by_name(self, name: str, max_depth: int = 10, timeout: int = 15):
+    def search_by_name(self, name: str, max_depth: int = 10, timeout: int = 15) -> List[Tuple[str, bool, bool]]:
         """
-        Recursively search for files/folders by name in user directories
+        Recursively search for files/folders by name in portable user directories.
         
         Args:
             name: Name to search for (case-insensitive)
@@ -138,8 +158,13 @@ class FileResolver:
             List of tuples: (path, is_exact_match, is_folder)
         """
         import time
+
+        if not name or not isinstance(name, str) or not name.strip():
+            return []
         
-        results = []
+        results: List[Tuple[str, bool, bool]] = []
+        seen_paths: Set[str] = set()
+        visited_dirs: Set[str] = set()
         search_name_lower = name.lower().strip()
         start_time = time.time()
         
@@ -151,12 +176,6 @@ class FileResolver:
             'anaconda3', 'miniconda3', 'virtualenv', 'venv', 'env'
         }
         
-        # MULTIPLE SEARCH ROOTS - search in all these locations
-        search_roots = [
-            self.user_home,  # C:\Users\<username>
-            r"C:\ASHU BCUP",  # Custom user data directory
-        ]
-        
         # Priority search locations within user home (search these first)
         priority_dirs = [
             os.path.join(self.user_home, "Desktop"),
@@ -166,7 +185,7 @@ class FileResolver:
             os.path.join(self.user_home, "Videos"),
         ]
         
-        def should_skip_dir(dir_name):
+        def should_skip_dir(dir_name: str) -> bool:
             """Check if directory should be skipped"""
             dir_lower = dir_name.lower()
             if dir_lower in skip_dirs:
@@ -176,63 +195,55 @@ class FileResolver:
                 return True
             return False
         
-        def search_directory(root_path, current_depth=0):
+        def search_directory(root_path: str, current_depth: int = 0) -> None:
             """Recursively search a directory"""
-            # Check timeout
             if time.time() - start_time > timeout:
                 return
-            
-            # Check depth limit
             if current_depth > max_depth:
                 return
+
+            norm_dir = os.path.normcase(os.path.realpath(root_path))
+            if norm_dir in visited_dirs:
+                return
+            visited_dirs.add(norm_dir)
             
             try:
                 items = os.listdir(root_path)
             except (PermissionError, OSError):
-                # Skip directories we can't access
                 return
             
             for item in items:
-                # Check timeout periodically
                 if time.time() - start_time > timeout:
                     return
                 
                 item_path = os.path.join(root_path, item)
                 item_lower = item.lower()
                 
-                # Check if this item matches our search
                 is_exact = (item_lower == search_name_lower)
                 is_partial = (search_name_lower in item_lower)
                 
                 if is_exact or is_partial:
-                    is_folder = os.path.isdir(item_path)
-                    results.append((item_path, is_exact, is_folder))
-                    
-                    # If exact match found, we can be less aggressive about continuing
-                    # but still continue to find all exact matches for user selection
+                    norm_item = os.path.normcase(os.path.abspath(item_path))
+                    if norm_item not in seen_paths:
+                        seen_paths.add(norm_item)
+                        is_folder = os.path.isdir(item_path)
+                        results.append((item_path, is_exact, is_folder))
                 
-                # Recurse into subdirectories
                 if os.path.isdir(item_path):
                     if not should_skip_dir(item):
                         search_directory(item_path, current_depth + 1)
         
-        # Search priority directories first (within user home)
+        # Search priority user-home subdirectories first
         for priority_dir in priority_dirs:
             if os.path.exists(priority_dir):
                 search_directory(priority_dir, current_depth=0)
         
-        # Then search ALL configured root directories
-        for search_root in search_roots:
-            if os.path.exists(search_root):
-                # Skip if already searched (e.g., user home in priority dirs)
-                already_searched = any(
-                    priority_dir.startswith(search_root) 
-                    for priority_dir in priority_dirs
-                )
-                if not already_searched or search_root != self.user_home:
-                    search_directory(search_root, current_depth=0)
+        # Then search remaining configured portable roots (without descending into drive roots)
+        for search_root in self.search_roots:
+            if search_root and not self._is_filesystem_root(search_root) and os.path.exists(search_root):
+                search_directory(search_root, current_depth=0)
         
-        # Sort results: exact matches first, folders before files
-        results.sort(key=lambda x: (not x[1], not x[2]))
+        # Sort deterministically: exact matches first, folders before files, then path
+        results.sort(key=lambda x: (not x[1], not x[2], x[0].lower()))
         
         return results

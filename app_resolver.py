@@ -5,10 +5,20 @@ Dynamically locates installed applications on Windows
 
 import os
 import glob
+import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Sequence, Tuple
+
+from executor import (
+    _has_control_chars,
+    _has_ntfs_ads,
+    _has_path_traversal,
+    _is_unc_or_device_path,
+    is_valid_uwp_app_id,
+    validate_trusted_executable_path,
+)
 
 
 class AppResolver:
@@ -43,13 +53,56 @@ class AppResolver:
         "word": "word",
     }
 
-    def __init__(self):
+    def __init__(self, trusted_roots: Optional[Sequence[str]] = None):
         self.app_cache: Dict[str, str] = {}
+        self._trusted_roots: Optional[Tuple[str, ...]] = (
+            tuple(trusted_roots) if trusted_roots is not None else None
+        )
         
         # App discovery index and caching
         self._app_index: Optional[Dict[str, str]] = None
         self._index_timestamp: float = 0
         self._index_ttl: int = 300  # 5 minutes cache
+
+    def _is_unsafe_query(self, raw_query: str) -> bool:
+        """Reject path traversal, UNC/device syntax, NTFS ADS, control chars, or raw filesystem paths."""
+        if not raw_query or not isinstance(raw_query, str) or not raw_query.strip():
+            return True
+        if _has_control_chars(raw_query):
+            return True
+        stripped = raw_query.strip()
+        if _is_unc_or_device_path(stripped) or _has_path_traversal(stripped) or _has_ntfs_ads(stripped):
+            return True
+        if "\\" in stripped or "/" in stripped or bool(os.path.splitdrive(stripped)[0]):
+            return True
+        return False
+
+    def _finalize_resolved_path(self, candidate: Optional[str]) -> Optional[str]:
+        """Canonicalize and validate any resolved application path against trusted roots."""
+        if not candidate or not isinstance(candidate, str) or not candidate.strip():
+            return None
+        stripped = candidate.strip()
+        if stripped.lower().startswith("uwp:"):
+            app_id = stripped[4:].strip()
+            if not is_valid_uwp_app_id(app_id):
+                return None
+            return f"uwp:{app_id}"
+        if (
+            _has_control_chars(stripped)
+            or _is_unc_or_device_path(stripped)
+            or _has_path_traversal(stripped)
+            or _has_ntfs_ads(stripped)
+        ):
+            return None
+        has_dir_sep = ("\\" in stripped) or ("/" in stripped) or bool(os.path.splitdrive(stripped)[0])
+        if not has_dir_sep:
+            resolved_bare = shutil.which(stripped)
+            if not resolved_bare:
+                return None
+            ok_bare, real_bare, _ = validate_trusted_executable_path(resolved_bare, trusted_roots=self._trusted_roots)
+            return real_bare if ok_bare else None
+        ok, real_path, _ = validate_trusted_executable_path(stripped, trusted_roots=self._trusted_roots)
+        return real_path if ok else None
     
     def resolve(self, app_name: str) -> Optional[str]:
         """
@@ -68,23 +121,30 @@ class AppResolver:
             app_name: Name of the application (e.g., "notepad", "chrome", "vscode")
             
         Returns:
-            Full path to executable, .lnk file, or uwp: prefix, or None if not found
+            Full canonical path to executable, .lnk file, or uwp: prefix, or None if not found/unsafe
         """
+        if self._is_unsafe_query(app_name):
+            return None
+
         app_name_lower = app_name.lower().strip()
         app_name_lower = self.CANONICAL_APP_ALIASES.get(app_name_lower, app_name_lower)
         
         # PRIORITY 0: Check cache first (fastest)
         if app_name_lower in self.app_cache:
-            return self.app_cache[app_name_lower]
+            cached = self._finalize_resolved_path(self.app_cache[app_name_lower])
+            if cached:
+                return cached
+            self.app_cache.pop(app_name_lower, None)
         
         # PRIORITY 1: App Execution Alias (modern Windows apps)
         # Examples: code (VS Code), python, node, etc.
         alias_path = self._check_execution_alias(app_name_lower)
         if not alias_path and app_name_lower == "visual studio code":
             alias_path = self._check_execution_alias("code")
-        if alias_path:
-            self.app_cache[app_name_lower] = alias_path
-            return alias_path
+        final_alias = self._finalize_resolved_path(alias_path)
+        if final_alias:
+            self.app_cache[app_name_lower] = final_alias
+            return final_alias
         
         # PRIORITY 2: Browsers (hardcoded paths for reliability)
         browser_map = {
@@ -103,19 +163,19 @@ class AppResolver:
         
         if app_name_lower in browser_map:
             browser_name = browser_map[app_name_lower]
-            browser_path = self._find_browser(browser_name)
+            browser_path = self._finalize_resolved_path(self._find_browser(browser_name))
             if browser_path:
                 self.app_cache[app_name_lower] = browser_path
                 return browser_path
         
         # PRIORITY 3: UWP/Store apps (hardcoded AppIDs)
-        uwp_result = self._find_uwp_app(app_name_lower)
+        uwp_result = self._finalize_resolved_path(self._find_uwp_app(app_name_lower))
         if uwp_result:
             self.app_cache[app_name_lower] = uwp_result
             return uwp_result
         
         # PRIORITY 4: Built-in Windows commands (notepad, calc, etc.)
-        builtin = self._resolve_builtin(app_name_lower)
+        builtin = self._finalize_resolved_path(self._resolve_builtin(app_name_lower))
         if builtin:
             self.app_cache[app_name_lower] = builtin
             return builtin
@@ -123,7 +183,7 @@ class AppResolver:
         # Check if query is a generic ambiguous term
         if app_name_lower in self.GENERIC_AMBIGUOUS_TERMS:
             # Only exact builtin or alias is allowed; do not fall through to fuzzy or legacy substring matching
-            builtin = self._resolve_builtin(app_name_lower)
+            builtin = self._finalize_resolved_path(self._resolve_builtin(app_name_lower))
             if builtin:
                 self.app_cache[app_name_lower] = builtin
                 return builtin
@@ -136,9 +196,10 @@ class AppResolver:
         # Try fuzzy matching
         matched_name = self._fuzzy_match(app_name_lower, list(app_index.keys()))
         if matched_name:
-            result = app_index[matched_name]
-            self.app_cache[app_name_lower] = result
-            return result
+            result = self._finalize_resolved_path(app_index[matched_name])
+            if result:
+                self.app_cache[app_name_lower] = result
+                return result
         
         # PRIORITY 6: Legacy strategies (for edge cases)
         # These are the old Start Menu and Program Files scanners
@@ -150,7 +211,7 @@ class AppResolver:
         ]
         
         for strategy in legacy_strategies:
-            result = strategy(app_name_lower)
+            result = self._finalize_resolved_path(strategy(app_name_lower))
             if result:
                 self.app_cache[app_name_lower] = result
                 return result
@@ -162,6 +223,8 @@ class AppResolver:
         Check if app is accessible via Windows App Execution Alias
         Examples: python, code (VS Code), discord, spotify
         """
+        if self._is_unsafe_query(app_name):
+            return None
         try:
             result = subprocess.run(
                 ["where", app_name],
@@ -171,13 +234,15 @@ class AppResolver:
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
             )
             if result.returncode == 0 and result.stdout.strip():
-                # Return first path found
+                # Return first safe path found
                 paths = result.stdout.strip().split('\n')
-                if paths:
-                    path = paths[0].strip()
+                for candidate in paths:
+                    path = candidate.strip()
                     # Filter out Windows Store execution aliases (they don't work directly)
-                    if 'WindowsApps' not in path:
-                        return path
+                    if path and 'WindowsApps' not in path:
+                        finalized = self._finalize_resolved_path(path)
+                        if finalized:
+                            return finalized
         except Exception:
             pass
         return None
@@ -350,32 +415,43 @@ class AppResolver:
         
         return index
     
+    _BUILTIN_APP_EXECUTABLES: Dict[str, str] = {
+        "notepad": "notepad.exe",
+        "calculator": "calc.exe",
+        "calc": "calc.exe",
+        "paint": "mspaint.exe",
+        "mspaint": "mspaint.exe",
+        "cmd": "cmd.exe",
+        "command prompt": "cmd.exe",
+        "powershell": "powershell.exe",
+        "explorer": "explorer.exe",
+        "file explorer": "explorer.exe",
+        "wordpad": "write.exe",
+        "snipping tool": "SnippingTool.exe",
+        "task manager": "taskmgr.exe",
+        "taskmgr": "taskmgr.exe",
+        "control panel": "control.exe",
+        "control": "control.exe",
+        "registry editor": "regedit.exe",
+        "regedit": "regedit.exe",
+    }
+
     def _resolve_builtin(self, app_name: str) -> Optional[str]:
         """Resolve built-in Windows applications"""
-        builtins = {
-            # Classic Windows apps (on PATH)
-            "notepad": "notepad.exe",
-            "calculator": "calc.exe",
-            "calc": "calc.exe",
-            "paint": "mspaint.exe",
-            "mspaint": "mspaint.exe",
-            "cmd": "cmd.exe",
-            "command prompt": "cmd.exe",
-            "powershell": "powershell.exe",
-            "explorer": "explorer.exe",
-            "file explorer": "explorer.exe",
-            "wordpad": "write.exe",
-            "snipping tool": "SnippingTool.exe",
-            "task manager": "taskmgr.exe",
-            "taskmgr": "taskmgr.exe",
-            "control panel": "control.exe",
-            "control": "control.exe",
-            "registry editor": "regedit.exe",
-            "regedit": "regedit.exe",
-        }
-        
-        if app_name in builtins:
-            return builtins[app_name]
+        if app_name in self._BUILTIN_APP_EXECUTABLES:
+            exe_name = self._BUILTIN_APP_EXECUTABLES[app_name]
+            resolved_exe = shutil.which(exe_name)
+            if resolved_exe:
+                final = self._finalize_resolved_path(resolved_exe)
+                if final:
+                    return final
+            windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows"
+            for subdir in ("System32", "SysWOW64", ""):
+                candidate = os.path.join(windir, subdir, exe_name) if subdir else os.path.join(windir, exe_name)
+                if os.path.isfile(candidate):
+                    final = self._finalize_resolved_path(candidate)
+                    if final:
+                        return final
         
         return None
     
@@ -409,41 +485,52 @@ class AppResolver:
     
     def _discover_uwp_apps(self) -> Dict[str, str]:
         """
-        Dynamically discover ALL installed UWP/Store apps using PowerShell
+        Dynamically discover installed UWP/Store apps using PowerShell with explicit UTF-8 encoding.
         Returns: {app_name_lower: AppUserModelID}
         """
-        uwp_apps = {}
-        
+        uwp_apps: Dict[str, str] = {}
+        ps_command = (
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+            "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+            "Get-StartApps | ForEach-Object { $_.Name + '|' + $_.AppID }"
+        )
+
         try:
-            # Use PowerShell Get-StartApps to enumerate UWP apps
-            # This gives us both display names and AppUserModelIDs
-            ps_command = "Get-StartApps | ForEach-Object { $_.Name + '|' + $_.AppID }"
-            
+            # Force explicit UTF-8 decoding with replacement so malformed host bytes never crash _readerthread
             result = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps_command],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
             )
-            
-            if result.returncode == 0 and result.stdout.strip():
-                # Parse output: "Display Name|AppUserModelID"
-                for line in result.stdout.strip().split('\n'):
-                    if '|' in line:
-                        parts = line.split('|', 1)
-                        if len(parts) == 2:
-                            display_name = parts[0].strip()
-                            app_id = parts[1].strip()
-                            
-                            if display_name and app_id:
-                                # Store with lowercase key for matching
-                                uwp_apps[display_name.lower()] = app_id
-        
-        except Exception as e:
-            # If PowerShell fails, fall back to hardcoded essentials
-            uwp_apps = self._get_fallback_uwp_apps()
-        
+        except (subprocess.TimeoutExpired, FileNotFoundError, subprocess.SubprocessError, OSError):
+            # PowerShell unavailable, timed out, or failed to launch
+            return self._get_fallback_uwp_apps()
+
+        if result.returncode != 0:
+            return self._get_fallback_uwp_apps()
+
+        raw_stdout = result.stdout
+        if isinstance(raw_stdout, (bytes, bytearray)):
+            stdout_text = bytes(raw_stdout).decode("utf-8", errors="replace")
+        elif isinstance(raw_stdout, str):
+            stdout_text = raw_stdout
+        else:
+            stdout_text = ""
+
+        if stdout_text.strip():
+            # Parse output: "Display Name|AppUserModelID"
+            for line in stdout_text.splitlines():
+                if '|' in line:
+                    display_name, app_id = line.split('|', 1)
+                    display_name = display_name.lstrip("\ufeff").strip()
+                    app_id = app_id.strip()
+                    if display_name and app_id:
+                        uwp_apps[display_name.lower()] = app_id
+
         return uwp_apps
     
     def _get_fallback_uwp_apps(self) -> Dict[str, str]:
@@ -459,6 +546,48 @@ class AppResolver:
             "camera": "Microsoft.WindowsCamera_8wekyb3d8bbwe!App",
             "photos": "Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
         }
+
+    @staticmethod
+    def parse_uwp_app_id(uwp_ref: Optional[str]) -> Optional[Dict[str, Optional[str]]]:
+        """
+        Parse structured package identity metadata from a UWP AppUserModelID without
+        inventing executable filenames from display names.
+        """
+        if not uwp_ref or not isinstance(uwp_ref, str):
+            return None
+        cleaned = uwp_ref.strip()
+        if cleaned.lower().startswith("uwp:"):
+            cleaned = cleaned[4:].strip()
+        if not cleaned:
+            return None
+
+        if "!" in cleaned:
+            package_family, app_entry = cleaned.split("!", 1)
+        else:
+            package_family, app_entry = cleaned, None
+
+        package_name = package_family.split("_", 1)[0] if "_" in package_family else package_family
+        return {
+            "app_id": cleaned,
+            "package_family": package_family.strip() or None,
+            "package_name": package_name.strip() or None,
+            "app_entry": app_entry.strip() if app_entry else None,
+        }
+
+    def get_uwp_display_name(self, uwp_ref: Optional[str]) -> Optional[str]:
+        """
+        Look up cached UWP display name for an AUMID without triggering a new PowerShell scan.
+        """
+        parsed = self.parse_uwp_app_id(uwp_ref)
+        if not parsed or not parsed.get("app_id"):
+            return None
+        target_id = parsed["app_id"].lower()
+        cached_index = getattr(self, "_uwp_index", None)
+        if isinstance(cached_index, dict):
+            for disp_name, mapped_id in cached_index.items():
+                if isinstance(mapped_id, str) and mapped_id.strip().lower() == target_id:
+                    return disp_name
+        return None
     
     def _find_browser(self, browser_name: str) -> Optional[str]:
         """
@@ -506,11 +635,13 @@ class AppResolver:
         Check if target is a known application or browser
         Used to prioritize app launch over file search
         """
+        if self._is_unsafe_query(app_name):
+            return False
         app_name_lower = app_name.lower().strip()
         app_name_lower = self.CANONICAL_APP_ALIASES.get(app_name_lower, app_name_lower)
         
-        # Check builtins first
-        if self._resolve_builtin(app_name_lower):
+        # Check builtins first (recognize known built-in app names even when PATH/env is minimal)
+        if app_name_lower in self._BUILTIN_APP_EXECUTABLES or self._resolve_builtin(app_name_lower):
             return True
         
         # Browser name mappings for detection
