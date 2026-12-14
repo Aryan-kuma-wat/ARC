@@ -7,6 +7,9 @@ Covers:
 4. Target isolation - Ensures unknown launchers/apps do not fabricate false process names
 """
 
+import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
@@ -23,7 +26,23 @@ class TestMilestone2B5Nbi1Remediation(unittest.TestCase):
 
     def setUp(self):
         self.closer = AppCloser()
-        self.resolver = AppResolver()
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_nbi1_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        for name in ("Code.exe", "notepad.exe"):
+            with open(os.path.join(tmp_dir, name), "wb") as f:
+                f.write(b"MZ")
+        self.resolver = AppResolver(
+            trusted_roots=(tmp_dir,),
+            app_index={
+                "visual studio code": os.path.join(tmp_dir, "Code.exe"),
+                "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
 
     def test_01_app_closer_canonical_mappings(self):
         """
@@ -41,21 +60,21 @@ class TestMilestone2B5Nbi1Remediation(unittest.TestCase):
         from extensionless wrapper scripts (e.g., bin\\code, bin/code).
         """
         # Windows-style path with extensionless wrapper
-        action_win = AppLaunchAction("code")
+        action_win = AppLaunchAction("code", app_resolver=self.resolver)
         action_win.resolved_path = r"C:\Users\user\AppData\Local\Programs\Microsoft VS Code\bin\code"
         exp_win = action_win.get_expected_state()
         self.assertEqual(exp_win.process_name, "Code.exe")
         self.assertTrue(exp_win.expect_process_running)
 
         # Forward-slash relative path
-        action_rel = AppLaunchAction("code")
+        action_rel = AppLaunchAction("code", app_resolver=self.resolver)
         action_rel.resolved_path = "bin/code"
         exp_rel = action_rel.get_expected_state()
         self.assertEqual(exp_rel.process_name, "Code.exe")
         self.assertTrue(exp_rel.expect_process_running)
 
         # Script wrapper with .cmd extension
-        action_cmd = AppLaunchAction("visual studio code")
+        action_cmd = AppLaunchAction("visual studio code", app_resolver=self.resolver)
         action_cmd.resolved_path = r"C:\Programs\VSCode\bin\code.cmd"
         exp_cmd = action_cmd.get_expected_state()
         self.assertEqual(exp_cmd.process_name, "Code.exe")
@@ -66,7 +85,7 @@ class TestMilestone2B5Nbi1Remediation(unittest.TestCase):
         Verify get_expected_state() falls back to canonical app alias mapping
         when resolved_path is not yet populated or resolution returns None.
         """
-        action = AppLaunchAction("code")
+        action = AppLaunchAction("code", app_resolver=self.resolver)
         with patch.object(action.app_resolver, "resolve", return_value=None):
             exp = action.get_expected_state()
             self.assertEqual(exp.process_name, "Code.exe")
@@ -95,7 +114,7 @@ class TestMilestone2B5Nbi1Remediation(unittest.TestCase):
         Verify that unknown scripts or extensionless tools do NOT fabricate
         a false process name.
         """
-        action = AppLaunchAction("custom_tool_9876")
+        action = AppLaunchAction("custom_tool_9876", app_resolver=self.resolver)
         action.resolved_path = r"C:\tools\bin\custom_tool_9876"
         exp = action.get_expected_state()
         self.assertIsNone(exp.process_name)

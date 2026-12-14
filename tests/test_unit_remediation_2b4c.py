@@ -8,6 +8,9 @@ Covers:
 5. P1 — Execution vs Verification Semantics & Multi-Action Safety (Tests 14-15)
 """
 
+import os
+import shutil
+import tempfile
 import time
 import unittest
 from unittest.mock import patch, MagicMock
@@ -19,6 +22,7 @@ from models import (
 from app_resolver import AppResolver
 from actions import AppLaunchAction
 from app_closer import AppCloser
+from executor import get_default_trusted_executable_roots
 from observer import Observer
 from verifier import Verifier
 from execution_engine import ExecutionEngine
@@ -30,7 +34,24 @@ class TestMilestone2B4CTargetIntegrity(unittest.TestCase):
     """Target integrity and administrative application safety tests (Tests 1-4)"""
 
     def setUp(self):
-        self.resolver = AppResolver()
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_2b4c_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        for name in ("regedit.exe", "notepad.exe"):
+            with open(os.path.join(tmp_dir, name), "wb") as f:
+                f.write(b"MZ")
+        self.resolver = AppResolver(
+            trusted_roots=(tmp_dir,),
+            app_index={
+                "registry editor": os.path.join(tmp_dir, "regedit.exe"),
+                "regedit": os.path.join(tmp_dir, "regedit.exe"),
+                "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
 
     def test_01_generic_editor_safety(self):
         """
@@ -47,6 +68,8 @@ class TestMilestone2B4CTargetIntegrity(unittest.TestCase):
 
         # ArcEngine level: must trigger clarification
         engine = ArcEngine()
+        engine.app_resolver = self.resolver
+        engine.planner.app_resolver = self.resolver
         engine.state = ArcEngine.STATE_ACTIVE
         res = engine.process_command("open editor")
         self.assertIn("Which editor would you like to open?", str(res))
@@ -167,7 +190,16 @@ class TestMilestone2B4CVerificationTarget(unittest.TestCase):
         self.assertEqual(exp_state.process_name, "Code.exe")
 
         # Unknown application with no reliable process mapping represents uncertainty as None
-        action_unknown = AppLaunchAction("custom internal script tool")
+        empty_res = AppResolver(
+            trusted_roots=(),
+            app_index={},
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
+        action_unknown = AppLaunchAction("custom internal script tool", app_resolver=empty_res)
         action_unknown.resolved_path = None
         exp_state_unknown = action_unknown.get_expected_state()
         self.assertIsNone(exp_state_unknown.process_name)
@@ -256,7 +288,25 @@ class TestMilestone2B4CContextResolver(unittest.TestCase):
         self.assertEqual(enriched.entities.get("target"), "browser")
 
         # In ArcEngine, 'open browser' routes cleanly to default browser (Edge)
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_2b4c_br_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        with open(os.path.join(tmp_dir, "msedge.exe"), "wb") as f:
+            f.write(b"MZ")
+        herm_res = AppResolver(
+            trusted_roots=(tmp_dir, *get_default_trusted_executable_roots()),
+            app_index={
+                "edge": os.path.join(tmp_dir, "msedge.exe"),
+                "browser": os.path.join(tmp_dir, "msedge.exe"),
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         engine = ArcEngine()
+        engine.app_resolver = herm_res
+        engine.planner.app_resolver = herm_res
         engine.state = ArcEngine.STATE_ACTIVE
         with patch.object(engine.executor, "execute_app", return_value=(True, "Launched browser")):
             with patch.object(engine.execution_engine.observer, "is_process_running", return_value=True):
@@ -379,7 +429,26 @@ class TestBrowserContextContinuityRemediation(unittest.TestCase):
         - last_opened_app = Chrome
         - last_opened_browser = Chrome
         """
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_2b4c_tg1_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        for name in ("chrome.exe", "notepad.exe"):
+            with open(os.path.join(tmp_dir, name), "wb") as f:
+                f.write(b"MZ")
+        herm_res = AppResolver(
+            trusted_roots=(tmp_dir, *get_default_trusted_executable_roots()),
+            app_index={
+                "chrome": os.path.join(tmp_dir, "chrome.exe"),
+                "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         engine = ArcEngine()
+        engine.app_resolver = herm_res
+        engine.planner.app_resolver = herm_res
         engine.state = ArcEngine.STATE_ACTIVE
         with patch.dict("os.environ", {}, clear=True), \
              patch("executor.Executor.execute_app", return_value=(True, "Opening Chrome...")), \
@@ -406,7 +475,26 @@ class TestBrowserContextContinuityRemediation(unittest.TestCase):
         - Edge is NOT selected.
         - No real applications are launched.
         """
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_2b4c_tg1b_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        for name in ("chrome.exe", "notepad.exe"):
+            with open(os.path.join(tmp_dir, name), "wb") as f:
+                f.write(b"MZ")
+        herm_res = AppResolver(
+            trusted_roots=(tmp_dir, *get_default_trusted_executable_roots()),
+            app_index={
+                "chrome": os.path.join(tmp_dir, "chrome.exe"),
+                "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         engine = ArcEngine(allow_close=True)
+        engine.app_resolver = herm_res
+        engine.planner.app_resolver = herm_res
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 
@@ -451,7 +539,26 @@ class TestBrowserContextContinuityRemediation(unittest.TestCase):
         - No unrelated application is selected.
         - No default browser is silently selected.
         """
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_2b4c_tg1_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        for name in ("chrome.exe", "notepad.exe"):
+            with open(os.path.join(tmp_dir, name), "wb") as f:
+                f.write(b"MZ")
+        herm_res = AppResolver(
+            trusted_roots=(tmp_dir, *get_default_trusted_executable_roots()),
+            app_index={
+                "chrome": os.path.join(tmp_dir, "chrome.exe"),
+                "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         engine = ArcEngine()
+        engine.app_resolver = herm_res
+        engine.planner.app_resolver = herm_res
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 

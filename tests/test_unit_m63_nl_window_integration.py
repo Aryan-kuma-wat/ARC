@@ -7,6 +7,8 @@ zero live desktop mutations occur.
 
 import json
 import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -20,6 +22,7 @@ from actions import (
     WindowResizeAction,
     WindowRestoreAction,
 )
+from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from gemini_reasoner import (
     GOAL_ENTITY_RULES,
@@ -288,6 +291,17 @@ class TestM63RegistryGeminiSchemaAndDispatch(unittest.TestCase):
         })
         reasoner = GeminiReasoner(transport=_StubTransport(gemini_payload))
         engine_gemini = ArcEngine(reasoner=reasoner, window_resolver=win_res)
+        herm_empty = AppResolver(
+            trusted_roots=(),
+            app_index={},
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
+        engine_gemini.app_resolver = herm_empty
+        engine_gemini.planner.app_resolver = herm_empty
         engine_gemini.state = ArcEngine.STATE_ACTIVE
 
         res_gem = engine_gemini.process_command_to_result("prepare workspace")
@@ -450,7 +464,22 @@ class TestM63ExecutionIntegrityControllerAndTargetValidation(unittest.TestCase):
             "intents": [{"goal": "CLOSE_WINDOW", "entities": {"target": "Notepad"}}],
         })
         reasoner = GeminiReasoner(transport=_StubTransport(hijack_close))
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_m63_nl_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        with open(os.path.join(tmp_dir, "notepad.exe"), "wb") as f:
+            f.write(b"MZ")
+        herm_np = AppResolver(
+            trusted_roots=(tmp_dir,),
+            app_index={"notepad": os.path.join(tmp_dir, "notepad.exe")},
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         engine = ArcEngine(reasoner=reasoner, window_resolver=win_res, allow_focus=True, allow_close=True)
+        engine.app_resolver = herm_np
+        engine.planner.app_resolver = herm_np
         engine.state = ArcEngine.STATE_ACTIVE
 
         # Bypass direct fast path to test _reconcile_target_integrity directly

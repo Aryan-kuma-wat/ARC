@@ -3,16 +3,36 @@ Regression Tests - Milestone 1B
 Verifies that all previously supported commands continue working as expected without regression.
 """
 
+import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
+from app_resolver import AppResolver
 from arc_engine import ArcEngine
+from executor import get_default_trusted_executable_roots
 
 
 class TestRegression(unittest.TestCase):
     """Regression tests for existing supported ARC commands"""
 
     def setUp(self):
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_reg_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        with open(os.path.join(tmp_dir, "Code.exe"), "wb") as f:
+            f.write(b"MZ")
+        resolver = AppResolver(
+            trusted_roots=(tmp_dir, *get_default_trusted_executable_roots()),
+            app_index={"visual studio code": os.path.join(tmp_dir, "Code.exe")},
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         self.engine = ArcEngine()
+        self.engine.app_resolver = resolver
+        self.engine.planner.app_resolver = resolver
 
     def test_activation_and_exit(self):
         """Test 'start' activation and 'exit' shutdown flow"""

@@ -18,7 +18,9 @@ ARC M6.3.11 — Tab-Close Semantic Containment & Execution Boundary Hardening Te
 
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 import unittest
 from io import StringIO
@@ -28,6 +30,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import arc
 from action_registry import ActionRegistry
+from app_resolver import AppResolver
 from actions import AppCloseAction, WindowCloseAction
 from app_closer import AppCloser
 from arc_engine import ArcEngine
@@ -275,7 +278,26 @@ class TestM6311TabContainmentAndExecutionHardening(unittest.TestCase):
                  patch("app_closer.AppCloser.close_app") as mock_close, \
                  patch("executor.Executor.execute_app") as mock_launch:
                 wr = self._make_wr(fg_notepad=True)
+                tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_6311_")
+                self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+                for name in ("notepad.exe", "chrome.exe"):
+                    with open(os.path.join(tmp_dir, name), "wb") as f:
+                        f.write(b"MZ")
+                herm_res = AppResolver(
+                    trusted_roots=(tmp_dir,),
+                    app_index={
+                        "notepad": os.path.join(tmp_dir, "notepad.exe"),
+                        "chrome": os.path.join(tmp_dir, "chrome.exe"),
+                    },
+                    start_menu_roots=[],
+                    install_roots=[],
+                    path_dirs=[],
+                    uwp_index={},
+                    enable_execution_alias=False,
+                )
                 eng = ArcEngine(window_resolver=wr, allow_close=True, allow_focus=True)
+                eng.app_resolver = herm_res
+                eng.planner.app_resolver = herm_res
                 eng.state = ArcEngine.STATE_ACTIVE
                 eng.context_store._context.active_app = "notepad"
                 snap = ("notepad", None, False)
@@ -446,6 +468,17 @@ class TestM6311TabContainmentAndExecutionHardening(unittest.TestCase):
                 "intents": [{"goal": "CLOSE_APP", "entities": {"target_app": "chrome"}}],
             }))
             eng = ArcEngine(reasoner=rsn, window_resolver=wr, allow_close=True)
+            herm_res_tab = AppResolver(
+                trusted_roots=(),
+                app_index={},
+                start_menu_roots=[],
+                install_roots=[],
+                path_dirs=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
+            eng.app_resolver = herm_res_tab
+            eng.planner.app_resolver = herm_res_tab
             eng.state = ArcEngine.STATE_ACTIVE
             eng.context_store._context.active_app = "chrome"
             for tab_cmd in ("close current tab", "shut down the current tab", "shut this tab", "get rid of that tab"):

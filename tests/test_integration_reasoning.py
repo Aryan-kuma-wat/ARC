@@ -3,16 +3,44 @@ Integration tests for ARC Milestone 2A Reasoning Architecture & Intelligent Plan
 """
 
 import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
+from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from models import ExecutionStatus, FailureCategory, VerificationResult
+
+
+def _attach_hermetic_apps(testcase: unittest.TestCase, engine: ArcEngine) -> ArcEngine:
+    tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_ir_")
+    testcase.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+    for name in ("notepad.exe", "calc.exe", "chrome.exe"):
+        with open(os.path.join(tmp_dir, name), "wb") as f:
+            f.write(b"MZ")
+    resolver = AppResolver(
+        trusted_roots=(tmp_dir,),
+        app_index={
+            "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            "calc": os.path.join(tmp_dir, "calc.exe"),
+            "calculator": os.path.join(tmp_dir, "calc.exe"),
+            "chrome": os.path.join(tmp_dir, "chrome.exe"),
+        },
+        start_menu_roots=[],
+        install_roots=[],
+        path_dirs=[],
+        uwp_index={},
+        enable_execution_alias=False,
+    )
+    engine.app_resolver = resolver
+    engine.planner.app_resolver = resolver
+    return engine
 
 
 class TestIntegrationReasoning(unittest.TestCase):
 
     def setUp(self):
-        self.engine = ArcEngine()
+        self.engine = _attach_hermetic_apps(self, ArcEngine())
         self.engine.process_command("start")
 
     @patch("executor.Executor.execute_app")
@@ -169,7 +197,7 @@ class TestIntegrationReasoning(unittest.TestCase):
         clean_env.pop("ANTIGRAVITY_AGENT", None)
         with patch.dict(os.environ, clean_env, clear=True):
             wr = MockWindowResolver()
-            engine = ArcEngine(allow_close=True, window_resolver=wr)
+            engine = _attach_hermetic_apps(self, ArcEngine(allow_close=True, window_resolver=wr))
             engine.process_command("start")
             engine.controller_mode = False
 

@@ -28,9 +28,12 @@ Verifies:
 """
 
 import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
+from app_resolver import AppResolver
 from models import (
     Context,
     ExecutionStatus,
@@ -48,6 +51,31 @@ from executor import Executor
 from app_closer import AppCloser
 from verifier import Verifier
 from observer import Observer
+
+
+def _attach_hermetic_apps(testcase: unittest.TestCase, engine: ArcEngine) -> ArcEngine:
+    tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5c17_")
+    testcase.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+    for name in ("notepad.exe", "calc.exe", "chrome.exe"):
+        with open(os.path.join(tmp_dir, name), "wb") as f:
+            f.write(b"MZ")
+    resolver = AppResolver(
+        trusted_roots=(tmp_dir,),
+        app_index={
+            "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            "calc": os.path.join(tmp_dir, "calc.exe"),
+            "calculator": os.path.join(tmp_dir, "calc.exe"),
+            "chrome": os.path.join(tmp_dir, "chrome.exe"),
+        },
+        start_menu_roots=[],
+        install_roots=[],
+        path_dirs=[],
+        uwp_index={},
+        enable_execution_alias=False,
+    )
+    engine.app_resolver = resolver
+    engine.planner.app_resolver = resolver
+    return engine
 
 
 class BaseGate5C17TestCase(unittest.TestCase):
@@ -88,7 +116,7 @@ class BaseGate5C17TestCase(unittest.TestCase):
         self.subp_run_patcher.start()
         self.subp_popen_patcher.start()
 
-        self.engine = ArcEngine()
+        self.engine = _attach_hermetic_apps(self, ArcEngine())
         self.engine.state = ArcEngine.STATE_ACTIVE
 
     def tearDown(self):
@@ -357,7 +385,7 @@ class TestNormalModeAffirmativeExecution(BaseGate5C17TestCase):
     def test_normal_mode_shutdown_commands_execute(self):
         """In normal mode with explicit allow_close=True, shutdown commands execute close actions."""
         os.environ.pop("ANTIGRAVITY_AGENT", None)
-        engine = ArcEngine(allow_close=True)
+        engine = _attach_hermetic_apps(self, ArcEngine(allow_close=True))
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 
@@ -373,7 +401,7 @@ class TestNormalModeAffirmativeExecution(BaseGate5C17TestCase):
         from window_resolver import MockWindowResolver
 
         wr = MockWindowResolver()
-        win_engine = ArcEngine(allow_close=True, window_resolver=wr)
+        win_engine = _attach_hermetic_apps(self, ArcEngine(allow_close=True, window_resolver=wr))
         win_engine.state = ArcEngine.STATE_ACTIVE
         win_engine.controller_mode = False
 

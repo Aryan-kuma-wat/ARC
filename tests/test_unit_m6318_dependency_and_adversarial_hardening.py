@@ -604,7 +604,15 @@ class TestM6318ExecutablePathAndIdentity(unittest.TestCase):
     @patch("executor.subprocess.Popen")
     def test_ntfs_ads_and_malformed_uwp_rejected_everywhere(self, mock_popen):
         executor = Executor()
-        resolver = AppResolver()
+        resolver = AppResolver(
+            trusted_roots=(),
+            app_index={},
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
 
         for ads_path in (
             r"C:\Windows\System32\cmd.exe:hidden",
@@ -636,7 +644,13 @@ class TestM6318ExecutablePathAndIdentity(unittest.TestCase):
         self.assertTrue(ok_uwp)
 
     def test_app_resolver_builtin_fails_closed_instead_of_unverified_bare_fallback(self):
-        resolver = AppResolver()
+        resolver = AppResolver(
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         with patch.object(resolver, "_check_execution_alias", return_value=None), \
              patch("app_resolver.shutil.which", return_value=None), \
              patch("app_resolver.os.path.isfile", return_value=False):

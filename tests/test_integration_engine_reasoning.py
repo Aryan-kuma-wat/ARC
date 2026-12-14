@@ -14,10 +14,38 @@ Tests:
 
 import json
 import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
+from app_resolver import AppResolver
 from arc_engine import ArcEngine, DefaultEngineTransport
+
+
+def _attach_hermetic_apps(testcase: unittest.TestCase, engine: ArcEngine) -> ArcEngine:
+    tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_ier_")
+    testcase.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+    for name in ("notepad.exe", "calc.exe", "chrome.exe"):
+        with open(os.path.join(tmp_dir, name), "wb") as f:
+            f.write(b"MZ")
+    resolver = AppResolver(
+        trusted_roots=(tmp_dir,),
+        app_index={
+            "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            "calc": os.path.join(tmp_dir, "calc.exe"),
+            "calculator": os.path.join(tmp_dir, "calc.exe"),
+            "chrome": os.path.join(tmp_dir, "chrome.exe"),
+        },
+        start_menu_roots=[],
+        install_roots=[],
+        path_dirs=[],
+        uwp_index={},
+        enable_execution_alias=False,
+    )
+    engine.app_resolver = resolver
+    engine.planner.app_resolver = resolver
+    return engine
 from models import (
     ExecutionStatus, FailureCategory, ProposalStatus, ResolutionStatus,
     VerificationResult, StepExecutionResult, Intent
@@ -33,7 +61,7 @@ class TestIntegrationEngineReasoning(unittest.TestCase):
         # Create standard offline mock transport
         self.transport = MockTransport()
         self.reasoner = GeminiReasoner(transport=self.transport)
-        self.engine = ArcEngine(reasoner=self.reasoner)
+        self.engine = _attach_hermetic_apps(self, ArcEngine(reasoner=self.reasoner))
         self.engine.process_command("start")
 
     # -------------------------------------------------------------------------
@@ -230,7 +258,7 @@ class TestIntegrationEngineReasoning(unittest.TestCase):
         )
 
         # Default engine uses DefaultEngineTransport which maps 'prepare dev environment'
-        default_engine = ArcEngine()
+        default_engine = _attach_hermetic_apps(self, ArcEngine())
         default_engine.process_command("start")
 
         res = default_engine.process_command("prepare dev environment")

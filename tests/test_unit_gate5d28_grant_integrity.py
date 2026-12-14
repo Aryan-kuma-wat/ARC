@@ -39,6 +39,9 @@ from close_authorization import (
     verify_close_authorization,
 )
 from execution_engine import ExecutionEngine
+import tempfile
+import shutil
+from app_resolver import AppResolver
 from models import (
     ActionSpec,
     ExecutionStatus,
@@ -211,7 +214,20 @@ class TestGrantIssuanceBoundary(BaseM5D28TestCase):
             secret = engine._ExecutionEngine__issuer_secret  # inspected strictly to verify validation barriers
             act = AppCloseAction(app_name="notepad")
             other_act = AppCloseAction(app_name="notepad")
-            launch_act = AppLaunchAction(app_name="notepad")
+            tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5d28_")
+            self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+            with open(os.path.join(tmp_dir, "notepad.exe"), "wb") as f:
+                f.write(b"MZ")
+            herm_res = AppResolver(
+                trusted_roots=(tmp_dir,),
+                app_index={"notepad": os.path.join(tmp_dir, "notepad.exe")},
+                start_menu_roots=[],
+                install_roots=[],
+                path_dirs=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
+            launch_act = AppLaunchAction(app_name="notepad", app_resolver=herm_res)
             empty_act = AppCloseAction(app_name="")
             plan = _make_plan("CLOSE_APP", act)
 

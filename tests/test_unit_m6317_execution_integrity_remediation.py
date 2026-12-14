@@ -785,7 +785,15 @@ class TestMedium2PathTraversalAndExecutableIdentity(unittest.TestCase):
     """MEDIUM 2: Path canonicalization, traversal/UNC/symlink rejection, and ExecutableIdentity pinning."""
 
     def test_app_resolver_rejects_traversal_unc_and_untrusted_cache_entries(self):
-        resolver = AppResolver()
+        resolver = AppResolver(
+            trusted_roots=(),
+            app_index={},
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         for unsafe in (
             r"..\..\cmd.exe",
             r"..\Windows\System32\cmd.exe",
@@ -845,7 +853,15 @@ class TestMedium2PathTraversalAndExecutableIdentity(unittest.TestCase):
             exe_file = os.path.join(trusted_dir, "safe_app.exe")
             Path(exe_file).write_bytes(b"MZ-TRUSTED-BINARY-V1")
 
-            resolver = AppResolver(trusted_roots=(trusted_dir,))
+            resolver = AppResolver(
+                trusted_roots=(trusted_dir,),
+                app_index={},
+                start_menu_roots=[],
+                install_roots=[],
+                path_dirs=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
             resolver.app_cache["safeapp"] = exe_file
             executor = Executor(trusted_roots=(trusted_dir,))
 

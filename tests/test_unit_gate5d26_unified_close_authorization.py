@@ -13,10 +13,13 @@ Covers Section 6 Requirements (25 tests):
 """
 
 import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
 from action_registry import ActionRegistry
+from app_resolver import AppResolver
 from actions import (
     Action,
     AppCloseAction,
@@ -203,7 +206,22 @@ class TestAuthorizationPolicy(BaseGate5D26TestCase):
 
             # ArcEngine user-facing entry point also denies close by default
             with patch.object(AppCloser, "close_app") as spied_close:
+                tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5d26_")
+                self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+                with open(os.path.join(tmp_dir, "notepad.exe"), "wb") as f:
+                    f.write(b"MZ")
+                herm_res = AppResolver(
+                    trusted_roots=(tmp_dir,),
+                    app_index={"notepad": os.path.join(tmp_dir, "notepad.exe")},
+                    start_menu_roots=[],
+                    install_roots=[],
+                    path_dirs=[],
+                    uwp_index={},
+                    enable_execution_alias=False,
+                )
                 arc = ArcEngine(window_resolver=self.mock_resolver)
+                arc.app_resolver = herm_res
+                arc.planner.app_resolver = herm_res
                 arc.state = ArcEngine.STATE_ACTIVE
                 arc.controller_mode = False
                 arc_res = arc.process_command_to_result("close notepad")
@@ -790,7 +808,22 @@ class TestRegressionSafety(BaseGate5D26TestCase):
             with patch("executor.Executor.execute_app", return_value=(True, "launched")) as spied_launch, \
                  patch("observer.Observer.is_process_running", return_value=True), \
                  patch("observer.Observer._check_process_running_once", return_value=True):
+                tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5d26_")
+                self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+                with open(os.path.join(tmp_dir, "notepad.exe"), "wb") as f:
+                    f.write(b"MZ")
+                herm_res = AppResolver(
+                    trusted_roots=(tmp_dir,),
+                    app_index={"notepad": os.path.join(tmp_dir, "notepad.exe")},
+                    start_menu_roots=[],
+                    install_roots=[],
+                    path_dirs=[],
+                    uwp_index={},
+                    enable_execution_alias=False,
+                )
                 arc = ArcEngine(window_resolver=self.mock_resolver)
+                arc.app_resolver = herm_res
+                arc.planner.app_resolver = herm_res
                 arc.state = ArcEngine.STATE_ACTIVE
                 launch_res = arc.process_command_to_result("open notepad")
                 self.assertEqual(launch_res.status, ExecutionStatus.SUCCESS)

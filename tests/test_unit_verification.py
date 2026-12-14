@@ -2,8 +2,12 @@
 Unit Tests for Observer, Verifier, ExpectedState, and Status Semantics - Milestone 1B
 """
 
+import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import MagicMock
+from app_resolver import AppResolver
 from models import (
     ExpectedState, VerificationResult, ExecutionStatus, FailureCategory,
     ExecutionResult
@@ -19,10 +23,27 @@ class TestUnitVerification(unittest.TestCase):
     def setUp(self):
         self.mock_observer = Observer()
         self.verifier = Verifier()
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_ver_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        for name in ("notepad.exe", "WINWORD.EXE"):
+            with open(os.path.join(tmp_dir, name), "wb") as f:
+                f.write(b"MZ")
+        self.app_resolver = AppResolver(
+            trusted_roots=(tmp_dir,),
+            app_index={
+                "notepad": os.path.join(tmp_dir, "notepad.exe"),
+                "word": os.path.join(tmp_dir, "WINWORD.EXE"),
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
 
     def test_expected_state_declarations(self):
         """Test ExpectedState generation across action classes"""
-        app_action = AppLaunchAction(app_name="notepad")
+        app_action = AppLaunchAction(app_name="notepad", app_resolver=self.app_resolver)
         exp_app = app_action.get_expected_state()
         self.assertEqual(exp_app.process_name, "notepad.exe")
         self.assertTrue(exp_app.expect_process_running)
@@ -33,7 +54,7 @@ class TestUnitVerification(unittest.TestCase):
         exp_file = file_action.get_expected_state()
         self.assertEqual(exp_file.file_path, "C:\\test.txt")
 
-        create_action = CreateFilePrepareAction(target_app="word")
+        create_action = CreateFilePrepareAction(target_app="word", app_resolver=self.app_resolver)
         exp_create = create_action.get_expected_state()
         self.assertTrue(exp_create.is_intermediate)
 

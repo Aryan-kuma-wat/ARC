@@ -32,12 +32,25 @@ from web_resolver import WebResolver
 from window_resolver import MockWindowResolver
 
 
+def _make_hermetic_uwp_resolver(uwp_index):
+    res = AppResolver(
+        trusted_roots=(),
+        app_index={},
+        start_menu_roots=[],
+        install_roots=[],
+        path_dirs=[],
+        uwp_index=uwp_index,
+        enable_execution_alias=False,
+    )
+    res._uwp_index = dict(uwp_index)
+    return res
+
+
 class TestM62DynamicUwpVerification(unittest.TestCase):
     """M6.2 Phase 2: Truthful verification for dynamically discovered UWP apps."""
 
     def test_dynamic_uwp_preserves_aumid_without_fabricating_process_name(self):
-        app_res = AppResolver()
-        app_res._uwp_index = {"custom music tool": "Vendor.CustomMusicTool_9z1x2c3v!App"}
+        app_res = _make_hermetic_uwp_resolver({"custom music tool": "Vendor.CustomMusicTool_9z1x2c3v!App"})
         action = AppLaunchAction("custom music tool", app_resolver=app_res, executor=MagicMock())
         valid, _ = action.validate()
 
@@ -54,7 +67,7 @@ class TestM62DynamicUwpVerification(unittest.TestCase):
         self.assertFalse(exp.expect_process_running)
 
     def test_known_uwp_still_maps_authoritative_process_identity(self):
-        app_res = AppResolver()
+        app_res = _make_hermetic_uwp_resolver({"calculator": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"})
         action = AppLaunchAction("calculator", app_resolver=app_res, executor=MagicMock())
         action.resolved_path = "uwp:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
         exp = action.get_expected_state()
@@ -63,8 +76,7 @@ class TestM62DynamicUwpVerification(unittest.TestCase):
         self.assertEqual(exp.uwp_package_family, "Microsoft.WindowsCalculator_8wekyb3d8bbwe")
 
     def test_dynamic_uwp_verified_via_package_process_telemetry(self):
-        app_res = AppResolver()
-        app_res._uwp_index = {"spotify": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"}
+        app_res = _make_hermetic_uwp_resolver({"spotify": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"})
         mock_exec = MagicMock(spec=Executor)
         mock_exec.execute_app.return_value = (True, "Launched UWP application")
 
@@ -86,8 +98,7 @@ class TestM62DynamicUwpVerification(unittest.TestCase):
         self.assertIn("Spotify.exe", result.verification_results[0].details)
 
     def test_dynamic_uwp_shared_host_window_title_without_package_pid_is_partial_not_success(self):
-        app_res = AppResolver()
-        app_res._uwp_index = {"my store dashboard": "Contoso.StoreDash_12345abcde!App"}
+        app_res = _make_hermetic_uwp_resolver({"my store dashboard": "Contoso.StoreDash_12345abcde!App"})
         mock_exec = MagicMock(spec=Executor)
 
         win_res = MockWindowResolver()
@@ -120,8 +131,7 @@ class TestM62DynamicUwpVerification(unittest.TestCase):
         self.assertIn("HWND 9001", " ".join(result.verification_results[0].matched_conditions))
 
     def test_dynamic_uwp_unrelated_desktop_window_display_match_returns_not_verified(self):
-        app_res = AppResolver()
-        app_res._uwp_index = {"my store dashboard": "Contoso.StoreDash_12345abcde!App"}
+        app_res = _make_hermetic_uwp_resolver({"my store dashboard": "Contoso.StoreDash_12345abcde!App"})
         mock_exec = MagicMock(spec=Executor)
 
         win_res = MockWindowResolver()
@@ -152,8 +162,7 @@ class TestM62DynamicUwpVerification(unittest.TestCase):
         self.assertFalse(result.success)
 
     def test_dynamic_uwp_package_pid_and_window_corroboration_returns_success(self):
-        app_res = AppResolver()
-        app_res._uwp_index = {"spotify": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"}
+        app_res = _make_hermetic_uwp_resolver({"spotify": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"})
         mock_exec = MagicMock(spec=Executor)
 
         win_res = MockWindowResolver()
@@ -189,8 +198,7 @@ class TestM62DynamicUwpVerification(unittest.TestCase):
         self.assertIn("HWND 9003", " ".join(result.verification_results[0].matched_conditions))
 
     def test_dynamic_uwp_shared_host_only_without_window_returns_not_verified(self):
-        app_res = AppResolver()
-        app_res._uwp_index = {"contoso board": "Contoso.Board_777!App"}
+        app_res = _make_hermetic_uwp_resolver({"contoso board": "Contoso.Board_777!App"})
         mock_exec = MagicMock(spec=Executor)
         mock_exec.execute_app.return_value = (True, "Launched UWP application")
 
@@ -210,8 +218,7 @@ class TestM62DynamicUwpVerification(unittest.TestCase):
         self.assertIn("shared host", result.message.lower())
 
     def test_dynamic_uwp_launch_accepted_with_unavailable_telemetry_returns_not_verified(self):
-        app_res = AppResolver()
-        app_res._uwp_index = {"obscure uwp": "Vendor.Obscure_123!App"}
+        app_res = _make_hermetic_uwp_resolver({"obscure uwp": "Vendor.Obscure_123!App"})
         mock_exec = MagicMock(spec=Executor)
         mock_exec.execute_app.return_value = (True, "Launched UWP application")
 

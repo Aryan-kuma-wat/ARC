@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 from action_registry import ActionRegistry
 from actions import FileOpenAction, WebOpenAction
+from app_resolver import AppResolver
 from executor import Executor
 from file_resolver import FileResolver
 from models import Intent
@@ -187,7 +188,16 @@ class TestFileResolverPortabilityAndAmbiguity(unittest.TestCase):
 
             # 4. ActionRegistry / Planner for OPEN_TARGET also fails closed instead of taking results[0]
             registry = ActionRegistry()
-            planner = Planner(file_resolver=resolver, action_registry=registry)
+            herm_app_res = AppResolver(
+                trusted_roots=(tmp_home,),
+                app_index={},
+                start_menu_roots=[],
+                install_roots=[],
+                path_dirs=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
+            planner = Planner(app_resolver=herm_app_res, file_resolver=resolver, action_registry=registry)
             plan = planner.create_plan(Intent(goal="OPEN_TARGET", entities={"target": "quarterly_report.txt"}))
             self.assertFalse(plan.is_valid)
             self.assertIn("Ambiguous file reference", plan.validation_error)

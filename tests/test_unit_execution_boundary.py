@@ -14,10 +14,13 @@ Tests:
 """
 
 import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
 from actions import FileOpenAction, WebOpenAction, SUPPORTED_FILE_EXTENSIONS
+from app_resolver import AppResolver
 from executor import Executor
 from arc_engine import ArcEngine
 from models import ExecutionStatus, FailureCategory, VerificationResult
@@ -404,7 +407,22 @@ class TestExecutionBoundaryIntegration(unittest.TestCase):
     """End-to-end integration tests through ArcEngine for execution boundary protections"""
 
     def setUp(self):
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_eb_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        with open(os.path.join(tmp_dir, "notepad.exe"), "wb") as f:
+            f.write(b"MZ")
+        resolver = AppResolver(
+            trusted_roots=(tmp_dir,),
+            app_index={"notepad": os.path.join(tmp_dir, "notepad.exe")},
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         self.engine = ArcEngine()
+        self.engine.app_resolver = resolver
+        self.engine.planner.app_resolver = resolver
         self.engine.process_command("start")
 
     @patch("executor.Executor.execute_file")

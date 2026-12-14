@@ -14,6 +14,8 @@ Verifies:
 """
 
 import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
@@ -27,7 +29,33 @@ from models import (
     VerificationResult,
 )
 from intent_parser import IntentParser
+from app_resolver import AppResolver
 from arc_engine import ArcEngine
+
+
+def _attach_hermetic_apps(testcase: unittest.TestCase, engine: ArcEngine) -> ArcEngine:
+    tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5c8_")
+    testcase.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+    for name in ("notepad.exe", "calc.exe", "chrome.exe"):
+        with open(os.path.join(tmp_dir, name), "wb") as f:
+            f.write(b"MZ")
+    resolver = AppResolver(
+        trusted_roots=(tmp_dir,),
+        app_index={
+            "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            "calc": os.path.join(tmp_dir, "calc.exe"),
+            "calculator": os.path.join(tmp_dir, "calc.exe"),
+            "chrome": os.path.join(tmp_dir, "chrome.exe"),
+        },
+        start_menu_roots=[],
+        install_roots=[],
+        path_dirs=[],
+        uwp_index={},
+        enable_execution_alias=False,
+    )
+    engine.app_resolver = resolver
+    engine.planner.app_resolver = resolver
+    return engine
 from app_resolver import AppResolver
 from executor import Executor
 from app_closer import AppCloser
@@ -110,7 +138,7 @@ class TestFindingAIndirectNegation(BaseGate5C8TestCase):
             f"IntentParser failed to classify '{command}' as INTENT_NEGATED"
         )
 
-        engine = ArcEngine()
+        engine = _attach_hermetic_apps(self, ArcEngine())
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 
@@ -224,7 +252,7 @@ class TestFindingBMalformedCommandPreflight(BaseGate5C8TestCase):
             f"IntentParser failed to classify malformed command '{command}' as INTENT_UNKNOWN"
         )
 
-        engine = ArcEngine()
+        engine = _attach_hermetic_apps(self, ArcEngine())
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 
@@ -319,7 +347,7 @@ class TestFindingCWholeChainPrevalidation(BaseGate5C8TestCase):
     """
 
     def _assert_chain_fail_closed_zero_reasoner(self, chain_command: str):
-        engine = ArcEngine()
+        engine = _attach_hermetic_apps(self, ArcEngine())
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 
@@ -389,7 +417,7 @@ class TestFindingCWholeChainPrevalidation(BaseGate5C8TestCase):
         self._assert_chain_fail_closed_zero_reasoner("Open Notepad and please never open Chrome")
 
     def test_09_valid_affirmative_chains_succeed(self):
-        engine = ArcEngine()
+        engine = _attach_hermetic_apps(self, ArcEngine())
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 
@@ -407,7 +435,7 @@ class TestFindingDUnsupportedActionGoalRejection(BaseGate5C8TestCase):
 
     def setUp(self):
         super().setUp()
-        self.engine = ArcEngine(allow_close=True)
+        self.engine = _attach_hermetic_apps(self, ArcEngine(allow_close=True))
         self.engine.state = ArcEngine.STATE_ACTIVE
         self.engine.controller_mode = False
 
@@ -497,7 +525,7 @@ class TestSection8AffirmativeRegressions(BaseGate5C8TestCase):
 
     def setUp(self):
         super().setUp()
-        self.engine = ArcEngine(allow_close=True)
+        self.engine = _attach_hermetic_apps(self, ArcEngine(allow_close=True))
         self.engine.state = ArcEngine.STATE_ACTIVE
         self.engine.controller_mode = False
 

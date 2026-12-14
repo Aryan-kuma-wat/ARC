@@ -21,6 +21,8 @@ COVERS:
 
 import inspect
 import os
+import shutil
+import tempfile
 import types
 import unittest
 from unittest.mock import MagicMock, patch
@@ -28,6 +30,7 @@ from unittest.mock import MagicMock, patch
 from _pytest.monkeypatch import MonkeyPatch
 
 import action_registry
+from app_resolver import AppResolver
 import actions
 import arc_engine
 import execution_engine
@@ -335,7 +338,26 @@ class TestDevelopmentFreezeIntegrityAudit(BaseGate5D24Fixture):
         with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
             with patch.object(AppCloser, "close_app", return_value=(True, "closed")) as mock_close, \
                  patch.object(Executor, "execute_app", return_value=(True, "launched")) as mock_launch:
+                tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5d24_")
+                self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+                for name in ("notepad.exe", "chrome.exe"):
+                    with open(os.path.join(tmp_dir, name), "wb") as f:
+                        f.write(b"MZ")
+                herm_res = AppResolver(
+                    trusted_roots=(tmp_dir,),
+                    app_index={
+                        "notepad": os.path.join(tmp_dir, "notepad.exe"),
+                        "chrome": os.path.join(tmp_dir, "chrome.exe"),
+                    },
+                    start_menu_roots=[],
+                    install_roots=[],
+                    path_dirs=[],
+                    uwp_index={},
+                    enable_execution_alias=False,
+                )
                 engine = ArcEngine()
+                engine.app_resolver = herm_res
+                engine.planner.app_resolver = herm_res
                 engine.state = ArcEngine.STATE_ACTIVE
                 self.assertTrue(engine.controller_mode)
 
@@ -356,7 +378,26 @@ class TestDevelopmentFreezeIntegrityAudit(BaseGate5D24Fixture):
             with patch.object(Executor, "execute_app", return_value=(True, "Notepad launched")) as mock_launch, \
                  patch.object(Observer, "observe_state", return_value={"telemetry_available": True, "process_running": True}), \
                  patch.object(Verifier, "verify", return_value=verify_ok):
+                tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5d24_")
+                self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+                for name in ("notepad.exe", "chrome.exe"):
+                    with open(os.path.join(tmp_dir, name), "wb") as f:
+                        f.write(b"MZ")
+                herm_res = AppResolver(
+                    trusted_roots=(tmp_dir,),
+                    app_index={
+                        "notepad": os.path.join(tmp_dir, "notepad.exe"),
+                        "chrome": os.path.join(tmp_dir, "chrome.exe"),
+                    },
+                    start_menu_roots=[],
+                    install_roots=[],
+                    path_dirs=[],
+                    uwp_index={},
+                    enable_execution_alias=False,
+                )
                 engine = ArcEngine()
+                engine.app_resolver = herm_res
+                engine.planner.app_resolver = herm_res
                 engine.state = ArcEngine.STATE_ACTIVE
                 res = engine.process_command_to_result("open notepad")
                 self.assertEqual(res.status, ExecutionStatus.SUCCESS)
@@ -410,6 +451,23 @@ class TestDevelopmentFreezeIntegrityAudit(BaseGate5D24Fixture):
         mock_closer.close_app.return_value = (True, "closed")
 
         with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
+            tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5d24_nat_")
+            self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+            for name in ("notepad.exe", "chrome.exe"):
+                with open(os.path.join(tmp_dir, name), "wb") as f:
+                    f.write(b"MZ")
+            herm_res = AppResolver(
+                trusted_roots=(tmp_dir,),
+                app_index={
+                    "notepad": os.path.join(tmp_dir, "notepad.exe"),
+                    "chrome": os.path.join(tmp_dir, "chrome.exe"),
+                },
+                start_menu_roots=[],
+                install_roots=[],
+                path_dirs=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
             arc_eng = ArcEngine(
                 window_resolver=native_spy,
                 app_closer=mock_closer,
@@ -421,6 +479,8 @@ class TestDevelopmentFreezeIntegrityAudit(BaseGate5D24Fixture):
                 allow_move=True,
                 allow_resize=True,
             )
+            arc_eng.app_resolver = herm_res
+            arc_eng.planner.app_resolver = herm_res
             arc_eng.state = ArcEngine.STATE_ACTIVE
 
             for cmd in ["close", "close notepad", "close chrome", "open notepad then close it"]:

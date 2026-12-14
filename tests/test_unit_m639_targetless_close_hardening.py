@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from action_registry import ActionRegistry
 from actions import WindowCloseAction
+from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from context_resolver import ContextResolver
 from gemini_reasoner import GeminiReasoner, parse_and_validate_proposal
@@ -264,6 +265,17 @@ class TestM639TargetlessCloseHardening(unittest.TestCase):
                 window_resolver=wr2,
                 allow_close=True,
             )
+            herm_res_tab = AppResolver(
+                trusted_roots=(),
+                app_index={},
+                start_menu_roots=[],
+                install_roots=[],
+                path_dirs=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
+            eng2.app_resolver = herm_res_tab
+            eng2.planner.app_resolver = herm_res_tab
             eng2.state = ArcEngine.STATE_ACTIVE
             res2 = eng2.process_command_to_result("get rid of that tab")
             self.assertEqual(res2.status, ExecutionStatus.FAILED)

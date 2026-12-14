@@ -12,6 +12,8 @@ Verifies:
 """
 
 import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -24,6 +26,7 @@ from actions import (
 )
 from action_registry import ActionRegistry
 from app_closer import AppCloser
+from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from executor import Executor
 from models import Intent, Plan, ExecutionStatus
@@ -48,6 +51,25 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
         # Clean environment without development safety freeze
         self.clean_env = {k: v for k, v in os.environ.items() if k != "ANTIGRAVITY_AGENT"}
 
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5c10_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        for name in ("notepad.exe", "WINWORD.EXE", "chrome.exe"):
+            with open(os.path.join(tmp_dir, name), "wb") as f:
+                f.write(b"MZ")
+        self.hermetic_app_resolver = AppResolver(
+            trusted_roots=(tmp_dir,),
+            app_index={
+                "notepad": os.path.join(tmp_dir, "notepad.exe"),
+                "word": os.path.join(tmp_dir, "WINWORD.EXE"),
+                "chrome": os.path.join(tmp_dir, "chrome.exe"),
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
+
     # -------------------------------------------------------------------------
     # Test 1: Engine injection reaches action execution
     # -------------------------------------------------------------------------
@@ -55,9 +77,10 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
         """Verify that an executor injected into ArcEngine is invoked during command execution"""
         with patch.dict(os.environ, self.clean_env, clear=True), \
              patch.object(AppCloser, "is_process_running", return_value=False), \
-             patch("observer.Observer.is_process_running", return_value=True), \
-             patch("app_resolver.AppResolver._discover_uwp_apps", return_value={}):
+             patch("observer.Observer.is_process_running", return_value=True):
             engine = ArcEngine(executor=self.mock_executor, app_closer=self.mock_app_closer, allow_close=True)
+            engine.app_resolver = self.hermetic_app_resolver
+            engine.planner.app_resolver = self.hermetic_app_resolver
             result = engine.process_command_to_result("open notepad")
 
             self.assertEqual(result.status, ExecutionStatus.SUCCESS)
@@ -72,6 +95,8 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
         """Verify exact instance identity across Engine -> Planner -> ActionRegistry -> Action"""
         with patch.dict(os.environ, self.clean_env, clear=True):
             engine = ArcEngine(executor=self.mock_executor, app_closer=self.mock_app_closer, allow_close=True)
+            engine.app_resolver = self.hermetic_app_resolver
+            engine.planner.app_resolver = self.hermetic_app_resolver
 
             # Engine level identity
             self.assertIs(engine.executor, self.mock_executor)
@@ -113,25 +138,25 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
              patch.object(AppCloser, "__init__", side_effect=forbid_closer_init):
 
             # Constructing actions without dependencies must NOT trigger fallback instantiations
-            a1 = AppLaunchAction("notepad")
+            a1 = AppLaunchAction("notepad", app_resolver=self.hermetic_app_resolver)
             self.assertIsNone(a1.executor)
             self.assertIsNone(a1.app_closer)
 
             a2 = FileOpenAction("test.txt")
             self.assertIsNone(a2.executor)
 
-            a3 = WebOpenAction("https://example.com")
+            a3 = WebOpenAction("https://example.com", app_resolver=self.hermetic_app_resolver)
             self.assertIsNone(a3.executor)
 
             a4 = AppCloseAction("notepad")
             self.assertIsNone(a4.app_closer)
 
-            a5 = CreateFilePrepareAction("word")
+            a5 = CreateFilePrepareAction("word", app_resolver=self.hermetic_app_resolver)
             self.assertIsNone(a5.executor)
             self.assertIsNone(a5.app_closer)
 
             # Planning using an injected planner must NOT trigger new Executor or AppCloser instantiations
-            planner = Planner(executor=self.mock_executor, app_closer=self.mock_app_closer)
+            planner = Planner(app_resolver=self.hermetic_app_resolver, executor=self.mock_executor, app_closer=self.mock_app_closer)
             plan = planner.create_plan(Intent(goal="OPEN_APP", entities={"target_app": "notepad"}))
             self.assertTrue(plan.is_valid)
             self.assertIs(plan.actions[0].executor, self.mock_executor)
@@ -143,9 +168,10 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
         """Verify that an app closer injected into ArcEngine is invoked during close execution"""
         with patch.dict(os.environ, self.clean_env, clear=True), \
              patch.object(AppCloser, "is_process_running", return_value=False), \
-             patch("observer.Observer.is_process_running", return_value=False), \
-             patch("app_resolver.AppResolver._discover_uwp_apps", return_value={}):
+             patch("observer.Observer.is_process_running", return_value=False):
             engine = ArcEngine(executor=self.mock_executor, app_closer=self.mock_app_closer, allow_close=True)
+            engine.app_resolver = self.hermetic_app_resolver
+            engine.planner.app_resolver = self.hermetic_app_resolver
             result = engine.process_command_to_result("close notepad")
 
             self.assertEqual(result.status, ExecutionStatus.SUCCESS)
@@ -156,17 +182,16 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
     # -------------------------------------------------------------------------
     def test_05_os_boundary_isolation(self):
         """Verify zero subprocess, os.startfile, or os.system calls during execution with injected dependencies"""
-        from app_resolver import AppResolver
-
         with patch.dict(os.environ, self.clean_env, clear=True), \
              patch("subprocess.Popen") as mock_popen, \
              patch("subprocess.run") as mock_run, \
              patch("os.startfile", create=True) as mock_startfile, \
              patch("os.system") as mock_system, \
-             patch.object(AppResolver, "resolve", return_value="C:\\Windows\\notepad.exe"), \
              patch.object(AppCloser, "is_process_running", return_value=False):
 
             engine = ArcEngine(executor=self.mock_executor, app_closer=self.mock_app_closer, allow_close=True)
+            engine.app_resolver = self.hermetic_app_resolver
+            engine.planner.app_resolver = self.hermetic_app_resolver
 
             # Execute launch command with Observer reporting process active
             with patch("observer.Observer.is_process_running", return_value=True):
@@ -190,7 +215,7 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
     def test_06_missing_dependency_fail_closed(self):
         """Verify that every execution-capable action fails closed deterministically when dependencies are omitted"""
         # AppLaunchAction without executor
-        action_app = AppLaunchAction("notepad", executor=None)
+        action_app = AppLaunchAction("notepad", app_resolver=self.hermetic_app_resolver, executor=None)
         success, msg, data = action_app.execute()
         self.assertFalse(success)
         self.assertIn("Missing execution dependency", msg)
@@ -218,7 +243,7 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
         self.assertEqual(data, {})
 
         # CreateFilePrepareAction without executor
-        action_prep = CreateFilePrepareAction("word", executor=None)
+        action_prep = CreateFilePrepareAction("word", app_resolver=self.hermetic_app_resolver, executor=None)
         success, msg, data = action_prep.execute()
         self.assertFalse(success)
         self.assertIn("Missing execution dependency", msg)
@@ -245,6 +270,7 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
         for intent in intent_goals:
             actions = registry.create_action(
                 intent,
+                app_resolver=self.hermetic_app_resolver,
                 executor=self.mock_executor,
                 app_closer=self.mock_app_closer
             )
@@ -259,6 +285,7 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
         for intent in intent_goals:
             actions_none = registry.create_action(
                 intent,
+                app_resolver=self.hermetic_app_resolver,
                 executor=None,
                 app_closer=None
             )
@@ -270,7 +297,7 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
                     self.assertIsNone(a.app_closer)
 
         # Check Planner propagation
-        planner = Planner(executor=self.mock_executor, app_closer=self.mock_app_closer)
+        planner = Planner(app_resolver=self.hermetic_app_resolver, executor=self.mock_executor, app_closer=self.mock_app_closer)
         plan = planner.create_plan(intent_goals)
         self.assertEqual(len(plan.actions), len(intent_goals))
         for a in plan.actions:
