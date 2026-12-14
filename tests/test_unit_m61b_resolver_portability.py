@@ -102,11 +102,18 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
     @patch("executor.subprocess.Popen", side_effect=FileNotFoundError("Not found"))
     def test_execute_app_shell_metacharacter_input_passed_as_literal_not_shell(self, mock_popen):
         executor = Executor()
-        cmd = "notepad.exe & calc.exe"
-        ok, _ = executor.execute_app(cmd)
+        # Bare unfound metacharacter string fails closed without falling back to Popen([bare_name])
+        bare_cmd = "notepad.exe & calc.exe"
+        with patch("executor.shutil.which", return_value=None):
+            ok_bare, _ = executor.execute_app(bare_cmd)
+        self.assertFalse(ok_bare)
+        mock_popen.assert_not_called()
 
+        # Trusted resolved/qualified path with metacharacters is passed as literal argv with shell=False
+        trusted_cmd = r"C:\Program Files\My App\notepad & calc.exe"
+        ok, _ = executor.execute_app(trusted_cmd)
         self.assertFalse(ok)
-        mock_popen.assert_called_once_with([cmd], shell=False)
+        mock_popen.assert_called_once_with([trusted_cmd], shell=False)
 
 
 class TestFileResolverPortabilityAndAmbiguity(unittest.TestCase):

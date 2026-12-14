@@ -27,6 +27,7 @@ from actions import (
     WindowCloseAction,
     WindowMoveAction,
     WindowResizeAction,
+    is_positional_or_relational_window_target,
     is_raw_numeric_window_target,
     is_tab_reference_text,
     validate_app_close_target,
@@ -643,7 +644,7 @@ class ExecutionEngine:
                 return False, "Application close target was modified after construction."
             if self._is_engine_tab_target(app_name):
                 return False, f"Unsupported tab close target '{app_name}'. ARC cannot address or close individual browser tabs."
-            ok_app_tgt, app_tgt_msg = validate_app_close_target(app_name)
+            ok_app_tgt, app_tgt_msg = validate_app_close_target(app_name, closer=getattr(action, "app_closer", None))
             if not ok_app_tgt:
                 return False, app_tgt_msg
 
@@ -670,10 +671,15 @@ class ExecutionEngine:
                     t_norm = re.sub(r"\s+", " ", target.strip())
                     if not t_norm.isdigit() or int(t_norm) != fg_id.hwnd:
                         return False, f"Target '{t_norm}' does not match bound foreground HWND {fg_id.hwnd}."
-            elif is_raw_numeric_window_target(target) and isinstance(action, WindowCloseAction):
-                return False, (
-                    f"Invalid window close target '{target}': raw numeric HWNDs/PIDs require a validated resolved window binding."
-                )
+            else:
+                if is_positional_or_relational_window_target(target):
+                    return False, (
+                        f"Invalid window target '{target}' for '{act_name}': positional or relational words are never valid window targets."
+                    )
+                if is_raw_numeric_window_target(target) and isinstance(action, WindowCloseAction):
+                    return False, (
+                        f"Invalid window close target '{target}': raw numeric HWNDs/PIDs require a validated resolved window binding."
+                    )
 
             if isinstance(action, WindowCloseAction):
                 ok_win_tgt, win_tgt_msg = validate_window_close_target(target, fg_id)

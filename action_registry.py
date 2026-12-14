@@ -647,7 +647,7 @@ class ActionRegistry:
             raw_app = entities.get("target_app") or entities.get("target")
             if self._is_registry_unsafe_tab_or_placeholder(raw_app, is_app_close=True):
                 return []
-            ok_app, _ = validate_app_close_target(raw_app)
+            ok_app, _ = validate_app_close_target(raw_app, closer=app_cls)
             if not ok_app:
                 return []
             app_name = raw_app.strip()

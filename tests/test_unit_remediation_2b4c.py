@@ -96,11 +96,17 @@ class TestMilestone2B4CTargetIntegrity(unittest.TestCase):
             "powershell": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
             "task manager": "C:\\Windows\\System32\\taskmgr.exe"
         }
-        with patch.object(self.resolver, "_get_app_index", return_value=mock_admin_index):
-            with patch.object(self.resolver, "_resolve_builtin", return_value=None):
-                self.assertIsNone(self.resolver.resolve("editor"))
-                self.assertIsNone(self.resolver.resolve("prompt"))
-                self.assertIsNone(self.resolver.resolve("tool"))
+        resolver = AppResolver(
+            app_index=mock_admin_index,
+            start_menu_roots=[],
+            install_roots=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
+        with patch.object(resolver, "_resolve_builtin", return_value=None):
+            self.assertIsNone(resolver.resolve("editor"))
+            self.assertIsNone(resolver.resolve("prompt"))
+            self.assertIsNone(resolver.resolve("tool"))
 
 
 class TestMilestone2B4CVerificationTarget(unittest.TestCase):
@@ -515,16 +521,17 @@ class TestBrowserContextContinuityRemediation(unittest.TestCase):
 
 class TestMultiWordAliasResolutionRemediation(unittest.TestCase):
     """
-    TG-2: Multi-Word Alias Resolution Remediation Tests
+    TG-2: Multi-Word Alias Resolution Remediation Tests (hermetic via injected indexes/roots)
     """
 
     def setUp(self):
-        self.resolver = AppResolver()
-        self.uwp_patcher = patch.object(self.resolver, "_get_uwp_index", return_value={})
-        self.uwp_patcher.start()
-
-    def tearDown(self):
-        self.uwp_patcher.stop()
+        self.resolver = AppResolver(
+            app_index={},
+            start_menu_roots=[],
+            install_roots=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
 
     def test_tg2_vs_code_alias_resolution_environment_independent(self):
         """
@@ -533,26 +540,24 @@ class TestMultiWordAliasResolutionRemediation(unittest.TestCase):
         - 'Visual Studio Code'
         - 'vscode'
         - 'code'
-        Mock external resolver dependencies.
+        Hermetic injected app_index without reading the host Start Menu.
         """
         canonical_target = "C:\\Program Files\\Microsoft VS Code\\Code.exe"
-        mock_index = {
-            "visual studio code": canonical_target,
-            "notepad": "notepad.exe"
-        }
+        resolver = AppResolver(
+            app_index={
+                "visual studio code": canonical_target,
+                "notepad": "notepad.exe",
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
 
-        with patch.object(self.resolver, "_get_app_index", return_value=mock_index), \
-             patch.object(self.resolver, "_check_execution_alias", return_value=None):
-
-            res_vs_code = self.resolver.resolve("VS Code")
-            res_full = self.resolver.resolve("Visual Studio Code")
-            res_vscode = self.resolver.resolve("vscode")
-            res_code = self.resolver.resolve("code")
-
-            self.assertEqual(res_vs_code, canonical_target)
-            self.assertEqual(res_full, canonical_target)
-            self.assertEqual(res_vscode, canonical_target)
-            self.assertEqual(res_code, canonical_target)
+        self.assertEqual(resolver.resolve("VS Code"), canonical_target)
+        self.assertEqual(resolver.resolve("Visual Studio Code"), canonical_target)
+        self.assertEqual(resolver.resolve("vscode"), canonical_target)
+        self.assertEqual(resolver.resolve("code"), canonical_target)
 
     def test_tg2_ms_edge_resolution(self):
         """
@@ -560,15 +565,10 @@ class TestMultiWordAliasResolutionRemediation(unittest.TestCase):
         - 'MS Edge' resolves to Edge.
         """
         edge_path = "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
-        with patch.object(self.resolver, "_find_browser", side_effect=lambda b: edge_path if b == "edge" else None), \
-             patch.object(self.resolver, "_check_execution_alias", return_value=None):
-            res_ms_edge = self.resolver.resolve("MS Edge")
-            res_edge = self.resolver.resolve("Edge")
-            res_full = self.resolver.resolve("Microsoft Edge")
-
-            self.assertEqual(res_ms_edge, edge_path)
-            self.assertEqual(res_edge, edge_path)
-            self.assertEqual(res_full, edge_path)
+        with patch.object(self.resolver, "_find_browser", side_effect=lambda b: edge_path if b == "edge" else None):
+            self.assertEqual(self.resolver.resolve("MS Edge"), edge_path)
+            self.assertEqual(self.resolver.resolve("Edge"), edge_path)
+            self.assertEqual(self.resolver.resolve("Microsoft Edge"), edge_path)
 
     def test_tg2_ms_word_resolution(self):
         """
@@ -576,50 +576,53 @@ class TestMultiWordAliasResolutionRemediation(unittest.TestCase):
         - 'MS Word' resolves to Word.
         """
         word_path = "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE"
-        mock_index = {
-            "word": word_path
-        }
-        with patch.object(self.resolver, "_get_app_index", return_value=mock_index), \
-             patch.object(self.resolver, "_check_execution_alias", return_value=None):
+        resolver = AppResolver(
+            app_index={"word": word_path},
+            start_menu_roots=[],
+            install_roots=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
 
-            res_ms_word = self.resolver.resolve("MS Word")
-            res_word = self.resolver.resolve("Word")
-            res_full = self.resolver.resolve("Microsoft Word")
-
-            self.assertEqual(res_ms_word, word_path)
-            self.assertEqual(res_word, word_path)
-            self.assertEqual(res_full, word_path)
+        self.assertEqual(resolver.resolve("MS Word"), word_path)
+        self.assertEqual(resolver.resolve("Word"), word_path)
+        self.assertEqual(resolver.resolve("Microsoft Word"), word_path)
 
     def test_tg2_negative_matching_visual_studio_vs_code(self):
         """
-        Verify negative matching: 'Visual Studio' does NOT resolve to 'Code.exe'.
+        Verify negative matching: 'Visual Studio' does NOT resolve to 'Code.exe',
+        hermetically even on machines with only VS Code installed.
         """
         code_path = "C:\\Program Files\\Microsoft VS Code\\Code.exe"
-        mock_index = {
-            "visual studio code": code_path
-        }
-        with patch.object(self.resolver, "_get_app_index", return_value=mock_index), \
-             patch.object(self.resolver, "_check_execution_alias", return_value=None):
-
-            res = self.resolver.resolve("Visual Studio")
-            self.assertIsNone(res)
+        resolver = AppResolver(
+            app_index={"visual studio code": code_path},
+            start_menu_roots=[],
+            install_roots=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
+        self.assertIsNone(resolver.resolve("Visual Studio"))
 
     def test_tg2_ambiguous_terms_remain_ambiguous(self):
         """
         Verify ambiguous terms remain ambiguous and no unintended substring matching is introduced.
         """
-        mock_index = {
-            "registry editor": "C:\\Windows\\regedit.exe",
-            "task manager": "C:\\Windows\\system32\\taskmgr.exe",
-            "visual studio code": "C:\\Program Files\\Microsoft VS Code\\Code.exe"
-        }
-        with patch.object(self.resolver, "_get_app_index", return_value=mock_index), \
-             patch.object(self.resolver, "_check_execution_alias", return_value=None):
+        resolver = AppResolver(
+            app_index={
+                "registry editor": "C:\\Windows\\regedit.exe",
+                "task manager": "C:\\Windows\\system32\\taskmgr.exe",
+                "visual studio code": "C:\\Program Files\\Microsoft VS Code\\Code.exe",
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
 
-            self.assertIsNone(self.resolver.resolve("editor"))
-            self.assertIsNone(self.resolver.resolve("terminal"))
-            self.assertIsNone(self.resolver.resolve("tool"))
-            self.assertIsNone(self.resolver.resolve("manager"))
+        self.assertIsNone(resolver.resolve("editor"))
+        self.assertIsNone(resolver.resolve("terminal"))
+        self.assertIsNone(resolver.resolve("tool"))
+        self.assertIsNone(resolver.resolve("manager"))
 
 
 if __name__ == "__main__":

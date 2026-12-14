@@ -3,6 +3,7 @@ ARC Context Resolver Component - Milestone 1C
 Action-aware deterministic pronoun and reference resolver.
 """
 
+import os
 import re
 import time
 from typing import Tuple, List, Optional
@@ -11,7 +12,13 @@ from models import (
     EphemeralForegroundIdentity, WindowDisplayState, WindowInfo,
 )
 from window_resolver import IWindowResolver, WindowResolverError
-from actions import is_raw_numeric_window_target, is_tab_reference_text
+from actions import (
+    _resolve_process_name,
+    is_positional_or_relational_window_target,
+    is_raw_numeric_window_target,
+    is_tab_reference_text,
+    tokenize_window_text,
+)
 
 
 class ContextResolver:
@@ -106,14 +113,26 @@ class ContextResolver:
         s_norm = stored_app.strip().lower().removesuffix(".exe")
         if not s_norm:
             return False
-        title_low = (fg_win.title or "").lower()
-        cls_low = (fg_win.class_name or "").lower()
+
+        # Prefer trustworthy process identity when available
+        expected_proc = _resolve_process_name(stored_app.strip())
+        raw_proc = getattr(fg_win, "process_name", None)
+        win_proc = os.path.basename(raw_proc.strip()).lower() if isinstance(raw_proc, str) and raw_proc.strip() else None
+        if expected_proc and win_proc:
+            return win_proc == expected_proc.lower()
+
+        title_tokens = tokenize_window_text(fg_win.title or "")
+        cls_tokens = tokenize_window_text(fg_win.class_name or "")
         terms = cls._APP_ALIASES.get(s_norm, (s_norm,))
         for term in terms:
-            if term and (term in title_low or term in cls_low):
+            term_tokens = tokenize_window_text(term)
+            if not term_tokens:
+                continue
+            span = len(term_tokens)
+            if (len(title_tokens) >= span and any(title_tokens[i : i + span] == term_tokens for i in range(len(title_tokens) - span + 1))) or (
+                len(cls_tokens) >= span and any(cls_tokens[i : i + span] == term_tokens for i in range(len(cls_tokens) - span + 1))
+            ):
                 return True
-        if len(s_norm) >= 3 and title_low and title_low in s_norm:
-            return True
         return False
 
     @classmethod
@@ -373,11 +392,27 @@ class ContextResolver:
             "FOCUS_WINDOW", "MINIMIZE_WINDOW", "MAXIMIZE_WINDOW",
             "RESTORE_WINDOW", "MOVE_WINDOW", "RESIZE_WINDOW",
         }:
-            if is_tab_reference_text(target_entity) or self._is_independent_tab_reference(target_entity):
+            if (
+                is_tab_reference_text(target_entity)
+                or self._is_independent_tab_reference(target_entity)
+                or (" - " not in target_entity and re.search(r"\btabs?\b", target_entity.lower()))
+            ):
                 return intent, ContextResolutionResult(
                     status=ResolutionStatus.UNAVAILABLE,
                     clarification_message=(
                         f"Unsupported tab close target '{target_entity}'. ARC cannot address or close individual browser tabs."
+                    ),
+                    candidates=[],
+                )
+            if (
+                goal in {"CLOSE_WINDOW", "WINDOW_CLOSE"} | self._WINDOW_MANAGEMENT_GOALS
+                and is_positional_or_relational_window_target(target_entity, allow_contextual_demonstrative_window=True)
+                and getattr(intent, "_foreground_binding", None) is None
+            ):
+                return intent, ContextResolutionResult(
+                    status=ResolutionStatus.UNAVAILABLE,
+                    clarification_message=(
+                        f"Invalid window target '{target_entity}': positional or relational words are never valid window targets."
                     ),
                     candidates=[],
                 )

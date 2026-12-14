@@ -6,7 +6,12 @@ Handles natural language understanding and structured Intent extraction.
 import re
 from typing import Dict, Tuple, Optional
 from models import Intent
-from actions import is_raw_numeric_window_target, is_tab_close_command, is_tab_reference_text
+from actions import (
+    is_positional_or_relational_window_target,
+    is_raw_numeric_window_target,
+    is_tab_close_command,
+    is_tab_reference_text,
+)
 
 
 class IntentParser:
@@ -278,8 +283,6 @@ class IntentParser:
                 "close the current window": "current window",
                 "close last opened window": "last opened window",
                 "close the last opened window": "last opened window",
-                "close previous window": "previous window",
-                "close the previous window": "previous window",
             }
             if normalized in contextual_close_window_targets:
                 return Intent(
@@ -353,7 +356,11 @@ class IntentParser:
         shut_down_match = re.match(r"^shut\s+(.+?)\s+down$", collapsed_norm)
         if shut_down_match:
             app_name = shut_down_match.group(1).strip()
-            if self._is_tab_reference(app_name) or is_tab_reference_text(app_name):
+            if (
+                self._is_tab_reference(app_name)
+                or is_tab_reference_text(app_name)
+                or (" - " not in app_name and re.search(r"\btabs?\b", app_name.lower()))
+            ):
                 return Intent(goal=self.INTENT_CLOSE_TAB, raw_command=raw_cmd)
             if app_name in ["", "it", "that", "this", "window", "the window", "this window", "that window", "the app"]:
                 target_str = "it" if "it" in app_name else (app_name if app_name in ("this window", "that window") else ("that" if "that" in app_name else "window"))
@@ -364,7 +371,11 @@ class IntentParser:
                     raw_command=raw_cmd
                 )
             if app_name:
-                if app_name.strip().isdigit() or is_raw_numeric_window_target(app_name):
+                if (
+                    app_name.strip().isdigit()
+                    or is_raw_numeric_window_target(app_name)
+                    or is_positional_or_relational_window_target(app_name)
+                ):
                     return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
                 return Intent(
                     goal=self.INTENT_CLOSE_APP,
@@ -377,7 +388,11 @@ class IntentParser:
         for c_verb in self.close_action_keywords:
             if collapsed_norm.startswith(c_verb + " "):
                 app_name = collapsed_norm[len(c_verb):].strip()
-                if self._is_tab_reference(app_name) or is_tab_reference_text(app_name):
+                if (
+                    self._is_tab_reference(app_name)
+                    or is_tab_reference_text(app_name)
+                    or (" - " not in app_name and re.search(r"\btabs?\b", app_name.lower()))
+                ):
                     return Intent(goal=self.INTENT_CLOSE_TAB, raw_command=raw_cmd)
                 if app_name in ["", "it", "that", "this", "window", "the window", "this window", "that window", "the app"]:
                     if "it" in app_name:
@@ -393,7 +408,11 @@ class IntentParser:
                         raw_command=raw_cmd
                     )
                 if app_name:
-                    if app_name.strip().isdigit() or is_raw_numeric_window_target(app_name):
+                    if (
+                        app_name.strip().isdigit()
+                        or is_raw_numeric_window_target(app_name)
+                        or is_positional_or_relational_window_target(app_name)
+                    ):
                         return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
                     return Intent(
                         goal=self.INTENT_CLOSE_APP,
@@ -575,22 +594,22 @@ class IntentParser:
             "this window", "that window",
             "a", "an", "the", "this", "that",
         }
-        if t_low in generic_placeholders:
+        if t_low in generic_placeholders or is_positional_or_relational_window_target(t):
             return ""
 
         if t.lower().startswith("the "):
             t = t[4:].strip()
-            if t.lower() in generic_placeholders:
+            if t.lower() in generic_placeholders or is_positional_or_relational_window_target(t):
                 return ""
 
         # Preserve contextual qualifiers like "active window", "last opened window"
         contextual_window_prefixes = {
-            "active", "current", "last", "previous",
+            "active", "current", "last",
             "last opened", "previously opened", "just opened",
         }
         if t.lower().endswith(" window"):
             stem = t[:-7].strip()
-            if stem.lower() in generic_placeholders:
+            if stem.lower() in generic_placeholders or is_positional_or_relational_window_target(stem):
                 return ""
             if stem.lower() not in contextual_window_prefixes:
                 t = stem
@@ -598,14 +617,15 @@ class IntentParser:
         # Strip leading "window " ONLY when not introducing a numbered window title (e.g. "Window 10", "Window 2 - Notepad")
         if t.lower().startswith("window "):
             rest = t[7:].strip()
-            if not rest or rest.lower() in generic_placeholders:
+            if not rest or rest.lower() in generic_placeholders or is_positional_or_relational_window_target(rest):
                 return ""
             if not re.match(r"^(?:#?\d+\b)", rest):
                 t = rest
 
-        # Reject unverified bare numeric HWND strings and tab references from public NL target inputs
+        # Reject unverified bare numeric HWND strings, positional/relational words, and tab references from public NL target inputs
         if (
             t.lower() in generic_placeholders
+            or is_positional_or_relational_window_target(t)
             or t.isdigit()
             or is_raw_numeric_window_target(t)
             or is_tab_reference_text(t)
@@ -629,7 +649,7 @@ class IntentParser:
             m_min = re.match(r"^minimize\s+(.+?)$", normalized)
             if m_min:
                 raw_min_arg = m_min.group(1).strip()
-                if raw_min_arg.isdigit():
+                if raw_min_arg.isdigit() or is_positional_or_relational_window_target(raw_min_arg):
                     return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
                 target = self._clean_window_target(raw_min_arg)
                 if not target:
@@ -650,7 +670,7 @@ class IntentParser:
             m_max = re.match(r"^maximize\s+(.+?)$", normalized)
             if m_max:
                 raw_max_arg = m_max.group(1).strip()
-                if raw_max_arg.isdigit():
+                if raw_max_arg.isdigit() or is_positional_or_relational_window_target(raw_max_arg):
                     return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
                 target = self._clean_window_target(raw_max_arg)
                 if not target:

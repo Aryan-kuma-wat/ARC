@@ -1,17 +1,16 @@
 """
-M6.3.18 independent audit: confirmed wrong-target findings, as regression tests.
+M6.3.18 / M6.3.19 wrong-target regression and invariant tests.
 
-Each test asserts the fail-closed behaviour ARC should have. They are marked
-``xfail(strict=True)`` because the current code still exhibits the defect; when a
-fix lands, the test starts passing, strict xfail turns that into a failure, and the
-marker must be removed. That keeps the finding from being silently forgotten.
-
-Findings:
-- A1 (HIGH): AppResolver legacy Start Menu fallback returns the first token match
-  after ``_fuzzy_match`` has rejected the query as ambiguous or unmatched.
-- A2 (HIGH): window targets match on raw title substrings, so "close the right
-  window" closes a window titled "Copyright notice - Word".
-- A3 (MEDIUM): tab phrasings that name a site still pass ``validate_app_close_target``.
+Findings verified and closed in M6.3.19:
+- A1 (HIGH): AppResolver uses a single matching implementation (_fuzzy_match);
+  discovery sources feed candidates into it and fail closed on 0 or >1 matches.
+- A2 (HIGH): window targets match by process identity or whole-word title tokens,
+  never raw title substrings or positional/relational words.
+- A3 (MEDIUM): CLOSE_APP targets require a known process allowlist mapping and
+  reject standalone 'tab'/'tabs' words while preserving 'tableau', 'minitab',
+  'tabnine', 'crontab', and 'arc'.
+- LOW: Executor.execute_app fails closed when a bare executable is not found by
+  shutil.which rather than falling back to Popen([bare_name]).
 """
 
 import os
@@ -21,15 +20,37 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import pytest
-
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from actions import validate_app_close_target
+from actions import (
+    AppCloseAction,
+    WindowCloseAction,
+    WindowFocusAction,
+    WindowMinimizeAction,
+    WindowMoveAction,
+    WindowResizeAction,
+    validate_app_close_target,
+)
+from app_closer import AppCloser
 from app_resolver import AppResolver
 from arc_engine import ArcEngine
-from models import ExecutionStatus, WindowDisplayState, WindowInfo
+from executor import Executor
+from intent_parser import IntentParser
+from models import (
+    ExecutionStatus,
+    FailureCategory,
+    Intent,
+    Plan,
+    WindowDisplayState,
+    WindowInfo,
+)
 from window_resolver import MockWindowResolver
+
+
+def _clean_env():
+    env = os.environ.copy()
+    env.pop("ANTIGRAVITY_AGENT", None)
+    return env
 
 
 def _resolver_with_start_menu(shortcut_names):
@@ -40,9 +61,13 @@ def _resolver_with_start_menu(shortcut_names):
     for name in shortcut_names:
         with open(os.path.join(start_menu, name + ".lnk"), "w", encoding="utf-8"):
             pass
-    resolver = AppResolver(trusted_roots=[tmp])
-    resolver._check_execution_alias = lambda _n: None
-    resolver._find_uwp_app = lambda _n: None
+    resolver = AppResolver(
+        trusted_roots=[tmp],
+        start_menu_roots=[start_menu],
+        install_roots=[],
+        uwp_index={},
+        enable_execution_alias=False,
+    )
     resolver._resolve_builtin = lambda _n: None
     env = {"APPDATA": tmp, "PROGRAMDATA": os.path.join(tmp, "absent"), "PATH": ""}
     return resolver, env, tmp
@@ -55,7 +80,6 @@ class TestA1LegacyStartMenuFallbackBypassesAmbiguityRejection(unittest.TestCase)
         (["Adobe Acrobat Reader", "Adobe Acrobat Distiller"], "adobe acrobat"),
     ]
 
-    @pytest.mark.xfail(strict=True, reason="A1: legacy _resolve_start_menu returns first token match")
     def test_unresolved_or_ambiguous_query_fails_closed(self):
         leaks = []
         for shortcuts, query in self.CASES:
@@ -73,6 +97,39 @@ class TestA1LegacyStartMenuFallbackBypassesAmbiguityRejection(unittest.TestCase)
                 leaks.append((query, os.path.basename(resolved)))
         self.assertEqual(leaks, [], f"Wrong or arbitrary app selected: {leaks}")
 
+    def test_open_vs_code_positive_resolution_hermetic(self):
+        resolver, env, tmp = _resolver_with_start_menu(["Visual Studio Code"])
+        try:
+            with patch.dict(os.environ, env):
+                resolved = resolver.resolve("vs code")
+                self.assertIsNotNone(resolved)
+                self.assertTrue(resolved.lower().endswith("visual studio code.lnk"))
+                self.assertIsNone(resolver.resolve("visual studio"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_duplicate_shortcut_names_in_subfolders_fail_closed(self):
+        tmp = tempfile.mkdtemp(prefix="arc_audit_dup_sm_")
+        try:
+            dir_a = os.path.join(tmp, "VendorA")
+            dir_b = os.path.join(tmp, "VendorB")
+            os.makedirs(dir_a, exist_ok=True)
+            os.makedirs(dir_b, exist_ok=True)
+            for d in (dir_a, dir_b):
+                with open(os.path.join(d, "MyTool.lnk"), "w", encoding="utf-8"):
+                    pass
+            resolver = AppResolver(
+                trusted_roots=[tmp],
+                start_menu_roots=[tmp],
+                install_roots=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
+            resolver._resolve_builtin = lambda _n: None
+            self.assertIsNone(resolver.resolve("mytool"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class _Spy(MockWindowResolver):
     def __init__(self):
@@ -83,9 +140,12 @@ class _Spy(MockWindowResolver):
         self.log.append(("close", hwnd))
         return super().close_window(hwnd)
 
+    def set_foreground_window(self, hwnd):
+        self.log.append(("focus", hwnd))
+        return super().set_foreground_window(hwnd)
+
 
 class TestA2WindowTitleSubstringTargeting(unittest.TestCase):
-    @pytest.mark.xfail(strict=True, reason="A2: 'right' matches 'Copyright' in a window title")
     def test_close_the_right_window_does_not_close_unrelated_title_match(self):
         resolver = _Spy()
         resolver.add_window(WindowInfo(
@@ -93,13 +153,123 @@ class TestA2WindowTitleSubstringTargeting(unittest.TestCase):
             class_name="OpusApp", display_state=WindowDisplayState.NORMAL,
             is_visible=True, is_responsive=True, is_foreground=False,
         ))
-        with patch("app_closer.AppCloser.close_app") as app_close:
+        with patch.dict(os.environ, _clean_env(), clear=True), \
+             patch("app_closer.AppCloser.close_app") as app_close:
             engine = ArcEngine(window_resolver=resolver, allow_close=True)
             engine.state = ArcEngine.STATE_ACTIVE
             result = engine.process_command_to_result("close the right window")
         self.assertEqual(resolver.log, [])
         app_close.assert_not_called()
-        self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertEqual(result.failure_category, FailureCategory.ACTION_VALIDATION_FAILED)
+
+    def test_positional_and_relational_words_rejected_at_parse_and_preflight(self):
+        parser = IntentParser()
+        resolver = _Spy()
+        resolver.add_window(WindowInfo(
+            hwnd=8, pid=10, title="Copyright notice - Word", process_name="winword.exe",
+            class_name="OpusApp", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        resolver.add_window(WindowInfo(
+            hwnd=9, pid=11, title="Other Next Left Previous This That", process_name="notepad.exe",
+            class_name="Notepad", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        words = ("right", "left", "next", "other", "this", "that", "previous")
+        with patch.dict(os.environ, _clean_env(), clear=True):
+            engine = ArcEngine(window_resolver=resolver, allow_close=True, allow_focus=True, allow_minimize=True)
+            engine.state = ArcEngine.STATE_ACTIVE
+            for w in words:
+                for cmd in (f"focus the {w} window", f"focus {w}", f"minimize the {w} window"):
+                    parsed = parser.parse(cmd)
+                    self.assertEqual(parsed.goal, IntentParser.INTENT_UNKNOWN, cmd)
+                    res = engine.process_command_to_result(cmd)
+                    self.assertEqual(res.status, ExecutionStatus.FAILED, cmd)
+
+                if w not in ("this", "that"):
+                    for c_cmd in (f"close the {w} window", f"close {w} window", f"close {w}"):
+                        self.assertEqual(parser.parse(c_cmd).goal, IntentParser.INTENT_UNKNOWN, c_cmd)
+                        self.assertEqual(engine.process_command_to_result(c_cmd).status, ExecutionStatus.FAILED, c_cmd)
+                else:
+                    # Bare "close this" / "close that" without foreground identity fails closed
+                    self.assertEqual(engine.process_command_to_result(f"close {w}").status, ExecutionStatus.FAILED)
+
+                # Direct Window*Action preflight rejection
+                for act in (
+                    WindowFocusAction(target=w, window_resolver=resolver),
+                    WindowMinimizeAction(target=w, window_resolver=resolver),
+                    WindowCloseAction(target=w, window_resolver=resolver),
+                    WindowMoveAction(target=w, x=10, y=10, window_resolver=resolver),
+                    WindowResizeAction(target=w, width=500, height=400, window_resolver=resolver),
+                ):
+                    ok, msg = act.validate()
+                    self.assertFalse(ok, f"{act.name}({w!r}) must fail validation")
+                    self.assertIn("positional or relational", msg.lower())
+
+        self.assertEqual(resolver.log, [])
+
+    def test_whole_word_vs_substring_and_process_identity_matching(self):
+        resolver = _Spy()
+        resolver.add_window(WindowInfo(
+            hwnd=21, pid=201, title="notes.txt - Notepad++", process_name="notepad++.exe",
+            class_name="Notepad++", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        resolver.add_window(WindowInfo(
+            hwnd=22, pid=202, title="Notepad - online editor - Google Chrome", process_name="chrome.exe",
+            class_name="Chrome_WidgetWin_1", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        # Without real notepad.exe open, "notepad" must fail closed (must NOT match Notepad++ or Chrome tab)
+        act_missing = WindowFocusAction(target="notepad", window_resolver=resolver)
+        ok_m, msg_m = act_missing.validate()
+        self.assertFalse(ok_m)
+        self.assertIn("Window not found", msg_m)
+
+        # Partial substring "rep" must NOT match "Project Report - Word"
+        resolver.add_window(WindowInfo(
+            hwnd=23, pid=203, title="Project Report - Word", process_name="WINWORD.EXE",
+            class_name="OpusApp", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        self.assertFalse(WindowFocusAction(target="rep", window_resolver=resolver).validate()[0])
+        # Whole-word title token "Report" DOES match uniquely
+        act_report = WindowFocusAction(target="Report", window_resolver=resolver)
+        self.assertTrue(act_report.validate()[0])
+        self.assertEqual(act_report.resolved_hwnd, 23)
+
+        # Adding real notepad.exe makes "notepad" resolve strictly to hwnd 24 by process identity
+        resolver.add_window(WindowInfo(
+            hwnd=24, pid=204, title="Untitled - Notepad", process_name="notepad.exe",
+            class_name="Notepad", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        act_np = WindowFocusAction(target="notepad", window_resolver=resolver)
+        self.assertTrue(act_np.validate()[0])
+        self.assertEqual(act_np.resolved_hwnd, 24)
+
+    def test_two_matching_windows_fail_closed_listing_candidates(self):
+        resolver = _Spy()
+        resolver.add_window(WindowInfo(
+            hwnd=31, pid=301, title="Draft A - Notepad", process_name="notepad.exe",
+            class_name="Notepad", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        resolver.add_window(WindowInfo(
+            hwnd=32, pid=302, title="Draft B - Notepad", process_name="notepad.exe",
+            class_name="Notepad", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        act = WindowFocusAction(target="notepad", window_resolver=resolver)
+        ok, msg = act.validate()
+        self.assertFalse(ok)
+        self.assertIn("Ambiguous", msg)
+        self.assertIn("Draft A - Notepad", msg)
+        self.assertIn("Draft B - Notepad", msg)
+        self.assertIn("31", msg)
+        self.assertIn("32", msg)
+        self.assertEqual(resolver.log, [])
 
 
 class TestA3NamedTabPhrasesReachAppClose(unittest.TestCase):
@@ -110,14 +280,47 @@ class TestA3NamedTabPhrasesReachAppClose(unittest.TestCase):
         "all tabs except this one",
     ]
 
-    @pytest.mark.xfail(strict=True, reason="A3: named-tab phrases pass validate_app_close_target")
     def test_tab_targets_are_not_valid_app_close_targets(self):
         accepted = [t for t in self.PHRASE_TARGETS if validate_app_close_target(t)[0]]
         self.assertEqual(accepted, [])
 
+    def test_unmapped_non_tab_targets_rejected_by_allowlist(self):
+        for bad in ("the youtube page", "unknown_app_xyz", "right", "the right window"):
+            ok, _ = validate_app_close_target(bad)
+            self.assertFalse(ok, bad)
+
     def test_legitimate_tab_substring_app_names_still_valid(self):
         for name in ("tableau", "minitab", "tabnine", "crontab", "arc"):
             self.assertTrue(validate_app_close_target(name)[0], name)
+
+    def test_close_notepad_and_close_chrome_positive(self):
+        closer = AppCloser()
+        self.assertEqual(closer.resolve_app_name_to_process("notepad"), "notepad.exe")
+        self.assertEqual(closer.resolve_app_name_to_process("chrome"), "chrome.exe")
+
+        with patch.dict(os.environ, _clean_env(), clear=True), \
+             patch("app_closer.AppCloser.close_app", return_value=(True, "Closed")) as mock_close, \
+             patch("observer.Observer.is_process_running", return_value=False):
+            eng = ArcEngine(allow_close=True)
+            eng.state = ArcEngine.STATE_ACTIVE
+
+            res_np = eng.process_command_to_result("close notepad")
+            self.assertEqual(res_np.status, ExecutionStatus.SUCCESS)
+            res_ch = eng.process_command_to_result("close chrome")
+            self.assertEqual(res_ch.status, ExecutionStatus.SUCCESS)
+            self.assertEqual([c[0][0] for c in mock_close.call_args_list], ["notepad", "chrome"])
+
+
+class TestLowExecutorBareExecutableFailClosed(unittest.TestCase):
+    @patch("executor.subprocess.Popen")
+    @patch("executor.shutil.which", return_value=None)
+    def test_missing_bare_executable_fails_without_popen_fallback(self, mock_which, mock_popen):
+        executor = Executor()
+        ok, msg = executor.execute_app("nonexistent_bare_tool_m6319")
+        self.assertFalse(ok)
+        self.assertIn("Failed to launch application", msg)
+        mock_which.assert_called_once_with("nonexistent_bare_tool_m6319")
+        mock_popen.assert_not_called()
 
 
 if __name__ == "__main__":

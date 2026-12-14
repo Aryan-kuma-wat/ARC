@@ -11,6 +11,7 @@ from models import Intent, ReasoningProposal, ProposalStatus, ReasoningRequest, 
 from reasoner import BaseReasoner
 from action_registry import ActionRegistry
 from actions import (
+    is_positional_or_relational_window_target,
     is_raw_numeric_window_target,
     is_tab_reference_text,
     validate_app_close_target,
@@ -478,11 +479,24 @@ def parse_and_validate_proposal(raw_response: str, raw_command: str = "") -> Rea
                             f"Intent #{idx} entity '{entity_key}' cannot be an unverified raw numeric HWND ('{stripped_val}')."
                         )
                     )
-                if is_tab_reference_text(stripped_val):
+                if (
+                    is_tab_reference_text(stripped_val)
+                    or (" - " not in stripped_val and re.search(r"\btabs?\b", stripped_val.lower()))
+                ):
                     return ReasoningProposal(
                         status=ProposalStatus.INVALID,
                         clarification_message=(
                             f"Intent #{idx} ('{goal}') cannot target unsupported browser tab reference '{stripped_val}'."
+                        )
+                    )
+                if is_positional_or_relational_window_target(
+                    stripped_val,
+                    allow_contextual_demonstrative_window=(goal == "CLOSE_WINDOW"),
+                ):
+                    return ReasoningProposal(
+                        status=ProposalStatus.INVALID,
+                        clarification_message=(
+                            f"Intent #{idx} ('{goal}') cannot use positional or relational word '{stripped_val}' as a target."
                         )
                     )
                 if goal == "CLOSE_APP":

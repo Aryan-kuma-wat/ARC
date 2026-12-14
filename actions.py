@@ -53,68 +53,129 @@ FORBIDDEN_URL_SCHEMES = (
     "about:", "chrome:", "edge:", "brave:", "opera:", "blob:"
 )
 
-# Static application to process name mappings (avoiding execution object creation)
-STATIC_PROCESS_NAME_MAP = {
-    'brave': 'brave.exe',
-    'calculator': 'CalculatorApp.exe',
-    'chrome': 'chrome.exe',
-    'cmd': 'cmd.exe',
-    'code': 'Code.exe',
-    'command prompt': 'cmd.exe',
-    'control': 'control.exe',
-    'control panel': 'control.exe',
-    'discord': 'Discord.exe',
-    'edge': 'msedge.exe',
-    'excel': 'EXCEL.EXE',
-    'explorer': 'explorer.exe',
-    'file explorer': 'explorer.exe',
-    'firefox': 'firefox.exe',
-    'google chrome': 'chrome.exe',
-    'microsoft edge': 'msedge.exe',
-    'microsoft word': 'WINWORD.EXE',
-    'ms edge': 'msedge.exe',
-    'ms word': 'WINWORD.EXE',
-    'notepad': 'notepad.exe',
-    'obs': 'obs64.exe',
-    'obs studio': 'obs64.exe',
-    'onenote': 'ONENOTE.EXE',
-    'opera': 'opera.exe',
-    'outlook': 'OUTLOOK.EXE',
-    'paint': 'mspaint.exe',
-    'powerpoint': 'POWERPNT.EXE',
-    'powershell': 'powershell.exe',
-    'regedit': 'regedit.exe',
-    'registry editor': 'regedit.exe',
-    'settings': 'SystemSettings.exe',
-    'slack': 'slack.exe',
-    'snipping tool': 'SnippingTool.exe',
-    'spotify': 'Spotify.exe',
-    'task manager': 'Taskmgr.exe',
-    'taskmgr': 'Taskmgr.exe',
-    'teams': 'Teams.exe',
-    'visual studio code': 'Code.exe',
-    'vlc': 'vlc.exe',
-    'vs code': 'Code.exe',
-    'vscode': 'Code.exe',
-    'windows settings': 'SystemSettings.exe',
-    'word': 'WINWORD.EXE',
-    'wordpad': 'write.exe',
-    'zoom': 'Zoom.exe',
-}
+# Static application to process name mappings (sourced from AppCloser.DEFAULT_PROCESS_NAME_MAP)
+STATIC_PROCESS_NAME_MAP = dict(AppCloser.DEFAULT_PROCESS_NAME_MAP)
+
+POSITIONAL_OR_RELATIONAL_WINDOW_WORDS = frozenset({
+    "right",
+    "left",
+    "next",
+    "other",
+    "this",
+    "that",
+    "previous",
+})
+
+
+def is_positional_or_relational_window_target(
+    target: Any,
+    *,
+    allow_contextual_demonstrative_window: bool = False,
+) -> bool:
+    """
+    Return True if `target` is a positional or relational word (or '<det> <word> window')
+    that must never be used as a desktop window search query.
+    """
+    if not isinstance(target, str):
+        return False
+    norm = re.sub(r"\s+", " ", target.strip()).lower()
+    if not norm:
+        return False
+    if allow_contextual_demonstrative_window and norm in ("this window", "that window"):
+        return False
+    if norm in POSITIONAL_OR_RELATIONAL_WINDOW_WORDS:
+        return True
+    stripped = norm
+    if stripped.startswith(("the ", "a ", "an ")):
+        stripped = stripped.split(" ", 1)[1].strip()
+    if stripped.endswith(" windows"):
+        stripped = stripped[:-8].strip()
+    elif stripped.endswith(" window"):
+        stripped = stripped[:-7].strip()
+    elif stripped.startswith("window "):
+        stripped = stripped[7:].strip()
+    return stripped in POSITIONAL_OR_RELATIONAL_WINDOW_WORDS
+
+
+def tokenize_window_text(text: Any) -> List[str]:
+    """Tokenize window titles into whole-word tokens preserving '++', '#', and dotted stems."""
+    if not isinstance(text, str) or not text:
+        return []
+    return re.findall(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*(?:\+\+|#+)?", text.lower())
 
 
 def _resolve_process_name(app_name: Optional[str], closer: Optional[AppCloser] = None) -> Optional[str]:
-    """Helper to resolve app name to process name using injected closer or static map without instantiating AppCloser"""
-    if not app_name:
+    """Helper to resolve app name to process name via allowlisted process map and canonical aliases."""
+    if not app_name or not isinstance(app_name, str):
         return None
-    if closer is not None:
+    if closer is not None and isinstance(getattr(closer, "process_name_map", None), dict):
         return closer.resolve_app_name_to_process(app_name)
-    app_lower = app_name.lower().strip()
+    app_lower = re.sub(r"\s+", " ", app_name.strip()).lower()
+    if not app_lower or re.search(r"\btabs?\b", app_lower):
+        return None
+    canonical = AppResolver.CANONICAL_APP_ALIASES.get(app_lower, app_lower)
     if app_lower in STATIC_PROCESS_NAME_MAP:
         return STATIC_PROCESS_NAME_MAP[app_lower]
-    if app_lower.endswith('.exe') and ' ' not in app_lower:
-        return app_lower
+    if canonical in STATIC_PROCESS_NAME_MAP:
+        return STATIC_PROCESS_NAME_MAP[canonical]
+    if app_lower.endswith(".exe") and " " not in app_lower:
+        for known_proc in STATIC_PROCESS_NAME_MAP.values():
+            if known_proc.lower() == app_lower:
+                return known_proc
     return None
+
+
+def window_matches_target(
+    window: WindowInfo,
+    target: str,
+    resolved_proc_name: Optional[str] = None,
+) -> bool:
+    """
+    Match a WindowInfo against `target` strictly by process identity (when target
+    resolves via the process/alias table) or by whole-word title tokens.
+    Never matches raw substrings or positional/relational words.
+    """
+    if not isinstance(target, str) or not target.strip():
+        return False
+    target_clean = re.sub(r"\s+", " ", target.strip())
+    target_low = target_clean.lower()
+    if is_positional_or_relational_window_target(target_clean):
+        return False
+
+    expected_proc = _resolve_process_name(target_clean)
+
+    proc_cand = resolved_proc_name
+    if not isinstance(proc_cand, str) or not proc_cand.strip():
+        raw_wp = getattr(window, "process_name", None)
+        proc_cand = raw_wp if isinstance(raw_wp, str) and raw_wp.strip() else None
+    win_proc_base = os.path.basename(proc_cand.strip()).lower() if proc_cand else None
+
+    # Product rule: "Visual Studio" and "Visual Studio Code" are distinct products.
+    if target_low in ("visual studio", "microsoft visual studio"):
+        if win_proc_base == "code.exe" or "code" in tokenize_window_text(window.title or ""):
+            return False
+
+    if expected_proc is not None:
+        expected_proc_low = expected_proc.lower()
+        if win_proc_base is not None:
+            return win_proc_base == expected_proc_low
+        _, app_part = BaseWindowAction._split_caption_parts(window.title or "")
+        if app_part:
+            caption_proc = _resolve_process_name(app_part)
+            if caption_proc is not None:
+                return caption_proc.lower() == expected_proc_low
+
+    title_clean = re.sub(r"\s+", " ", (window.title or "").strip()).lower()
+    if not title_clean:
+        return False
+    if title_clean == target_low:
+        return True
+    q_tokens = tokenize_window_text(target_clean)
+    t_tokens = tokenize_window_text(window.title or "")
+    if not q_tokens or not t_tokens or len(q_tokens) > len(t_tokens):
+        return False
+    span = len(q_tokens)
+    return any(t_tokens[i : i + span] == q_tokens for i in range(len(t_tokens) - span + 1))
 
 
 class Action(ABC):
@@ -851,8 +912,8 @@ def _has_forbidden_control_chars(text: str) -> bool:
     return any(ord(c) < 32 or ord(c) == 127 for c in text)
 
 
-def validate_app_close_target(target: Any) -> Tuple[bool, str]:
-    """Validate that an AppCloseAction target is an explicit, concrete application name."""
+def validate_app_close_target(target: Any, closer: Optional[AppCloser] = None) -> Tuple[bool, str]:
+    """Validate that an AppCloseAction target maps to a known process and is not a tab/placeholder."""
     if not isinstance(target, str):
         return False, "Please specify which app to close."
     norm = re.sub(r"\s+", " ", target.strip())
@@ -860,13 +921,17 @@ def validate_app_close_target(target: Any) -> Tuple[bool, str]:
         return False, "Please specify which app to close."
     if _has_forbidden_control_chars(target):
         return False, "Application close target contains forbidden control characters."
-    if is_tab_reference_text(norm):
+    low = norm.lower()
+    if re.search(r"\btabs?\b", low) or is_tab_reference_text(norm):
         return False, f"Unsupported tab close target '{norm}'. ARC cannot address or close individual browser tabs."
     if is_raw_numeric_window_target(norm):
         return False, f"Invalid close target '{norm}': raw numeric HWNDs/PIDs are not permitted for application close."
-    low = norm.lower()
     if low in _UNSAFE_GENERIC_EXACT or _UNSAFE_APP_PLACEHOLDER_PATTERN.match(low):
         return False, f"Invalid close target '{norm}': ambiguous or placeholder targets cannot be closed via AppClose."
+    if is_positional_or_relational_window_target(norm):
+        return False, f"Invalid close target '{norm}': positional or relational words are not valid application targets."
+    if _resolve_process_name(norm, closer=closer) is None:
+        return False, f"Unknown or unsupported application '{norm}': target does not map to a known process."
     return True, "Valid application close target."
 
 
@@ -882,7 +947,7 @@ def validate_window_close_target(
         return False, "Window target cannot be empty."
     if _has_forbidden_control_chars(target):
         return False, "Window close target contains forbidden control characters."
-    if is_tab_reference_text(norm):
+    if is_tab_reference_text(norm) or (" - " not in norm and re.search(r"\btabs?\b", norm.lower())):
         return False, f"Unsupported tab close target '{norm}'. ARC cannot address or close individual browser tabs."
     if foreground_identity is not None:
         ok_fg, fg_msg = validate_foreground_identity_object(foreground_identity)
@@ -897,6 +962,10 @@ def validate_window_close_target(
         if is_raw_numeric_window_target(norm):
             return False, (
                 f"Invalid window close target '{norm}': raw numeric HWNDs/PIDs require a validated resolved window binding."
+            )
+        if is_positional_or_relational_window_target(norm):
+            return False, (
+                f"Invalid window close target '{norm}': positional or relational words are never valid window targets."
             )
         low = norm.lower()
         if low in _UNSAFE_GENERIC_EXACT or _UNRESOLVED_WINDOW_CONTEXT_PATTERN.match(low):
@@ -924,7 +993,7 @@ class AppCloseAction(Action):
         app_name = self.parameters.get("app_name")
         if app_name != self._constructed_app_name:
             return False, "Application close target was modified after construction."
-        ok, msg = validate_app_close_target(app_name)
+        ok, msg = validate_app_close_target(app_name, closer=self.app_closer)
         if not ok:
             return False, msg
         return True, "Validation successful."
@@ -940,7 +1009,7 @@ class AppCloseAction(Action):
             return False, msg, {"status": status, "app_name": self.parameters.get("app_name", "")}
 
         app_name = self.parameters.get("app_name", "")
-        ok_tgt, tgt_msg = validate_app_close_target(app_name)
+        ok_tgt, tgt_msg = validate_app_close_target(app_name, closer=self.app_closer)
         if not ok_tgt:
             return False, tgt_msg, {"status": "ACTION_VALIDATION_FAILED", "app_name": app_name}
 
@@ -1493,46 +1562,64 @@ class BaseWindowAction(Action, ABC):
     def _resolve_target(self, target: str) -> Tuple[bool, str, Optional[int], Optional[str], List[int]]:
         """
         Internal target resolution helper.
+        Resolves strictly by numeric HWND, process identity (via alias/process map),
+        or whole-word title tokens. Rejects positional/relational targets and fails
+        closed on 0 or >1 matches (listing candidates).
         Returns (success, message, resolved_hwnd, failure_status, candidate_hwnds).
         """
         if not target or not isinstance(target, str) or not target.strip():
             return False, "Window target cannot be empty.", None, "INVALID_TARGET", []
 
-        target_clean = target.strip()
+        target_clean = re.sub(r"\s+", " ", target.strip())
+        if is_positional_or_relational_window_target(target_clean):
+            return (
+                False,
+                f"Invalid window target '{target_clean}': positional or relational words are never valid window targets.",
+                None,
+                "INVALID_TARGET",
+                [],
+            )
+
+        ok_enum, windows_list, enum_msg, _ = self._safe_resolver_call(
+            "enumerate_windows", self.window_resolver.enumerate_windows
+        )
+        if not ok_enum:
+            return False, enum_msg or "Resolver failure.", None, "RESOLVER_ERROR", []
+        windows_list = windows_list or []
 
         # Numeric HWND lookup
         if target_clean.isdigit():
             hwnd = int(target_clean)
-            ok_enum, windows_list, enum_msg, _ = self._safe_resolver_call(
-                "enumerate_windows", self.window_resolver.enumerate_windows
-            )
-            if not ok_enum:
-                return False, enum_msg or "Resolver failure.", None, "RESOLVER_ERROR", []
-            existing = [w for w in (windows_list or []) if w.hwnd == hwnd]
+            existing = [w for w in windows_list if w.hwnd == hwnd]
             if not existing:
                 return False, f"Window not found for HWND {hwnd}.", None, "WINDOW_NOT_FOUND", []
             return True, "Target resolved by HWND.", hwnd, None, [hwnd]
 
-        # Title substring lookup
-        ok_find, matches, find_msg, _ = self._safe_resolver_call(
-            "find_windows_by_title", lambda: self.window_resolver.find_windows_by_title(target_clean)
-        )
-        if not ok_find:
-            return False, find_msg or "Resolver failure.", None, "RESOLVER_ERROR", []
-        matches = matches or []
+        matches: List[WindowInfo] = []
+        for win in windows_list:
+            ok_proc, proc_val, proc_msg, _ = self._safe_resolver_call(
+                "get_process_name", lambda w=win: self.window_resolver.get_process_name(w)
+            )
+            if not ok_proc:
+                return False, proc_msg or "Resolver failure.", None, "RESOLVER_ERROR", []
+            resolved_proc = proc_val if isinstance(proc_val, str) and proc_val.strip() else None
+            if window_matches_target(win, target_clean, resolved_proc_name=resolved_proc):
+                matches.append(win)
+
         if not matches:
             return False, f"Window not found matching target '{target_clean}'.", None, "WINDOW_NOT_FOUND", []
         if len(matches) > 1:
             hwnds = [m.hwnd for m in matches]
+            cand_desc = ", ".join(f"{m.title!r} (HWND {m.hwnd})" for m in matches)
             return (
                 False,
-                f"Ambiguous target: {len(matches)} windows match '{target_clean}'. Candidates: {hwnds}.",
+                f"Ambiguous target: {len(matches)} windows match '{target_clean}'. Candidates: {cand_desc}.",
                 None,
                 "AMBIGUOUS_TARGET",
                 hwnds,
             )
 
-        return True, "Target resolved by title.", matches[0].hwnd, None, [matches[0].hwnd]
+        return True, "Target resolved uniquely.", matches[0].hwnd, None, [matches[0].hwnd]
 
     def validate(self) -> Tuple[bool, str]:
         target = self.parameters.get("target", "")

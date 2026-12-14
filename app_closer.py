@@ -3,71 +3,85 @@ Application Closer for ARC Desktop Chatbot
 Handles graceful closing of Windows applications with window-focus safety
 """
 
-import time
-import subprocess
 import os
-from typing import Optional, List, Tuple
+import re
+import subprocess
+import time
+from typing import Dict, List, Optional, Tuple
 
 from close_authorization import dispatch_close_operation, verify_close_authorization
 
 
 class AppCloser:
     """Close Windows applications gracefully with focus-safety"""
-    
+
+    DEFAULT_PROCESS_NAME_MAP: Dict[str, str] = {
+        # Browsers
+        'chrome': 'chrome.exe',
+        'google chrome': 'chrome.exe',
+        'edge': 'msedge.exe',
+        'microsoft edge': 'msedge.exe',
+        'ms edge': 'msedge.exe',
+        'firefox': 'firefox.exe',
+        'mozilla firefox': 'firefox.exe',
+        'brave': 'brave.exe',
+        'brave browser': 'brave.exe',
+        'opera': 'opera.exe',
+        'arc': 'Arc.exe',
+
+        # Microsoft Office
+        'word': 'WINWORD.EXE',
+        'ms word': 'WINWORD.EXE',
+        'microsoft word': 'WINWORD.EXE',
+        'excel': 'EXCEL.EXE',
+        'powerpoint': 'POWERPNT.EXE',
+        'outlook': 'OUTLOOK.EXE',
+        'onenote': 'ONENOTE.EXE',
+
+        # Common apps
+        'notepad': 'notepad.exe',
+        'notepad++': 'notepad++.exe',
+        'calculator': 'CalculatorApp.exe',
+        'calc': 'CalculatorApp.exe',
+        'paint': 'mspaint.exe',
+        'mspaint': 'mspaint.exe',
+        'task manager': 'Taskmgr.exe',
+        'taskmgr': 'Taskmgr.exe',
+        'file explorer': 'explorer.exe',
+        'explorer': 'explorer.exe',
+        'settings': 'SystemSettings.exe',
+        'windows settings': 'SystemSettings.exe',
+        'registry editor': 'regedit.exe',
+        'regedit': 'regedit.exe',
+        'command prompt': 'cmd.exe',
+        'cmd': 'cmd.exe',
+        'powershell': 'powershell.exe',
+        'control panel': 'control.exe',
+        'control': 'control.exe',
+        'snipping tool': 'SnippingTool.exe',
+        'wordpad': 'write.exe',
+        'code': 'Code.exe',
+        'vscode': 'Code.exe',
+        'vs code': 'Code.exe',
+        'visual studio code': 'Code.exe',
+        'spotify': 'Spotify.exe',
+        'discord': 'Discord.exe',
+        'teams': 'Teams.exe',
+        'slack': 'slack.exe',
+        'zoom': 'Zoom.exe',
+        'vlc': 'vlc.exe',
+        'obs': 'obs64.exe',
+        'obs studio': 'obs64.exe',
+        'tableau': 'tableau.exe',
+        'minitab': 'Mtb.exe',
+        'tabnine': 'TabNine.exe',
+        'tabby': 'Tabby.exe',
+        'crontab': 'crontab.exe',
+    }
+
     def __init__(self):
         # Common app name to process name mappings
-        self.process_name_map = {
-            # Browsers
-            'chrome': 'chrome.exe',
-            'google chrome': 'chrome.exe',
-            'edge': 'msedge.exe',
-            'microsoft edge': 'msedge.exe',
-            'ms edge': 'msedge.exe',
-            'firefox': 'firefox.exe',
-            'brave': 'brave.exe',
-            'opera': 'opera.exe',
-            
-            # Microsoft Office
-            'word': 'WINWORD.EXE',
-            'ms word': 'WINWORD.EXE',
-            'microsoft word': 'WINWORD.EXE',
-            'excel': 'EXCEL.EXE',
-            'powerpoint': 'POWERPNT.EXE',
-            'outlook': 'OUTLOOK.EXE',
-            'onenote': 'ONENOTE.EXE',
-            
-            # Common apps
-            'notepad': 'notepad.exe',
-            'calculator': 'CalculatorApp.exe',
-            'paint': 'mspaint.exe',
-            'task manager': 'Taskmgr.exe',
-            'taskmgr': 'Taskmgr.exe',
-            'file explorer': 'explorer.exe',
-            'explorer': 'explorer.exe',
-            'settings': 'SystemSettings.exe',
-            'windows settings': 'SystemSettings.exe',
-            'registry editor': 'regedit.exe',
-            'regedit': 'regedit.exe',
-            'command prompt': 'cmd.exe',
-            'cmd': 'cmd.exe',
-            'powershell': 'powershell.exe',
-            'control panel': 'control.exe',
-            'control': 'control.exe',
-            'snipping tool': 'SnippingTool.exe',
-            'wordpad': 'write.exe',
-            'code': 'Code.exe',
-            'vscode': 'Code.exe',
-            'vs code': 'Code.exe',
-            'visual studio code': 'Code.exe',
-            'spotify': 'Spotify.exe',
-            'discord': 'Discord.exe',
-            'teams': 'Teams.exe',
-            'slack': 'slack.exe',
-            'zoom': 'Zoom.exe',
-            'vlc': 'vlc.exe',
-            'obs': 'obs64.exe',
-            'obs studio': 'obs64.exe',
-        }
+        self.process_name_map = dict(self.DEFAULT_PROCESS_NAME_MAP)
         
         # Controller process exclusions - NEVER close these
         self.controller_processes = [
@@ -344,28 +358,29 @@ class AppCloser:
     
     def _resolve_process_name(self, app_name: str) -> Optional[str]:
         """
-        Resolve app name to process name
-        
-        Args:
-            app_name: User-friendly app name (e.g., "chrome")
-            
-        Returns:
-            Process name (e.g., "chrome.exe") or None if unmapped
+        Resolve app name to process name via allowlisted process_name_map.
+        Rejects standalone 'tab'/'tabs' phrases and arbitrary unmapped strings.
         """
-        if not app_name:
+        if not app_name or not isinstance(app_name, str):
             return None
 
-        app_name_lower = app_name.lower().strip()
-        
-        # Check if it's in our mapping
+        app_name_lower = re.sub(r"\s+", " ", app_name.strip()).lower()
+        if not app_name_lower:
+            return None
+        if re.search(r"\btabs?\b", app_name_lower):
+            return None
+
+        # Check explicit allowlist mapping
         if app_name_lower in self.process_name_map:
             return self.process_name_map[app_name_lower]
-        
-        # If it's already an explicit executable filename without spaces
-        if app_name_lower.endswith('.exe') and ' ' not in app_name_lower:
-            return app_name_lower
 
-        # Do NOT blindly append .exe to arbitrary strings with spaces or unknown names
+        # Allow explicit .exe names only if they match a known process in process_name_map
+        if app_name_lower.endswith('.exe') and ' ' not in app_name_lower:
+            for known_proc in self.process_name_map.values():
+                if known_proc.lower() == app_name_lower:
+                    return known_proc
+
+        # Do NOT blindly append .exe or accept arbitrary unmapped strings
         return None
     
     def resolve_app_name_to_process(self, app_name: str) -> Optional[str]:

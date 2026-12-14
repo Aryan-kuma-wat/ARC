@@ -40,6 +40,7 @@ from reasoning_transport import (
 from plan_validator import PlanValidator
 from window_resolver import IWindowResolver, WindowResolverError
 from actions import (
+    is_positional_or_relational_window_target,
     is_raw_numeric_window_target,
     is_tab_close_command,
     is_tab_reference_text,
@@ -493,7 +494,11 @@ class ArcEngine:
                     raw_target = str(
                         i_obj.entities.get("target") or i_obj.entities.get("target_app") or ""
                     ).strip()
-                if is_tab_reference_text(raw_target) or self.intent_parser._is_tab_reference(raw_target):
+                if (
+                    is_tab_reference_text(raw_target)
+                    or self.intent_parser._is_tab_reference(raw_target)
+                    or (" - " not in raw_target and re.search(r"\btabs?\b", raw_target.lower()))
+                ):
                     return False, (
                         f"Unsupported tab close target '{raw_target}'. ARC cannot address or close individual browser tabs."
                     )
@@ -502,6 +507,10 @@ class ArcEngine:
                     ok_fg, fg_msg = validate_foreground_identity_object(fg_binding)
                     if not ok_fg:
                         return False, f"Invalid foreground identity binding: {fg_msg}"
+                if is_positional_or_relational_window_target(raw_target) and fg_binding is None:
+                    return False, (
+                        f"Invalid target '{raw_target}' for '{g_str}': positional or relational words are never valid window targets."
+                    )
                 if (raw_target.isdigit() or is_raw_numeric_window_target(raw_target)) and fg_binding is None:
                     return False, (
                         f"Invalid target '{raw_target}' for '{g_str}': raw numeric HWNDs are not permitted as public targets."
@@ -1268,8 +1277,21 @@ class ArcEngine:
                         or act_intent.entities.get("target_app")
                         or ""
                     )
-                    if is_tab_reference_text(step_target):
+                    if is_tab_reference_text(step_target) or (" - " not in step_target and re.search(r"\btabs?\b", step_target.lower())):
                         results = [(action_cmd, f"Unsupported tab close target '{step_target}'. ARC cannot address or close individual browser tabs.")]
+                        return ExecutionResult(
+                            status=ExecutionStatus.FAILED,
+                            message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                            failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                        )
+                    if (
+                        is_positional_or_relational_window_target(
+                            step_target,
+                            allow_contextual_demonstrative_window=(act_goal in {IntentParser.INTENT_CLOSE_WINDOW, "WINDOW_CLOSE", "CLOSE"}),
+                        )
+                        and getattr(act_intent, "_foreground_binding", None) is None
+                    ):
+                        results = [(action_cmd, f"Invalid target '{step_target}' for '{act_goal}': positional or relational words are never valid window targets.")]
                         return ExecutionResult(
                             status=ExecutionStatus.FAILED,
                             message=self._format_partial_failure(results, total_actions, failed_step_index=i),
