@@ -432,6 +432,38 @@ class TestTargetIntegrityReconciliation(unittest.TestCase):
         Scenario A: User explicitly requests 'Open Notepad', model proposes 'calc'.
         Proposal must be rejected with ACTION_VALIDATION_FAILED and zero execution.
         """
+        from observer import Observer
+
+        observed_processes = []
+
+        class _DeterministicObserver(Observer):
+            def capture_pre_execution_snapshot(self, expected_state):
+                return None
+
+            def observe_state(self, expected_state):
+                proc_name = (getattr(expected_state, "process_name", None) or "").lower().strip()
+                if proc_name:
+                    observed_processes.append(proc_name)
+                is_notepad = proc_name == "notepad.exe"
+                return {
+                    "telemetry_available": True,
+                    "process_checked": getattr(expected_state, "process_name", None),
+                    "process_running": is_notepad if proc_name else None,
+                    "file_checked": None,
+                    "file_exists": None,
+                    "url_domain": getattr(expected_state, "url_domain", None),
+                    "timed_out": bool(proc_name and not is_notepad),
+                    "window": None,
+                    "uwp_outcome": None,
+                    "file_outcome": None,
+                    "web_outcome": None,
+                    "timestamp": 0.0,
+                }
+
+        self.engine.execution_engine.observer = _DeterministicObserver(
+            timeout_seconds=0,
+            poll_interval=0.01,
+        )
         mock_launch.return_value = (True, "launched")
         proposal_json = json.dumps({
             "status": "PROPOSED",
@@ -451,6 +483,8 @@ class TestTargetIntegrityReconciliation(unittest.TestCase):
             self.assertEqual(result.failure_category, FailureCategory.ACTION_VALIDATION_FAILED)
             self.assertIn("conflicts with user-requested target", result.message)
             mock_launch.assert_not_called()
+            self.assertEqual(mock_launch.call_count, 0)
+            self.assertEqual(observed_processes, [])
 
         # In direct command fast path, Notepad is executed and Calculator is NEVER executed
         fast_result = self.engine.process_command_to_result("Open Notepad")
@@ -458,6 +492,8 @@ class TestTargetIntegrityReconciliation(unittest.TestCase):
         self.assertEqual(mock_launch.call_count, 1)
         self.assertIn("notepad", mock_launch.call_args[0][0].lower())
         self.assertNotIn("calc", mock_launch.call_args[0][0].lower())
+        self.assertEqual(observed_processes, ["notepad.exe"])
+        self.assertNotIn("calc.exe", observed_processes)
 
     @patch("app_closer.AppCloser.close_app")
     def test_scenario_b_contextual_target_conflict_rejected(self, mock_close):
