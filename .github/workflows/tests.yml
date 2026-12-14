@@ -21,6 +21,6 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pytest
+          python -m pip install -r requirements.txt pytest pytest-timeout
       - name: Run test suite (tests/ only, no live desktop mutation)
-        run: python -m pytest -q -ra tests
+        run: python -m pytest -q -ra --timeout=120 --timeout-method=thread tests
