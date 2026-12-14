@@ -324,7 +324,7 @@ class TestFalseSuccessEnforcement(BaseFocusActionTestSetup):
         Test F: Multiple windows match title substring ('Report').
         ARC must fail closed, report candidates, and never focus either window.
         """
-        action = WindowFocusAction(target="Report", window_resolver=self.resolver)
+        action = WindowFocusAction(target="Report", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Ambiguous target: 2 windows match 'Report'", val_msg)
@@ -342,7 +342,7 @@ class TestFalseSuccessEnforcement(BaseFocusActionTestSetup):
         Test G: Target window is minimized.
         ARC must refuse to focus it and must not silently restore it.
         """
-        action = WindowFocusAction(target="Minimized Document", window_resolver=self.resolver)
+        action = WindowFocusAction(target="Minimized Document", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Cannot focus minimized window", val_msg)
@@ -362,7 +362,7 @@ class TestFalseSuccessEnforcement(BaseFocusActionTestSetup):
         Test H: Target window is hidden / invisible.
         ARC must refuse focus execution.
         """
-        action = WindowFocusAction(target="Hidden Background Tool", window_resolver=self.resolver)
+        action = WindowFocusAction(target="Hidden Background Tool", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Cannot focus hidden window", val_msg)
@@ -429,12 +429,14 @@ class TestWindowsApiResolverNativeBoundary(unittest.TestCase):
         self.mock_user32.GetClassNameW.side_effect = lambda h, buf, l: setattr(buf, "value", "SampleClass")
         self.mock_user32.GetForegroundWindow.return_value = 100
         self.mock_user32.SetForegroundWindow.return_value = 1
+        self.mock_kernel32 = MagicMock()
+        self.mock_kernel32.OpenProcess.return_value = 0
 
-        self.resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        self.resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
 
     def test_native_set_foreground_disabled_by_default(self):
         """Default resolver has allow_focus=False and fails closed without calling SetForegroundWindow."""
-        default_res = WindowsApiResolver(user32=self.mock_user32)
+        default_res = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
         res = default_res.set_foreground_window(100)
         self.assertFalse(res)
         self.mock_user32.SetForegroundWindow.assert_not_called()
@@ -506,7 +508,9 @@ class TestPipelineIntegrationWithWindowsResolver(unittest.TestCase):
         self.mock_user32.IsIconic.return_value = 0
         self.mock_user32.IsZoomed.return_value = 0
         self.mock_user32.IsHungAppWindow.return_value = 0
-        self.mock_user32.GetWindowThreadProcessId.return_value = 100
+        self.mock_user32.GetWindowThreadProcessId.side_effect = (
+            lambda h, ptr: ((setattr(ptr._obj, "value", 1010 if h == 101 else 2010) if (ptr and hasattr(ptr, "_obj")) else None) or 100)
+        )
         self.mock_user32.GetWindowTextLengthW.return_value = 64
         self.mock_user32.GetWindowTextW.side_effect = lambda h, buf, l: setattr(
             buf, "value", "Notepad" if h == 101 else "Calculator"
@@ -534,12 +538,31 @@ class TestPipelineIntegrationWithWindowsResolver(unittest.TestCase):
         self.mock_user32.GetForegroundWindow.side_effect = fake_get_fg
         self.mock_user32.SetForegroundWindow.side_effect = fake_set_fg
 
-        self.resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        self.mock_kernel32 = MagicMock()
+        self.mock_kernel32.OpenProcess.side_effect = (
+            lambda _acc, _inh, pid: 100 if pid == 1010 else (200 if pid == 2010 else 0)
+        )
+
+        def _fake_query_img(handle, _flags, buf, _plen):
+            if buf is None:
+                return 0
+            if handle == 100:
+                buf.value = r"C:\Windows\System32\notepad.exe"
+                return 1
+            if handle == 200:
+                buf.value = r"C:\Windows\System32\calc.exe"
+                return 1
+            return 0
+
+        self.mock_kernel32.QueryFullProcessImageNameW.side_effect = _fake_query_img
+        self.mock_kernel32.CloseHandle.return_value = 1
+
+        self.resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         self.engine = ArcEngine(window_resolver=self.resolver, allow_focus=True)
 
     def test_pipeline_focus_fails_closed_when_unauthorized(self):
         """Pipeline execution fails closed when WindowsApiResolver has default allow_focus=False."""
-        unauthorized_resolver = WindowsApiResolver(user32=self.mock_user32)
+        unauthorized_resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
         engine = ArcEngine(window_resolver=unauthorized_resolver, allow_focus=True)
         plan = Plan(
             intent=Intent(goal="focus notepad"),

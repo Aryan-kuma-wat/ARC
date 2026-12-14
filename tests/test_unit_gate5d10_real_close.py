@@ -150,7 +150,7 @@ class TestWindowCloseAction(BaseCloseActionTestSetup):
 
     def test_ambiguous_target_fails_closed(self):
         """Ambiguous target title fails closed and reports candidates."""
-        action = WindowCloseAction(target="Report", window_resolver=self.resolver)
+        action = WindowCloseAction(target="Report", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Ambiguous target", val_msg)
@@ -373,13 +373,15 @@ class TestWindowsApiResolverNativeCloseBoundary(unittest.TestCase):
         self.mock_user32 = MagicMock()
         self.mock_user32.IsWindow.return_value = 1
         self.mock_user32.PostMessageW.return_value = 1
+        self.mock_kernel32 = MagicMock()
+        self.mock_kernel32.OpenProcess.return_value = 0
 
     def tearDown(self):
         self._env_patch.stop()
 
     def test_real_close_disabled_by_default(self):
         """Close mutation is disabled by default (allow_close=False)."""
-        default_resolver = WindowsApiResolver(user32=self.mock_user32)
+        default_resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
         res = default_resolver.close_window(100)
         self.assertFalse(res)
         self.mock_user32.PostMessageW.assert_not_called()
@@ -389,21 +391,21 @@ class TestWindowsApiResolverNativeCloseBoundary(unittest.TestCase):
 
     def test_native_close_success_dispatches_wm_close(self):
         """Opted-in resolver executes PostMessageW(hwnd, 0x0010, 0, 0) (WM_CLOSE)."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_close=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_close=True)
         res = resolver.close_window(100)
         self.assertTrue(res)
         self.mock_user32.PostMessageW.assert_called_once_with(100, 0x0010, 0, 0)
 
     def test_native_close_api_failure_returns_false(self):
         """PostMessageW returning 0 reports failure."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_close=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_close=True)
         self.mock_user32.PostMessageW.return_value = 0
         res = resolver.close_window(100)
         self.assertFalse(res)
 
     def test_native_close_nonexistent_hwnd(self):
         """Nonexistent HWND fails closed."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_close=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_close=True)
         self.mock_user32.IsWindow.return_value = 0
         res = resolver.close_window(999)
         self.assertFalse(res)
@@ -411,7 +413,7 @@ class TestWindowsApiResolverNativeCloseBoundary(unittest.TestCase):
 
     def test_native_close_invalid_hwnds(self):
         """Invalid HWND values fail closed without native call."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_close=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_close=True)
         self.assertFalse(resolver.close_window(0))
         self.assertFalse(resolver.close_window(-1))
         self.assertFalse(resolver.close_window("invalid"))
@@ -419,14 +421,14 @@ class TestWindowsApiResolverNativeCloseBoundary(unittest.TestCase):
 
     def test_native_close_api_exception_fails_closed(self):
         """Exception during PostMessageW fails closed."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_close=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_close=True)
         self.mock_user32.PostMessageW.side_effect = RuntimeError("User32 crash")
         res = resolver.close_window(100)
         self.assertFalse(res)
 
     def test_no_process_termination_calls(self):
         """Verify no TerminateProcess or kill APIs exist on resolver."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_close=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_close=True)
         self.assertFalse(hasattr(resolver, "terminate_process"))
         self.assertFalse(hasattr(resolver, "kill_process"))
 

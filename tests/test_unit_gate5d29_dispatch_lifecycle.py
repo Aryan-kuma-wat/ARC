@@ -475,7 +475,7 @@ class TestGrantLifecycleStateMachine(BaseM5D29TestCase):
                 return orig_cw(hwnd)
 
             with patch.object(native_res, "close_window", side_effect=_capture_native_fail):
-                res = eng.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction("Untitled - Notepad", window_resolver=native_res)))
+                res = eng.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction("Untitled - Notepad", match_mode="title", window_resolver=native_res)))
                 self.assertEqual(res.status, ExecutionStatus.FAILED)
 
             user32.PostMessageW.assert_called_once_with(1001, 0x0010, 0, 0)
@@ -518,7 +518,7 @@ class TestCustomActionTrustBoundary(BaseM5D29TestCase):
                     sub_results.append(("safe", closer._close_app_window_safe("notepad")))
                     sub_results.append(("taskkill", closer._close_app_taskkill("notepad")))
                     sub_results.append(("app_act", AppCloseAction("notepad", closer).execute()[:2]))
-                    sub_results.append(("win_act_optin", WindowCloseAction("Untitled - Notepad", native_opt_in).execute()[:2]))
+                    sub_results.append(("win_act_optin", WindowCloseAction("Untitled - Notepad", native_opt_in, match_mode="title").execute()[:2]))
                     sub_results.append(("native_default", (native_default.close_window(1001), "default")))
                     return True, "harmless outer step", {}
                 def observe(self): return {}
@@ -649,7 +649,7 @@ class TestDirectDispatchCounters(BaseM5D29TestCase):
                 self.assertFalse(closer.close_app("notepad")[0])
                 self.assertFalse(closer._close_app_window_safe("notepad")[0])
                 self.assertFalse(closer._close_app_taskkill("notepad")[0])
-                self.assertFalse(WindowCloseAction("Untitled - Notepad", native_opt_in).execute()[0])
+                self.assertFalse(WindowCloseAction("Untitled - Notepad", native_opt_in, match_mode="title").execute()[0])
                 self.assertFalse(native_default.close_window(1001))
 
             with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
@@ -659,7 +659,7 @@ class TestDirectDispatchCounters(BaseM5D29TestCase):
                     ExecutionStatus.BLOCKED,
                 )
                 self.assertEqual(
-                    eng_f.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction("Untitled - Notepad", native_opt_in))).status,
+                    eng_f.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction("Untitled - Notepad", native_opt_in, match_mode="title"))).status,
                     ExecutionStatus.BLOCKED,
                 )
 

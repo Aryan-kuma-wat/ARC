@@ -72,6 +72,25 @@ class BaseNativeFocusTestFixture(unittest.TestCase):
         }
         self.current_fg_hwnd = 201
 
+        self.mock_kernel32 = MagicMock()
+        self.mock_kernel32.OpenProcess.side_effect = (
+            lambda _acc, _inh, pid: 100 if pid == 1001 else (200 if pid == 2001 else 0)
+        )
+
+        def _fake_query_img(handle, _flags, buf, _plen):
+            if buf is None:
+                return 0
+            if handle == 100:
+                buf.value = r"C:\Windows\System32\notepad.exe"
+                return 1
+            if handle == 200:
+                buf.value = r"C:\Windows\System32\calc.exe"
+                return 1
+            return 0
+
+        self.mock_kernel32.QueryFullProcessImageNameW.side_effect = _fake_query_img
+        self.mock_kernel32.CloseHandle.return_value = 1
+
     def _fake_get_pid(self, hwnd, ptr):
         info = self.windows.get(hwnd, {"pid": 0})
         if ptr:
@@ -103,13 +122,13 @@ class TestNativeFocusDefaultDenial(BaseNativeFocusTestFixture):
         self.assertFalse(resolver._allow_focus)
 
     def test_default_resolver_set_foreground_window_denied(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
         res = resolver.set_foreground_window(101)
         self.assertFalse(res)
         self.mock_user32.SetForegroundWindow.assert_not_called()
 
     def test_action_execution_fails_closed_without_opt_in(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
         action = WindowFocusAction(target="Notepad", window_resolver=resolver)
         valid, val_msg = action.validate()
         self.assertTrue(valid)
@@ -121,7 +140,7 @@ class TestNativeFocusDefaultDenial(BaseNativeFocusTestFixture):
         self.mock_user32.SetForegroundWindow.assert_not_called()
 
     def test_pipeline_fails_closed_under_default_configuration(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
         engine = ArcEngine(window_resolver=resolver)
         plan = Plan(
             intent=Intent(goal="focus notepad"),
@@ -141,17 +160,17 @@ class TestNativeFocusExplicitOptIn(BaseNativeFocusTestFixture):
     """Verify explicit allow_focus=True authorizes focus without enabling other operations."""
 
     def test_explicit_opt_in_enables_allow_focus(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         self.assertTrue(resolver._allow_focus)
 
     def test_explicit_opt_in_permits_set_foreground_dispatch(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         res = resolver.set_foreground_window(101)
         self.assertTrue(res)
         self.mock_user32.SetForegroundWindow.assert_called_once_with(101)
 
     def test_explicit_opt_in_does_not_enable_unrelated_flags(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         self.assertTrue(resolver._allow_focus)
         self.assertFalse(resolver._allow_minimize)
         self.assertFalse(resolver._allow_restore)
@@ -167,7 +186,7 @@ class TestNativeFocusExplicitOptIn(BaseNativeFocusTestFixture):
             return 1
 
         self.mock_user32.SetForegroundWindow.side_effect = fake_set_fg
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         action = WindowFocusAction(target="Notepad", window_resolver=resolver)
 
         valid, _ = action.validate()
@@ -187,7 +206,7 @@ class TestNativeFocusAuthorizationIsolation(BaseNativeFocusTestFixture):
     """Verify strict isolation across all seven native action permissions."""
 
     def test_all_seven_actions_disabled_by_default(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
         flags = [
             resolver._allow_focus,
             resolver._allow_minimize,
@@ -200,7 +219,7 @@ class TestNativeFocusAuthorizationIsolation(BaseNativeFocusTestFixture):
         self.assertTrue(all(f is False for f in flags))
 
     def test_enabling_focus_does_not_permit_other_mutations(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         self.assertFalse(resolver.minimize_window(101))
         self.assertFalse(resolver.restore_window(101))
         self.assertFalse(resolver.maximize_window(101))
@@ -223,7 +242,7 @@ class TestNativeFocusAuthorizationIsolation(BaseNativeFocusTestFixture):
         ]
         for name, kwargs in other_flags:
             with self.subTest(flag=name):
-                resolver = WindowsApiResolver(user32=self.mock_user32, **kwargs)
+                resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, **kwargs)
                 self.assertFalse(resolver._allow_focus, f"allow_focus leaked through {name}")
                 self.assertFalse(resolver.set_foreground_window(101))
                 self.mock_user32.SetForegroundWindow.assert_not_called()
@@ -237,14 +256,14 @@ class TestNativeFocusDispatchFailure(BaseNativeFocusTestFixture):
 
     def test_native_api_failure_returns_false(self):
         self.mock_user32.SetForegroundWindow.return_value = 0
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
 
         res = resolver.set_foreground_window(101)
         self.assertFalse(res)
 
     def test_action_reports_action_failed_on_api_rejection(self):
         self.mock_user32.SetForegroundWindow.return_value = 0
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         action = WindowFocusAction(target="Notepad", window_resolver=resolver)
 
         valid, _ = action.validate()
@@ -256,7 +275,7 @@ class TestNativeFocusDispatchFailure(BaseNativeFocusTestFixture):
 
     def test_native_api_exception_fails_closed(self):
         self.mock_user32.SetForegroundWindow.side_effect = RuntimeError("Access denied")
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
 
         res = resolver.set_foreground_window(101)
         self.assertFalse(res)
@@ -273,7 +292,7 @@ class TestNativeFocusFalseSuccessDetection(BaseNativeFocusTestFixture):
         self.mock_user32.SetForegroundWindow.return_value = 1
         self.current_fg_hwnd = 201
 
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         action = WindowFocusAction(target="Notepad", window_resolver=resolver)
 
         valid, _ = action.validate()
@@ -305,7 +324,7 @@ class TestNativeFocusTargetIdentity(BaseNativeFocusTestFixture):
     """Confirm M5D.19 HWND/PID identity contract remains intact under WindowsApiResolver."""
 
     def test_pid_change_between_validation_and_execution_fails_closed(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         action = WindowFocusAction(target="Notepad", window_resolver=resolver)
 
         valid, _ = action.validate()
@@ -321,7 +340,7 @@ class TestNativeFocusTargetIdentity(BaseNativeFocusTestFixture):
         self.mock_user32.SetForegroundWindow.assert_not_called()
 
     def test_target_disappearance_between_validation_and_execution_fails_closed(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         action = WindowFocusAction(target="Notepad", window_resolver=resolver)
 
         valid, _ = action.validate()
@@ -336,7 +355,7 @@ class TestNativeFocusTargetIdentity(BaseNativeFocusTestFixture):
         self.mock_user32.SetForegroundWindow.assert_not_called()
 
     def test_hwnd_reuse_with_same_title_and_different_pid_fails_closed(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         action = WindowFocusAction(target="Notepad", window_resolver=resolver)
 
         valid, _ = action.validate()
@@ -371,25 +390,25 @@ class TestNativeFocusConfigurationValidation(BaseNativeFocusTestFixture):
         ]
         for val in invalid_truthy:
             with self.subTest(val=val):
-                resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=val)
+                resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=val)
                 self.assertFalse(resolver._allow_focus, f"Invalid value {val!r} was coerced to True")
                 self.assertFalse(resolver.set_foreground_window(101))
                 self.mock_user32.SetForegroundWindow.assert_not_called()
 
     def test_none_value_does_not_enable_focus(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=None)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=None)
         self.assertFalse(resolver._allow_focus)
         self.assertFalse(resolver.set_foreground_window(101))
         self.mock_user32.SetForegroundWindow.assert_not_called()
 
     def test_false_boolean_strictly_disabled(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=False)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=False)
         self.assertFalse(resolver._allow_focus)
         self.assertFalse(resolver.set_foreground_window(101))
         self.mock_user32.SetForegroundWindow.assert_not_called()
 
     def test_true_boolean_strictly_enabled(self):
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         self.assertTrue(resolver._allow_focus)
         self.assertTrue(resolver.set_foreground_window(101))
         self.mock_user32.SetForegroundWindow.assert_called_once_with(101)
@@ -402,7 +421,7 @@ class TestNativeFocusDispatchCountAudit(BaseNativeFocusTestFixture):
     """Explicitly count User32 mutation attempts across unauthorized, authorized, and rejected states."""
 
     def test_zero_native_dispatches_across_all_unauthorized_attempts(self):
-        unauthorized_resolver = WindowsApiResolver(user32=self.mock_user32)
+        unauthorized_resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
 
         # 1. Direct API call on unauthorized resolver
         unauthorized_resolver.set_foreground_window(101)
@@ -423,7 +442,7 @@ class TestNativeFocusDispatchCountAudit(BaseNativeFocusTestFixture):
         )
 
     def test_exact_single_dispatch_for_valid_authorized_action(self):
-        authorized_resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        authorized_resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         action = WindowFocusAction(target="Notepad", window_resolver=authorized_resolver)
         action.validate()
         succ, _, _ = action.execute()
@@ -432,7 +451,7 @@ class TestNativeFocusDispatchCountAudit(BaseNativeFocusTestFixture):
         self.assertEqual(self.mock_user32.SetForegroundWindow.call_count, 1)
 
     def test_zero_native_dispatches_when_authorized_but_target_identity_invalid(self):
-        authorized_resolver = WindowsApiResolver(user32=self.mock_user32, allow_focus=True)
+        authorized_resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_focus=True)
         action = WindowFocusAction(target="Notepad", window_resolver=authorized_resolver)
         action.validate()
 

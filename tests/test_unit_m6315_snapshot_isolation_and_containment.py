@@ -159,12 +159,12 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
             # 1A. Step 2 validate swaps Step 1 from Focus to Minimize (allow_minimize=False)
             wr1 = self._make_desktop()
             ee1 = self._make_exec_engine(wr1, allow_focus=True, allow_minimize=False)
-            f1 = WindowFocusAction("Untitled - Notepad", window_resolver=wr1)
+            f1 = WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wr1)
             l1 = AppLaunchAction("notepad", app_resolver=app_res, executor=executor)
             plan1 = Plan(Intent("CHAIN"), [f1, l1])
             orig_v1 = l1.validate
             def swap_to_min():
-                plan1.actions[0] = WindowMinimizeAction("New Tab - Google Chrome", window_resolver=wr1)
+                plan1.actions[0] = WindowMinimizeAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr1)
                 return orig_v1()
             l1.validate = swap_to_min
             res1 = ee1.execute_plan(plan1)
@@ -174,12 +174,12 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
             # 1B. Step 2 validate swaps Step 1 from Focus to Close (even when allow_close=True)
             wr2 = self._make_desktop()
             ee2 = self._make_exec_engine(wr2, allow_focus=True, allow_close=True)
-            f2 = WindowFocusAction("Untitled - Notepad", window_resolver=wr2)
+            f2 = WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wr2)
             l2 = AppLaunchAction("notepad", app_resolver=app_res, executor=executor)
             plan2 = Plan(Intent("CHAIN"), [f2, l2])
             orig_v2 = l2.validate
             def swap_to_close():
-                plan2.actions[0] = WindowCloseAction("New Tab - Google Chrome", window_resolver=wr2)
+                plan2.actions[0] = WindowCloseAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr2)
                 return orig_v2()
             l2.validate = swap_to_close
             res2 = ee2.execute_plan(plan2)
@@ -188,7 +188,7 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
 
             # 1C. plan.actions reassignment, reorder, removal, and intent replacement during validate()
             mutations = (
-                ("reassign_list", lambda p, wr: setattr(p, "actions", [WindowMinimizeAction("New Tab - Google Chrome", wr)])),
+                ("reassign_list", lambda p, wr: setattr(p, "actions", [WindowMinimizeAction("New Tab - Google Chrome", wr, match_mode="title")])),
                 ("reorder", lambda p, wr: p.actions.reverse()),
                 ("remove_step", lambda p, wr: p.actions.pop()),
                 ("replace_intent", lambda p, wr: setattr(p, "intent", Intent("EXIT"))),
@@ -198,8 +198,8 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
                 with self.subTest(mutation=lbl):
                     wrm = self._make_desktop()
                     eem = self._make_exec_engine(wrm, allow_focus=True, allow_minimize=True, allow_move=True)
-                    fa = WindowFocusAction("Untitled - Notepad", window_resolver=wrm)
-                    mv = WindowMoveAction("Untitled - Notepad", 20, 20, window_resolver=wrm)
+                    fa = WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wrm)
+                    mv = WindowMoveAction("Untitled - Notepad", 20, 20, window_resolver=wrm, match_mode="title")
                     pm = Plan(Intent("CHAIN"), [fa, mv])
                     orig_mv_val = mv.validate
                     def _run_mut(m=mutator, p=pm, wr_arg=wrm, o=orig_mv_val):
@@ -225,8 +225,8 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
             # 2A. PID changes on HWND 202 between Step 1 and Step 2 -> Phase 2 rejects, zero close calls
             wr_pid = self._make_desktop()
             ee_pid = self._make_exec_engine(wr_pid, allow_focus=True, allow_close=True)
-            fa = WindowFocusAction("Untitled - Notepad", window_resolver=wr_pid)
-            wc = WindowCloseAction("New Tab - Google Chrome", window_resolver=wr_pid)
+            fa = WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wr_pid)
+            wc = WindowCloseAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr_pid)
             orig_fa_exec = fa.execute
             def swap_pid_after_step1():
                 out = orig_fa_exec()
@@ -244,8 +244,8 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
             # 2B. HWND recycling: HWND 202 removed and a new window with title 'New Tab - Google Chrome' on HWND 999 appears
             wr_rec = self._make_desktop()
             ee_rec = self._make_exec_engine(wr_rec, allow_focus=True, allow_close=True)
-            fa_rec = WindowFocusAction("Untitled - Notepad", window_resolver=wr_rec)
-            wc_rec = WindowCloseAction("New Tab - Google Chrome", window_resolver=wr_rec)
+            fa_rec = WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wr_rec)
+            wc_rec = WindowCloseAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr_rec)
             orig_rec_exec = fa_rec.execute
             def recycle_hwnd_after_step1():
                 out = orig_rec_exec()
@@ -262,7 +262,7 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
             self.assertEqual([c for c in wr_rec.mutating_calls if c[0] == "close"], [])
 
             # 2C. Direct validate() called twice must also never overwrite pinned HWND/PID
-            wc_direct = WindowCloseAction("New Tab - Google Chrome", window_resolver=wr_pid)
+            wc_direct = WindowCloseAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr_pid)
             self.assertTrue(wc_direct.validate()[0])
             self.assertEqual(wc_direct.validated_pid, 9999)
             wr_pid.add_window(WindowInfo(
@@ -512,7 +512,7 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
                     self.assertEqual(r.failure_category, FailureCategory.ACTION_VALIDATION_FAILED)
 
             # parameters = None
-            none_wc = WindowCloseAction("Untitled - Notepad", window_resolver=wr)
+            none_wc = WindowCloseAction("Untitled - Notepad", match_mode="title", window_resolver=wr)
             none_wc.parameters = None
             r_none = ee.execute_plan(Plan(Intent("CLOSE_WINDOW"), [none_wc]))
             self.assertEqual(r_none.status, ExecutionStatus.FAILED)
@@ -520,8 +520,8 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
             # Permission revoked between Step 1 and Step 2 -> structured FAILED, zero Step 2 close
             wr_perm = self._make_desktop()
             ee_perm = self._make_exec_engine(wr_perm, allow_focus=True, allow_close=True)
-            fa_p = WindowFocusAction("Untitled - Notepad", window_resolver=wr_perm)
-            wc_p = WindowCloseAction("New Tab - Google Chrome", window_resolver=wr_perm)
+            fa_p = WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wr_perm)
+            wc_p = WindowCloseAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr_perm)
             o_exec_p = fa_p.execute
             def revoke_mid():
                 out = o_exec_p()
@@ -536,8 +536,8 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
             # Controller mode enabled between Step 1 and Step 2 -> structured BLOCKED, zero Step 2 close
             wr_ctrl = self._make_desktop()
             ee_ctrl = self._make_exec_engine(wr_ctrl, allow_focus=True, allow_close=True)
-            fa_c = WindowFocusAction("Untitled - Notepad", window_resolver=wr_ctrl)
-            wc_c = WindowCloseAction("New Tab - Google Chrome", window_resolver=wr_ctrl)
+            fa_c = WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wr_ctrl)
+            wc_c = WindowCloseAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr_ctrl)
             o_exec_c = fa_c.execute
             def freeze_mid():
                 out = o_exec_c()
@@ -552,7 +552,7 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
             # Direct PermissionError from authorize_close_execution during dispatch preparation
             wr_pe = self._make_desktop()
             ee_pe = self._make_exec_engine(wr_pe, allow_focus=True, allow_close=True)
-            wc_pe = WindowCloseAction("New Tab - Google Chrome", window_resolver=wr_pe)
+            wc_pe = WindowCloseAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr_pe)
             with patch("execution_engine.authorize_close_execution", side_effect=PermissionError("HMAC grant denied")):
                 r_pe = ee_pe.execute_plan(Plan(Intent("CLOSE_WINDOW"), [wc_pe]))
             self.assertEqual(r_pe.status, ExecutionStatus.FAILED)

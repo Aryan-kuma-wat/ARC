@@ -330,7 +330,7 @@ class TestM637ContextualCloseFailClosed(unittest.TestCase):
 
         # 3. Direct WindowCloseAction still refuses without ExecutionEngine HMAC grant
         with patch.dict(os.environ, _clean_env(), clear=True):
-            wc = WindowCloseAction(target="New Tab - Google Chrome", window_resolver=wr)
+            wc = WindowCloseAction(target="New Tab - Google Chrome", window_resolver=wr, match_mode="title")
             self.assertTrue(wc.validate()[0])
             ok_d, _, data_d = wc.execute()
             self.assertFalse(ok_d)

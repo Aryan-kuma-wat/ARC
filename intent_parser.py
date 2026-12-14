@@ -269,8 +269,9 @@ class IntentParser:
             if self._is_tab_close_phrase(normalized) or is_tab_close_command(normalized):
                 return Intent(goal=self.INTENT_CLOSE_TAB, raw_command=raw_cmd)
 
-            # Targeted Window Management Grammars (M6.3 / M6.3.2): preserve bare/targetless rejections
-            window_intent = self._parse_window_intent(normalized, raw_cmd)
+            # Targeted Window Management Grammars (M6.3 / M6.3.2 / M6.3.20): preserve bare/targetless rejections
+            raw_clean = s.rstrip(".,;!? \t")
+            window_intent = self._parse_window_intent(normalized, raw_cmd, raw_clean=raw_clean)
             if window_intent is not None:
                 return window_intent
 
@@ -322,8 +323,27 @@ class IntentParser:
         if normalized == "close a window":
             return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
 
-        # Window close patterns with explicit window target (e.g. "close window notepad", "close notepad window", "close Window 10")
+        # Window close patterns with explicit window target (e.g. "close window notepad", "close notepad window", "close Window 10", 'close the window titled "..."')
         if normalized not in ("close window", "close the window", "close that window", "close this window", "close a window"):
+            raw_clean = s.rstrip(".,;!? \t")
+            m_close_explicit_title = re.match(
+                r"^close\s+((?:the\s+)?window\s+(?:titled|named)\s+.+)$",
+                re.sub(r"\s+", " ", raw_clean).strip(),
+                re.IGNORECASE,
+            )
+            if m_close_explicit_title:
+                matched_titled, explicit_title = self._extract_explicit_titled_target(m_close_explicit_title.group(1))
+                if matched_titled:
+                    if not explicit_title:
+                        return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
+                    return Intent(
+                        goal=self.INTENT_CLOSE_WINDOW,
+                        entities={"target": explicit_title},
+                        required_actions=["window_close"],
+                        raw_command=raw_cmd,
+                        match_mode="title",
+                    )
+
             collapsed = re.sub(r"\s+", " ", normalized).strip()
             m_close_prefix = re.match(r"^close\s+(window\s+.+)$", collapsed)
             m_close_the_prefix = re.match(r"^close\s+the\s+(window\s+.+)$", collapsed)
@@ -340,7 +360,7 @@ class IntentParser:
                     return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
                 if is_tab_reference_text(raw_close_target):
                     return Intent(goal=self.INTENT_CLOSE_TAB, raw_command=raw_cmd)
-                win_target = self._clean_window_target(raw_close_target)
+                win_target, win_mode = self._clean_window_target_with_mode(raw_close_target)
                 if not win_target:
                     return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
                 if win_target != "it":
@@ -349,6 +369,7 @@ class IntentParser:
                         entities={"target": win_target},
                         required_actions=["window_close"],
                         raw_command=raw_cmd,
+                        match_mode=win_mode,
                     )
 
         # Check for split particle close pattern (e.g. "shut it down", "shut calculator down")
@@ -584,6 +605,57 @@ class IntentParser:
                 return True
         return False
 
+    @classmethod
+    def _extract_explicit_titled_target(cls, raw_clause: str) -> Tuple[bool, str]:
+        """
+        Recognize explicit `(the )?window (titled|named) <title>` syntax.
+        Returns (matched_explicit_grammar, cleaned_title_or_empty_if_rejected).
+        """
+        if not isinstance(raw_clause, str):
+            return False, ""
+        clause = re.sub(r"\s+", " ", raw_clause.strip())
+        m = re.match(r"^(?:the\s+)?window\s+(?:titled|named)\s+(.+)$", clause, re.IGNORECASE)
+        if not m:
+            return False, ""
+        inner = m.group(1).strip()
+        if len(inner) >= 2 and ((inner[0] == '"' and inner[-1] == '"') or (inner[0] == "'" and inner[-1] == "'")):
+            inner = inner[1:-1].strip()
+        inner = re.sub(r"\s+", " ", inner).strip()
+        generic_placeholders = {
+            "", "window", "a window", "an window", "the window",
+            "this window", "that window",
+            "a", "an", "the", "this", "that",
+        }
+        if (
+            not inner
+            or inner.lower() in generic_placeholders
+            or is_positional_or_relational_window_target(inner)
+            or inner.isdigit()
+            or is_raw_numeric_window_target(inner)
+            or is_tab_reference_text(inner)
+            or cls._is_tab_reference(inner)
+        ):
+            return True, ""
+        return True, inner
+
+    @classmethod
+    def _clean_window_target_with_mode(cls, raw_target: str, raw_original: Optional[str] = None) -> Tuple[str, str]:
+        """Normalize a window target and return (target, match_mode) where match_mode is 'process' or 'title'."""
+        if raw_original is not None:
+            matched_titled, explicit_title = cls._extract_explicit_titled_target(raw_original)
+            if matched_titled:
+                return explicit_title, "title"
+        matched_titled, explicit_title = cls._extract_explicit_titled_target(raw_target)
+        if matched_titled:
+            return explicit_title, "title"
+
+        t = cls._clean_window_target(raw_target)
+        if not t:
+            return "", "process"
+        if re.match(r"^window\s+#?\d+(?:\s+-\s+.+)?$", t, re.IGNORECASE):
+            return t, "title"
+        return t, "process"
+
     @staticmethod
     def _clean_window_target(raw_target: str) -> str:
         """Normalize an extracted window target phrase and reject generic placeholders before stripping."""
@@ -634,8 +706,9 @@ class IntentParser:
             return ""
         return t
 
-    def _parse_window_intent(self, normalized: str, raw_cmd: str) -> Optional[Intent]:
+    def _parse_window_intent(self, normalized: str, raw_cmd: str, raw_clean: Optional[str] = None) -> Optional[Intent]:
         """Parse strict natural-language window commands with explicit targets and bounded types."""
+        raw_src = raw_clean if raw_clean is not None else normalized
         abstract_restore_targets = {
             "workspace", "my workspace", "dev environment", "development environment",
             "environment", "system", "session", "project", "everything", "all",
@@ -647,11 +720,24 @@ class IntentParser:
             return Intent(goal=self.INTENT_MINIMIZE, raw_command=raw_cmd)
         if normalized.startswith("minimize "):
             m_min = re.match(r"^minimize\s+(.+?)$", normalized)
+            m_min_raw = re.match(r"^minimize\s+(.+?)$", raw_src, re.IGNORECASE)
             if m_min:
                 raw_min_arg = m_min.group(1).strip()
+                raw_min_orig = m_min_raw.group(1).strip() if m_min_raw else raw_min_arg
+                matched_titled, explicit_title = self._extract_explicit_titled_target(raw_min_orig)
+                if matched_titled:
+                    if not explicit_title:
+                        return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
+                    return Intent(
+                        goal=self.INTENT_MINIMIZE_WINDOW,
+                        entities={"target": explicit_title},
+                        required_actions=["window_minimize"],
+                        raw_command=raw_cmd,
+                        match_mode="title",
+                    )
                 if raw_min_arg.isdigit() or is_positional_or_relational_window_target(raw_min_arg):
                     return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
-                target = self._clean_window_target(raw_min_arg)
+                target, win_mode = self._clean_window_target_with_mode(raw_min_arg)
                 if not target:
                     return Intent(goal=self.INTENT_MINIMIZE, raw_command=raw_cmd)
                 if re.search(r"\b(?:fullscreen|full\s+screen|maximize)\b", raw_min_arg):
@@ -661,6 +747,7 @@ class IntentParser:
                     entities={"target": target},
                     required_actions=["window_minimize"],
                     raw_command=raw_cmd,
+                    match_mode=win_mode,
                 )
 
         # 2. MAXIMIZE (explicit prefix or bare fullscreen only; never hijack other verbs)
@@ -668,11 +755,24 @@ class IntentParser:
             return Intent(goal=self.INTENT_MAXIMIZE, raw_command=raw_cmd)
         if normalized.startswith("maximize "):
             m_max = re.match(r"^maximize\s+(.+?)$", normalized)
+            m_max_raw = re.match(r"^maximize\s+(.+?)$", raw_src, re.IGNORECASE)
             if m_max:
                 raw_max_arg = m_max.group(1).strip()
+                raw_max_orig = m_max_raw.group(1).strip() if m_max_raw else raw_max_arg
+                matched_titled, explicit_title = self._extract_explicit_titled_target(raw_max_orig)
+                if matched_titled:
+                    if not explicit_title:
+                        return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
+                    return Intent(
+                        goal=self.INTENT_MAXIMIZE_WINDOW,
+                        entities={"target": explicit_title},
+                        required_actions=["window_maximize"],
+                        raw_command=raw_cmd,
+                        match_mode="title",
+                    )
                 if raw_max_arg.isdigit() or is_positional_or_relational_window_target(raw_max_arg):
                     return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
-                target = self._clean_window_target(raw_max_arg)
+                target, win_mode = self._clean_window_target_with_mode(raw_max_arg)
                 if not target:
                     return Intent(goal=self.INTENT_MAXIMIZE, raw_command=raw_cmd)
                 if re.search(r"\b(?:minimize)\b", raw_max_arg):
@@ -682,6 +782,7 @@ class IntentParser:
                     entities={"target": target},
                     required_actions=["window_maximize"],
                     raw_command=raw_cmd,
+                    match_mode=win_mode,
                 )
 
         # 3. FOCUS / SWITCH TO / ACTIVATE WINDOW (preserve bare 'activate')
@@ -698,9 +799,26 @@ class IntentParser:
             or re.match(r"^activate\s+(?:the\s+)?(window\s+.+?)$", normalized)
         )
         if m_focus:
+            m_focus_raw = (
+                re.match(r"^focus\s+(?:on\s+)?(.+?)$", raw_src, re.IGNORECASE)
+                or re.match(r"^switch\s+to\s+(.+?)$", raw_src, re.IGNORECASE)
+                or re.match(r"^activate\s+(?:the\s+)?(window\s+.+?)$", raw_src, re.IGNORECASE)
+            )
+            raw_focus_orig = m_focus_raw.group(1) if m_focus_raw else m_focus.group(1)
+            matched_titled, explicit_title = self._extract_explicit_titled_target(raw_focus_orig)
+            if matched_titled:
+                if not explicit_title:
+                    return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
+                return Intent(
+                    goal=self.INTENT_FOCUS_WINDOW,
+                    entities={"target": explicit_title},
+                    required_actions=["window_focus"],
+                    raw_command=raw_cmd,
+                    match_mode="title",
+                )
             if conflicting_window_modifiers.search(m_focus.group(1)):
                 return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
-            target = self._clean_window_target(m_focus.group(1))
+            target, win_mode = self._clean_window_target_with_mode(m_focus.group(1))
             if not target:
                 return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
             return Intent(
@@ -708,6 +826,7 @@ class IntentParser:
                 entities={"target": target},
                 required_actions=["window_focus"],
                 raw_command=raw_cmd,
+                match_mode=win_mode,
             )
 
         # 4. RESTORE WINDOW (keep abstract 'restore workspace/dev environment' for Reasoner)
@@ -716,11 +835,24 @@ class IntentParser:
         m_restore = re.match(r"^restore\s+(.+?)$", normalized)
         if m_restore:
             raw_arg = m_restore.group(1).strip()
+            m_restore_raw = re.match(r"^restore\s+(.+?)$", raw_src, re.IGNORECASE)
+            raw_arg_orig = m_restore_raw.group(1).strip() if m_restore_raw else raw_arg
+            matched_titled, explicit_title = self._extract_explicit_titled_target(raw_arg_orig)
+            if matched_titled:
+                if not explicit_title:
+                    return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
+                return Intent(
+                    goal=self.INTENT_RESTORE_WINDOW,
+                    entities={"target": explicit_title},
+                    required_actions=["window_restore"],
+                    raw_command=raw_cmd,
+                    match_mode="title",
+                )
             if raw_arg in abstract_restore_targets:
                 return None
             if conflicting_window_modifiers.search(raw_arg):
                 return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
-            target = self._clean_window_target(raw_arg)
+            target, win_mode = self._clean_window_target_with_mode(raw_arg)
             if target in abstract_restore_targets:
                 return None
             if not target:
@@ -730,6 +862,7 @@ class IntentParser:
                 entities={"target": target},
                 required_actions=["window_restore"],
                 raw_command=raw_cmd,
+                match_mode=win_mode,
             )
 
         # 5. MOVE WINDOW (requires explicit bounded integer x, y)
@@ -739,8 +872,10 @@ class IntentParser:
                 normalized,
             )
             if m_move:
+                m_move_raw = re.match(r"^move\s+(.+?)\s+to\s+(-?\d+)\s+(-?\d+)$", raw_src, re.IGNORECASE)
+                raw_move_orig = m_move_raw.group(1) if m_move_raw else m_move.group(1)
                 x_val, y_val = int(m_move.group(2)), int(m_move.group(3))
-                target = self._clean_window_target(m_move.group(1))
+                target, win_mode = self._clean_window_target_with_mode(m_move.group(1), raw_original=raw_move_orig)
                 if target and abs(x_val) <= 100_000 and abs(y_val) <= 100_000:
                     return Intent(
                         goal=self.INTENT_MOVE_WINDOW,
@@ -751,6 +886,7 @@ class IntentParser:
                         },
                         required_actions=["window_move"],
                         raw_command=raw_cmd,
+                        match_mode=win_mode,
                     )
             return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
 
@@ -761,8 +897,14 @@ class IntentParser:
                 normalized,
             )
             if m_resize:
+                m_resize_raw = re.match(
+                    r"^resize\s+(.+?)\s+to\s+(-?\d+)\s*(?:x|by|\s+)\s*(-?\d+)$",
+                    raw_src,
+                    re.IGNORECASE,
+                )
+                raw_resize_orig = m_resize_raw.group(1) if m_resize_raw else m_resize.group(1)
                 w_val, h_val = int(m_resize.group(2)), int(m_resize.group(3))
-                target = self._clean_window_target(m_resize.group(1))
+                target, win_mode = self._clean_window_target_with_mode(m_resize.group(1), raw_original=raw_resize_orig)
                 if target and 1 <= w_val <= 50_000 and 1 <= h_val <= 50_000:
                     return Intent(
                         goal=self.INTENT_RESIZE_WINDOW,
@@ -773,6 +915,7 @@ class IntentParser:
                         },
                         required_actions=["window_resize"],
                         raw_command=raw_cmd,
+                        match_mode=win_mode,
                     )
             return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
 

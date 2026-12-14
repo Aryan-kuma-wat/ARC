@@ -384,7 +384,7 @@ class TestDirectCloseExecutionBoundary(BaseGate5D27TestCase):
                 self.assertIn("development", msg.lower())
 
             # WindowCloseAction direct
-            ok_w, msg_w, data_w = WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver).execute()
+            ok_w, msg_w, data_w = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver).execute()
             self.assertFalse(ok_w)
             self.assertEqual(data_w.get("status"), "SAFETY_BLOCKED")
 
@@ -422,7 +422,7 @@ class TestWindowCloseDirectBoundary(BaseGate5D27TestCase):
         with patch.dict(os.environ, _make_clean_env(), clear=True):
             user32, kernel32 = _make_native_mocks()
             native_resolver = WindowsApiResolver(user32=user32, kernel32=kernel32, allow_close=True)
-            act = WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver)
+            act = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver)
             self.assertTrue(act.validate()[0])
 
             succ, _, data = act.execute()
@@ -442,7 +442,7 @@ class TestWindowCloseDirectBoundary(BaseGate5D27TestCase):
                 action_registry=self.registry,
                 allow_close=True,
             )
-            act = WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver)
+            act = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver)
             res = engine.execute_plan(_make_plan("CLOSE_WINDOW", act))
 
             self.assertEqual(res.status, ExecutionStatus.FAILED)
@@ -454,7 +454,7 @@ class TestWindowCloseDirectBoundary(BaseGate5D27TestCase):
         with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
             user32, kernel32 = _make_native_mocks()
             native_resolver = WindowsApiResolver(user32=user32, kernel32=kernel32, allow_close=True)
-            act = WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver)
+            act = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver)
 
             self.assertFalse(act.validate()[0])
             succ, msg, data = act.execute()
@@ -479,11 +479,11 @@ class TestWindowCloseDirectBoundary(BaseGate5D27TestCase):
             self.assertFalse(hidden_native.close_window(1002))
 
             # Direct action execute fails closed without PostMessageW
-            WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver).execute()
+            WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver).execute()
 
             # Engine with allow_close=False fails closed without PostMessageW
             eng_denied = self._make_exec_engine(window_resolver=native_resolver, allow_close=False)
-            eng_denied.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver)))
+            eng_denied.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver)))
 
             user32.PostMessageW.assert_not_called()
             user32_h.PostMessageW.assert_not_called()
@@ -749,17 +749,17 @@ class TestIntegrityAndZeroUnauthorizedMutation(BaseGate5D27TestCase):
                 closer._close_app_taskkill("notepad")
                 # Direct actions
                 AppCloseAction(app_name="notepad", app_closer=closer).execute()
-                WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver).execute()
+                WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver).execute()
                 # Unauthorized engine
                 eng = self._make_exec_engine(window_resolver=native_resolver, allow_close=False)
                 eng.execute_plan(_make_plan("CLOSE_APP", AppCloseAction(app_name="notepad", app_closer=closer)))
-                eng.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver)))
+                eng.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver)))
 
             with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
                 # Frozen engine even with allow_close=True
                 eng_f = self._make_exec_engine(window_resolver=native_resolver, allow_close=True)
                 eng_f.execute_plan(_make_plan("CLOSE_APP", AppCloseAction(app_name="notepad", app_closer=closer)))
-                eng_f.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver)))
+                eng_f.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver)))
 
             mock_win32.SetForegroundWindow.assert_not_called()
             mock_pyauto.hotkey.assert_not_called()

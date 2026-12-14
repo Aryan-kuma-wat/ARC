@@ -129,20 +129,22 @@ def window_matches_target(
     window: WindowInfo,
     target: str,
     resolved_proc_name: Optional[str] = None,
+    match_mode: str = "process",
 ) -> bool:
     """
-    Match a WindowInfo against `target` strictly by process identity (when target
-    resolves via the process/alias table) or by whole-word title tokens.
-    Never matches raw substrings or positional/relational words.
+    Match a WindowInfo against `target` strictly by process identity (`match_mode='process'`)
+    or explicit title matching (`match_mode='title'`, exact or whole-word title tokens).
+    Never matches raw substrings or positional/relational words, and never falls back to
+    title matching in 'process' mode.
     """
+    if match_mode not in ("process", "title"):
+        return False
     if not isinstance(target, str) or not target.strip():
         return False
     target_clean = re.sub(r"\s+", " ", target.strip())
     target_low = target_clean.lower()
     if is_positional_or_relational_window_target(target_clean):
         return False
-
-    expected_proc = _resolve_process_name(target_clean)
 
     proc_cand = resolved_proc_name
     if not isinstance(proc_cand, str) or not proc_cand.strip():
@@ -155,7 +157,10 @@ def window_matches_target(
         if win_proc_base == "code.exe" or "code" in tokenize_window_text(window.title or ""):
             return False
 
-    if expected_proc is not None:
+    if match_mode == "process":
+        expected_proc = _resolve_process_name(target_clean)
+        if expected_proc is None:
+            return False
         expected_proc_low = expected_proc.lower()
         if win_proc_base is not None:
             return win_proc_base == expected_proc_low
@@ -164,6 +169,7 @@ def window_matches_target(
             caption_proc = _resolve_process_name(app_part)
             if caption_proc is not None:
                 return caption_proc.lower() == expected_proc_low
+        return False
 
     title_clean = re.sub(r"\s+", " ", (window.title or "").strip()).lower()
     if not title_clean:
@@ -1172,8 +1178,11 @@ class BaseWindowAction(Action, ABC):
         window_resolver: Optional[IWindowResolver] = None,
         risk_level: RiskLevel = RiskLevel.LOW,
         foreground_identity: Optional[EphemeralForegroundIdentity] = None,
+        match_mode: str = "process",
     ):
         super().__init__(name=name, parameters={"target": target}, risk_level=risk_level)
+        if match_mode not in ("process", "title"):
+            raise ValueError(f"{name} match_mode must be 'process' or 'title', got {match_mode!r}.")
         self.window_resolver: IWindowResolver = require_window_resolver(window_resolver, component_name=name)
         if foreground_identity is not None:
             ok_fg_obj, fg_obj_msg = validate_foreground_identity_object(foreground_identity)
@@ -1183,6 +1192,8 @@ class BaseWindowAction(Action, ABC):
                 )
         self._foreground_identity: Optional[EphemeralForegroundIdentity] = foreground_identity
         self._initial_foreground_identity: Optional[EphemeralForegroundIdentity] = foreground_identity
+        self._match_mode: str = match_mode
+        self._constructed_match_mode: str = match_mode
         self._constructed_target: Any = target
         self.resolved_hwnd: Optional[int] = None
         self.validated_pid: Optional[int] = None
@@ -1440,6 +1451,8 @@ class BaseWindowAction(Action, ABC):
             return False, p_msg, None, None
         if target != safe_target:
             return False, f"{self.name} target mismatch.", None, None
+        if getattr(self, "_match_mode", "process") != self._constructed_match_mode or self._constructed_match_mode not in ("process", "title"):
+            return False, f"{self.name} match_mode was modified or invalid.", None, None
 
         if self.foreground_identity is not None or self._initial_foreground_identity is not None:
             ok, msg, hwnd, target_info, _ = self._validate_foreground_binding(was_validated=False, target=safe_target)
@@ -1455,7 +1468,7 @@ class BaseWindowAction(Action, ABC):
                 self.validated_title = target_info.title
             self._validation_seal = _compute_validation_seal(
                 self,
-                (safe_target, self.resolved_hwnd, self.validated_pid, self.validated_title, id(self.window_resolver), id(self.foreground_identity)),
+                (safe_target, self.resolved_hwnd, self.validated_pid, self.validated_title, id(self.window_resolver), id(self.foreground_identity), self._constructed_match_mode),
             )
             return True, "Validation successful.", hwnd, target_info
 
@@ -1483,7 +1496,7 @@ class BaseWindowAction(Action, ABC):
             self.validated_title = target_info.title
         self._validation_seal = _compute_validation_seal(
             self,
-            (safe_target, self.resolved_hwnd, self.validated_pid, self.validated_title, id(self.window_resolver), id(self.foreground_identity)),
+            (safe_target, self.resolved_hwnd, self.validated_pid, self.validated_title, id(self.window_resolver), id(self.foreground_identity), self._constructed_match_mode),
         )
         return True, "Validation successful.", hwnd, target_info
 
@@ -1496,12 +1509,14 @@ class BaseWindowAction(Action, ABC):
             return False, p_msg, None, None, {"status": "INVALID_TARGET", "target": target if isinstance(target, str) else ""}
         if target != safe_target:
             return False, f"{self.name} target mismatch.", None, None, {"status": "INVALID_TARGET", "target": safe_target}
+        if getattr(self, "_match_mode", "process") != self._constructed_match_mode or self._constructed_match_mode not in ("process", "title"):
+            return False, f"{self.name} match_mode was modified or invalid.", None, None, {"status": "INVALID_TARGET", "target": safe_target}
 
         was_validated = (self.resolved_hwnd is not None)
         if was_validated:
             if not _verify_validation_seal(
                 self,
-                (safe_target, self.resolved_hwnd, self.validated_pid, self.validated_title, id(self.window_resolver), id(self.foreground_identity)),
+                (safe_target, self.resolved_hwnd, self.validated_pid, self.validated_title, id(self.window_resolver), id(self.foreground_identity), self._constructed_match_mode),
             ):
                 return False, f"{self.name} validation integrity seal missing or invalid.", None, None, {
                     "status": "INVALID_VALIDATION_SEAL", "target": safe_target
@@ -1596,6 +1611,7 @@ class BaseWindowAction(Action, ABC):
             return True, "Target resolved by HWND.", hwnd, None, [hwnd]
 
         matches: List[WindowInfo] = []
+        mode = self._constructed_match_mode if getattr(self, "_match_mode", "process") == self._constructed_match_mode else "process"
         for win in windows_list:
             ok_proc, proc_val, proc_msg, _ = self._safe_resolver_call(
                 "get_process_name", lambda w=win: self.window_resolver.get_process_name(w)
@@ -1603,7 +1619,7 @@ class BaseWindowAction(Action, ABC):
             if not ok_proc:
                 return False, proc_msg or "Resolver failure.", None, "RESOLVER_ERROR", []
             resolved_proc = proc_val if isinstance(proc_val, str) and proc_val.strip() else None
-            if window_matches_target(win, target_clean, resolved_proc_name=resolved_proc):
+            if window_matches_target(win, target_clean, resolved_proc_name=resolved_proc, match_mode=mode):
                 matches.append(win)
 
         if not matches:
@@ -1645,6 +1661,7 @@ class WindowFocusAction(BaseWindowAction):
         target: str,
         window_resolver: Optional[IWindowResolver] = None,
         foreground_identity: Optional[EphemeralForegroundIdentity] = None,
+        match_mode: str = "process",
     ):
         super().__init__(
             name="WindowFocus",
@@ -1652,6 +1669,7 @@ class WindowFocusAction(BaseWindowAction):
             window_resolver=window_resolver,
             risk_level=RiskLevel.LOW,
             foreground_identity=foreground_identity,
+            match_mode=match_mode,
         )
 
     def validate(self) -> Tuple[bool, str]:
@@ -1742,6 +1760,7 @@ class WindowMinimizeAction(BaseWindowAction):
         target: str,
         window_resolver: Optional[IWindowResolver] = None,
         foreground_identity: Optional[EphemeralForegroundIdentity] = None,
+        match_mode: str = "process",
     ):
         super().__init__(
             name="WindowMinimize",
@@ -1749,6 +1768,7 @@ class WindowMinimizeAction(BaseWindowAction):
             window_resolver=window_resolver,
             risk_level=RiskLevel.LOW,
             foreground_identity=foreground_identity,
+            match_mode=match_mode,
         )
 
     def validate(self) -> Tuple[bool, str]:
@@ -1830,6 +1850,7 @@ class WindowMaximizeAction(BaseWindowAction):
         target: str,
         window_resolver: Optional[IWindowResolver] = None,
         foreground_identity: Optional[EphemeralForegroundIdentity] = None,
+        match_mode: str = "process",
     ):
         super().__init__(
             name="WindowMaximize",
@@ -1837,6 +1858,7 @@ class WindowMaximizeAction(BaseWindowAction):
             window_resolver=window_resolver,
             risk_level=RiskLevel.LOW,
             foreground_identity=foreground_identity,
+            match_mode=match_mode,
         )
 
     def validate(self) -> Tuple[bool, str]:
@@ -1918,6 +1940,7 @@ class WindowRestoreAction(BaseWindowAction):
         target: str,
         window_resolver: Optional[IWindowResolver] = None,
         foreground_identity: Optional[EphemeralForegroundIdentity] = None,
+        match_mode: str = "process",
     ):
         super().__init__(
             name="WindowRestore",
@@ -1925,6 +1948,7 @@ class WindowRestoreAction(BaseWindowAction):
             window_resolver=window_resolver,
             risk_level=RiskLevel.LOW,
             foreground_identity=foreground_identity,
+            match_mode=match_mode,
         )
 
     def validate(self) -> Tuple[bool, str]:
@@ -2029,6 +2053,7 @@ class WindowCloseAction(BaseWindowAction):
         target: str,
         window_resolver: Optional[IWindowResolver] = None,
         foreground_identity: Optional[EphemeralForegroundIdentity] = None,
+        match_mode: str = "process",
     ):
         super().__init__(
             name="WindowClose",
@@ -2036,6 +2061,7 @@ class WindowCloseAction(BaseWindowAction):
             window_resolver=window_resolver,
             risk_level=RiskLevel.LOW,
             foreground_identity=foreground_identity,
+            match_mode=match_mode,
         )
 
     def validate(self) -> Tuple[bool, str]:
@@ -2173,6 +2199,7 @@ class WindowMoveAction(BaseWindowAction):
         y: Any = None,
         window_resolver: Optional[IWindowResolver] = None,
         foreground_identity: Optional[EphemeralForegroundIdentity] = None,
+        match_mode: str = "process",
     ):
         super().__init__(
             name="WindowMove",
@@ -2180,6 +2207,7 @@ class WindowMoveAction(BaseWindowAction):
             window_resolver=window_resolver,
             risk_level=RiskLevel.LOW,
             foreground_identity=foreground_identity,
+            match_mode=match_mode,
         )
         self.parameters["x"] = x
         self.parameters["y"] = y
@@ -2315,6 +2343,7 @@ class WindowResizeAction(BaseWindowAction):
         height: Any = None,
         window_resolver: Optional[IWindowResolver] = None,
         foreground_identity: Optional[EphemeralForegroundIdentity] = None,
+        match_mode: str = "process",
     ):
         super().__init__(
             name="WindowResize",
@@ -2322,6 +2351,7 @@ class WindowResizeAction(BaseWindowAction):
             window_resolver=window_resolver,
             risk_level=RiskLevel.LOW,
             foreground_identity=foreground_identity,
+            match_mode=match_mode,
         )
         self.parameters["width"] = width
         self.parameters["height"] = height

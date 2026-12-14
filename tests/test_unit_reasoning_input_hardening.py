@@ -7,9 +7,13 @@ Covers:
 """
 
 import json
+import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
+from app_resolver import AppResolver
 from models import (
     Context,
     Intent,
@@ -39,6 +43,39 @@ class DummyTransport(ReasoningTransport):
     def send(self, payload: dict) -> str:
         self.send_call_count += 1
         return self.response_text
+
+
+def _make_hermetic_engine(testcase: unittest.TestCase, **engine_kwargs) -> ArcEngine:
+    tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_rih_")
+    testcase.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+    for name in ("notepad.exe", "calc.exe", "cmd.exe", "chrome.exe", "msedge.exe", "Code.exe", "WINWORD.EXE"):
+        with open(os.path.join(tmp_dir, name), "wb") as f:
+            f.write(b"MZ")
+    resolver = AppResolver(
+        trusted_roots=(tmp_dir,),
+        app_index={
+            "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            "calc": os.path.join(tmp_dir, "calc.exe"),
+            "calculator": os.path.join(tmp_dir, "calc.exe"),
+            "cmd": os.path.join(tmp_dir, "cmd.exe"),
+            "command prompt": os.path.join(tmp_dir, "cmd.exe"),
+            "chrome": os.path.join(tmp_dir, "chrome.exe"),
+            "google chrome": os.path.join(tmp_dir, "chrome.exe"),
+            "edge": os.path.join(tmp_dir, "msedge.exe"),
+            "visual studio code": os.path.join(tmp_dir, "Code.exe"),
+            "word": os.path.join(tmp_dir, "WINWORD.EXE"),
+            "microsoft word": os.path.join(tmp_dir, "WINWORD.EXE"),
+        },
+        start_menu_roots=[],
+        install_roots=[],
+        path_dirs=[],
+        uwp_index={},
+        enable_execution_alias=False,
+    )
+    engine = ArcEngine(**engine_kwargs)
+    engine.app_resolver = resolver
+    engine.planner.app_resolver = resolver
+    return engine
 
 
 class TestReasoningResponseSizeLimit(unittest.TestCase):
@@ -242,7 +279,7 @@ class TestEntityAmbiguityAndResolution(unittest.TestCase):
     # Case 9: Non-existent or invalid filesystem target
     def test_case9_nonexistent_or_invalid_target_fails_preflight(self):
         """Verify that an invalid or non-existent file path proposed by reasoner fails preflight validation."""
-        engine = ArcEngine()
+        engine = _make_hermetic_engine(self)
         engine.process_command("start")
 
         # Propose opening a non-existent file
@@ -278,7 +315,7 @@ class TestEngineReasoningInputHardeningIntegration(unittest.TestCase):
     """Integration tests verifying ArcEngine boundary protection against reasoning inputs."""
 
     def setUp(self):
-        self.engine = ArcEngine()
+        self.engine = _make_hermetic_engine(self)
         self.engine.process_command("start")
 
     @patch("executor.Executor.execute_app")
@@ -386,7 +423,7 @@ class TestTargetIntegrityReconciliation(unittest.TestCase):
     """
 
     def setUp(self):
-        self.engine = ArcEngine()
+        self.engine = _make_hermetic_engine(self)
         self.engine.process_command("start")
 
     @patch("executor.Executor.execute_app")
@@ -444,7 +481,7 @@ class TestTargetIntegrityReconciliation(unittest.TestCase):
         self.engine.reasoner.transport = DummyTransport(response_text=proposal_json)
 
         # In controller/dev mode close actions are safety-frozen; temporarily disable controller_mode for logic test
-        engine = ArcEngine(reasoner=self.engine.reasoner, allow_close=True)
+        engine = _make_hermetic_engine(self, reasoner=self.engine.reasoner, allow_close=True)
         engine.state = ArcEngine.STATE_ACTIVE
         engine.context_store.get_context().active_app = "notepad"
         engine.controller_mode = False
@@ -572,7 +609,7 @@ class TestExplicitTargetIntegrity(unittest.TestCase):
     """Explicit user targets must remain authoritative regardless of registration or install status."""
 
     def setUp(self):
-        self.engine = ArcEngine()
+        self.engine = _make_hermetic_engine(self)
         self.engine.process_command("start")
 
     @patch("executor.Executor.execute_app")
@@ -659,7 +696,7 @@ class TestCaseCategoryConstrainedReasoning(unittest.TestCase):
     """Category requests (Mode C1) must be deterministically constrained to compatible applications."""
 
     def setUp(self):
-        self.engine = ArcEngine()
+        self.engine = _make_hermetic_engine(self)
         self.engine.process_command("start")
 
     @patch("executor.Executor.execute_app")
@@ -806,7 +843,7 @@ class TestFileIdentityAndMatching(unittest.TestCase):
     """File target comparisons must enforce directory and drive boundaries."""
 
     def setUp(self):
-        self.engine = ArcEngine()
+        self.engine = _make_hermetic_engine(self)
 
     def test_file_same_basename_different_directories_rejected(self):
         """C:\\safe\\file.txt vs C:\\conf\\file.txt must NOT match."""
@@ -834,7 +871,7 @@ class TestContextualIntentModeA(unittest.TestCase):
 
     def setUp(self):
         self.resolver = ContextResolver()
-        self.engine = ArcEngine()
+        self.engine = _make_hermetic_engine(self)
         self.engine.process_command("start")
 
     def test_contextual_phrases_classified_as_mode_a(self):
@@ -900,7 +937,7 @@ class TestWebsiteIdentityAndMatching(unittest.TestCase):
     """Website target comparisons using urllib.parse."""
 
     def setUp(self):
-        self.engine = ArcEngine()
+        self.engine = _make_hermetic_engine(self)
 
     def test_website_same_domain_with_path_matches(self):
         """google.com vs https://www.google.com/search matches (same domain)."""
@@ -944,7 +981,7 @@ class TestCompoundChainPreflightTargetIntegrity(unittest.TestCase):
     """In multi-step chains, any preflight failure at step 2 must prevent step 1 from executing."""
 
     def setUp(self):
-        self.engine = ArcEngine()
+        self.engine = _make_hermetic_engine(self)
         self.engine.process_command("start")
 
     @patch("executor.Executor.execute_app")

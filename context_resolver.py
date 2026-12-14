@@ -774,6 +774,9 @@ class ContextResolver:
         else:
             new_entities["target"] = resolved_val
 
+        mode = getattr(intent, "match_mode", "process")
+        if mode not in ("process", "title"):
+            mode = "process"
         return Intent(
             goal=new_goal,
             entities=new_entities,
@@ -782,5 +785,6 @@ class ContextResolver:
             confidence=intent.confidence,
             required_actions=list(intent.required_actions),
             raw_command=intent.raw_command,
+            match_mode=mode,
             _foreground_binding=foreground_binding,
         )

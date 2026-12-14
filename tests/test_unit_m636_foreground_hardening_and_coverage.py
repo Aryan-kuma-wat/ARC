@@ -617,7 +617,7 @@ class TestM636PublicPipelineAndRouting(unittest.TestCase):
                         is_visible=is_vis, is_responsive=True, display_state=ds, is_foreground=False,
                         x=10, y=10, width=300, height=200,
                     ))
-                    act = cls(target="Hidden Tool", window_resolver=wr, **extra)
+                    act = cls(target="Hidden Tool", window_resolver=wr, match_mode="title", **extra)
                     ok_v, msg_v = act.validate()
                     self.assertFalse(ok_v)
                     self.assertIn("hidden", msg_v.lower())

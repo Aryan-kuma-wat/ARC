@@ -78,6 +78,11 @@ class WindowsApiResolver(IWindowResolver):
         self._allow_resize = True if (isinstance(allow_resize, bool) and allow_resize) else False
         self.WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
+        if user32 is not None and kernel32 is None:
+            raise ValueError(
+                "WindowsApiResolver requires an explicit 'kernel32' double whenever 'user32' is injected."
+            )
+
         if user32 is not None:
             self._user32 = user32
         elif self._is_windows:

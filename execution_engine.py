@@ -654,6 +654,10 @@ class ExecutionEngine:
                 return False, f"Missing required target for window action '{act_name}'."
             if hasattr(action, "_constructed_target") and target != action._constructed_target:
                 return False, f"Window target for '{act_name}' was modified after construction."
+            c_mode = getattr(action, "_constructed_match_mode", "process")
+            cur_mode = getattr(action, "_match_mode", "process")
+            if c_mode not in ("process", "title") or cur_mode != c_mode:
+                return False, f"Window match_mode for '{act_name}' was modified or invalid."
             if self._is_engine_tab_target(target):
                 return False, f"Unsupported tab target '{target}' for window action '{act_name}'."
 

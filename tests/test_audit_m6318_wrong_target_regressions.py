@@ -18,7 +18,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -45,6 +45,7 @@ from models import (
     WindowInfo,
 )
 from window_resolver import MockWindowResolver
+from windows_resolver import WindowsApiResolver
 
 
 def _clean_env():
@@ -233,9 +234,12 @@ class TestA2WindowTitleSubstringTargeting(unittest.TestCase):
             class_name="OpusApp", display_state=WindowDisplayState.NORMAL,
             is_visible=True, is_responsive=True, is_foreground=False,
         ))
+        # Default process mode must NOT match title word "Report" or substring "rep"
         self.assertFalse(WindowFocusAction(target="rep", window_resolver=resolver).validate()[0])
-        # Whole-word title token "Report" DOES match uniquely
-        act_report = WindowFocusAction(target="Report", window_resolver=resolver)
+        self.assertFalse(WindowFocusAction(target="Report", window_resolver=resolver).validate()[0])
+        # Explicit match_mode="title" rejects partial substring "rep" but matches whole-word "Report"
+        self.assertFalse(WindowFocusAction(target="rep", window_resolver=resolver, match_mode="title").validate()[0])
+        act_report = WindowFocusAction(target="Report", window_resolver=resolver, match_mode="title")
         self.assertTrue(act_report.validate()[0])
         self.assertEqual(act_report.resolved_hwnd, 23)
 
@@ -321,6 +325,146 @@ class TestLowExecutorBareExecutableFailClosed(unittest.TestCase):
         self.assertIn("Failed to launch application", msg)
         mock_which.assert_called_once_with("nonexistent_bare_tool_m6319")
         mock_popen.assert_not_called()
+
+
+class TestB1NaturalLanguageWindowProcessAllowlist(unittest.TestCase):
+    """M6.3.20 B1: Natural-language window targets resolve strictly by process identity unless titled/named explicitly."""
+
+    def _make_desktop(self):
+        resolver = _Spy()
+        resolver.add_window(WindowInfo(
+            hwnd=101, pid=1001, title="Top Secret plan.txt - Notepad", process_name="notepad.exe",
+            class_name="Notepad", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=True,
+        ))
+        resolver.add_window(WindowInfo(
+            hwnd=102, pid=1002, title="First draft - Google Docs - Google Chrome", process_name="chrome.exe",
+            class_name="Chrome_WidgetWin_1", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        resolver.add_window(WindowInfo(
+            hwnd=103, pid=1003, title="Front page.psd - Photoshop", process_name="Photoshop.exe",
+            class_name="Photoshop", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        return resolver
+
+    def test_nl_title_words_fail_closed_with_zero_dispatch(self):
+        for cmd in (
+            "close the top window",
+            "close the first window",
+            "close the front window",
+        ):
+            with self.subTest(cmd=cmd):
+                resolver = self._make_desktop()
+                with patch.dict(os.environ, _clean_env(), clear=True):
+                    eng = ArcEngine(window_resolver=resolver, allow_close=True)
+                    eng.state = ArcEngine.STATE_ACTIVE
+                    res = eng.process_command_to_result(cmd)
+                    self.assertNotEqual(res.status, ExecutionStatus.SUCCESS)
+                    self.assertEqual(resolver.log, [])
+
+    def test_explicit_titled_and_named_window_commands_and_process_identity_work(self):
+        # 1. Explicit quoted titled window closes exact match (HWND 101)
+        resolver1 = self._make_desktop()
+        with patch.dict(os.environ, _clean_env(), clear=True):
+            eng1 = ArcEngine(window_resolver=resolver1, allow_close=True)
+            eng1.state = ArcEngine.STATE_ACTIVE
+            res1 = eng1.process_command_to_result('close the window titled "Top Secret plan.txt - Notepad"')
+            self.assertEqual(res1.status, ExecutionStatus.SUCCESS)
+            self.assertEqual(resolver1.log, [("close", 101)])
+
+        # 2. Explicit unquoted named window matches unique whole-word title tokens
+        resolver2 = self._make_desktop()
+        with patch.dict(os.environ, _clean_env(), clear=True):
+            eng2 = ArcEngine(window_resolver=resolver2, allow_close=True)
+            eng2.state = ArcEngine.STATE_ACTIVE
+            res2 = eng2.process_command_to_result("close the window named Top Secret")
+            self.assertEqual(res2.status, ExecutionStatus.SUCCESS)
+            self.assertEqual(resolver2.log, [("close", 101)])
+
+        # 3. "close notepad" works by process identity (CLOSE_APP -> notepad.exe)
+        with patch.dict(os.environ, _clean_env(), clear=True), \
+             patch("app_closer.AppCloser.close_app", return_value=(True, "Closed")) as mock_close, \
+             patch("observer.Observer.is_process_running", return_value=False):
+            eng3 = ArcEngine(allow_close=True)
+            eng3.state = ArcEngine.STATE_ACTIVE
+            res3 = eng3.process_command_to_result("close notepad")
+            self.assertEqual(res3.status, ExecutionStatus.SUCCESS)
+            mock_close.assert_called_once_with("notepad")
+
+        # 4. "close notepad window" targets notepad.exe window by process identity
+        resolver4 = self._make_desktop()
+        with patch.dict(os.environ, _clean_env(), clear=True):
+            eng4 = ArcEngine(window_resolver=resolver4, allow_close=True)
+            eng4.state = ArcEngine.STATE_ACTIVE
+            res4 = eng4.process_command_to_result("close notepad window")
+            self.assertEqual(res4.status, ExecutionStatus.SUCCESS)
+            self.assertEqual(resolver4.log, [("close", 101)])
+
+        # 5. Contextual "close this window" / "close that window" remains bound to EphemeralForegroundIdentity (HWND 101)
+        for ctx_cmd in ("close this window", "close that window"):
+            resolver_ctx = self._make_desktop()
+            with patch.dict(os.environ, _clean_env(), clear=True):
+                eng_ctx = ArcEngine(window_resolver=resolver_ctx, allow_close=True)
+                eng_ctx.state = ArcEngine.STATE_ACTIVE
+                res_ctx = eng_ctx.process_command_to_result(ctx_cmd)
+                self.assertEqual(res_ctx.status, ExecutionStatus.SUCCESS)
+                self.assertEqual(resolver_ctx.log, [("close", 101)])
+
+    def test_explicit_titled_window_ambiguous_fails_closed_listing_candidates(self):
+        resolver = _Spy()
+        resolver.add_window(WindowInfo(
+            hwnd=201, pid=2001, title="Top Secret A - Notepad", process_name="notepad.exe",
+            class_name="Notepad", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        resolver.add_window(WindowInfo(
+            hwnd=202, pid=2002, title="Top Secret B - Notepad", process_name="notepad.exe",
+            class_name="Notepad", display_state=WindowDisplayState.NORMAL,
+            is_visible=True, is_responsive=True, is_foreground=False,
+        ))
+        with patch.dict(os.environ, _clean_env(), clear=True):
+            eng = ArcEngine(window_resolver=resolver, allow_close=True)
+            eng.state = ArcEngine.STATE_ACTIVE
+            res = eng.process_command_to_result('close the window titled "Top Secret"')
+            self.assertEqual(res.status, ExecutionStatus.FAILED)
+            self.assertIn("Ambiguous", res.message)
+            self.assertIn("Top Secret A - Notepad", res.message)
+            self.assertIn("Top Secret B - Notepad", res.message)
+            self.assertEqual(resolver.log, [])
+
+
+class TestB2WindowsApiResolverKernel32Injection(unittest.TestCase):
+    """M6.3.20 B2: Injecting user32 without kernel32 must fail fast with ValueError."""
+
+    def test_user32_without_kernel32_raises_value_error(self):
+        mock_user32 = MagicMock()
+        with self.assertRaises(ValueError):
+            WindowsApiResolver(user32=mock_user32)
+
+    def test_user32_with_stub_kernel32_does_not_probe_real_os(self):
+        mock_user32 = MagicMock()
+        mock_user32.IsWindow.return_value = 1
+        mock_user32.IsWindowVisible.return_value = 1
+        mock_user32.IsIconic.return_value = 0
+        mock_user32.IsZoomed.return_value = 0
+        mock_user32.IsHungAppWindow.return_value = 0
+        mock_user32.GetWindowThreadProcessId.side_effect = (
+            lambda h, ptr: ((setattr(ptr._obj, "value", 4) if (ptr and hasattr(ptr, "_obj")) else None) or 1)
+        )
+        mock_user32.GetWindowTextLengthW.return_value = 7
+        mock_user32.GetWindowTextW.side_effect = lambda h, buf, l: setattr(buf, "value", "Notepad") or 7
+        mock_user32.GetClassNameW.side_effect = lambda h, buf, l: setattr(buf, "value", "Notepad") or 7
+        mock_user32.GetForegroundWindow.return_value = 101
+        mock_kernel32 = MagicMock()
+        mock_kernel32.OpenProcess.return_value = 0
+
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=mock_kernel32)
+        info = resolver.get_window_by_hwnd(101)
+        self.assertIsNotNone(info)
+        self.assertIsNone(info.process_name)
+        mock_kernel32.OpenProcess.assert_called_once()
 
 
 if __name__ == "__main__":

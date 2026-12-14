@@ -336,7 +336,7 @@ class TestM6318DependencyAndExecutionIntegrity(unittest.TestCase):
             app_res = MagicMock()
             app_res.resolve.return_value = r"C:\Windows\System32\notepad.exe"
 
-            s1 = WindowFocusAction("New Tab - Google Chrome", window_resolver=wr)
+            s1 = WindowFocusAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr)
             s2_app = AppLaunchAction("notepad", app_resolver=app_res, executor=safe_exec)
             orig_obs = ee.observer.observe_state
 
@@ -352,7 +352,7 @@ class TestM6318DependencyAndExecutionIntegrity(unittest.TestCase):
 
             # B. Swap WindowCloseAction.window_resolver between Step 1 and Step 2
             ee.observer.observe_state = orig_obs
-            s2_win = WindowCloseAction("Untitled - Notepad", window_resolver=wr)
+            s2_win = WindowCloseAction("Untitled - Notepad", match_mode="title", window_resolver=wr)
 
             def swap_wr(exp):
                 s2_win.window_resolver = wr_evil
@@ -467,7 +467,7 @@ class TestM6318DependencyAndExecutionIntegrity(unittest.TestCase):
         wr = _FaultyWindowResolver()
         ee = _make_all_perm_engine(wr)
         bad_intent = Intent(goal="MINIMIZE_WINDOW", entities={"target": "Untitled - Notepad", "obj": StaticReprObj("x")})
-        act = WindowMinimizeAction("Untitled - Notepad", window_resolver=wr)
+        act = WindowMinimizeAction("Untitled - Notepad", match_mode="title", window_resolver=wr)
         with patch.dict(os.environ, _clean_env(), clear=True):
             res = ee.execute_plan(Plan(bad_intent, [act]))
         self.assertEqual(res.status, ExecutionStatus.FAILED)
@@ -491,13 +491,13 @@ class TestM6318UnexpectedExceptionNormalization(unittest.TestCase):
         )
         for exc in exceptions_to_inject:
             op_builders = (
-                ("set_foreground_window", "FOCUS_WINDOW", lambda wr: WindowFocusAction("New Tab - Google Chrome", window_resolver=wr)),
-                ("minimize_window", "MINIMIZE_WINDOW", lambda wr: WindowMinimizeAction("Untitled - Notepad", window_resolver=wr)),
-                ("maximize_window", "MAXIMIZE_WINDOW", lambda wr: WindowMaximizeAction("Untitled - Notepad", window_resolver=wr)),
-                ("restore_window", "RESTORE_WINDOW", lambda wr: WindowRestoreAction("Minimized Doc - WordPad", window_resolver=wr)),
-                ("close_window", "CLOSE_WINDOW", lambda wr: WindowCloseAction("Untitled - Notepad", window_resolver=wr)),
-                ("move_window", "MOVE_WINDOW", lambda wr: WindowMoveAction("Untitled - Notepad", x=50, y=50, window_resolver=wr)),
-                ("resize_window", "RESIZE_WINDOW", lambda wr: WindowResizeAction("Untitled - Notepad", width=900, height=700, window_resolver=wr)),
+                ("set_foreground_window", "FOCUS_WINDOW", lambda wr: WindowFocusAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr)),
+                ("minimize_window", "MINIMIZE_WINDOW", lambda wr: WindowMinimizeAction("Untitled - Notepad", match_mode="title", window_resolver=wr)),
+                ("maximize_window", "MAXIMIZE_WINDOW", lambda wr: WindowMaximizeAction("Untitled - Notepad", match_mode="title", window_resolver=wr)),
+                ("restore_window", "RESTORE_WINDOW", lambda wr: WindowRestoreAction("Minimized Doc - WordPad", match_mode="title", window_resolver=wr)),
+                ("close_window", "CLOSE_WINDOW", lambda wr: WindowCloseAction("Untitled - Notepad", match_mode="title", window_resolver=wr)),
+                ("move_window", "MOVE_WINDOW", lambda wr: WindowMoveAction("Untitled - Notepad", match_mode="title", x=50, y=50, window_resolver=wr)),
+                ("resize_window", "RESIZE_WINDOW", lambda wr: WindowResizeAction("Untitled - Notepad", match_mode="title", width=900, height=700, window_resolver=wr)),
             )
             for op_name, goal, builder in op_builders:
                 with self.subTest(op=op_name, exc=type(exc).__name__):
@@ -515,8 +515,8 @@ class TestM6318UnexpectedExceptionNormalization(unittest.TestCase):
     def test_multi_action_partial_failure_preserves_prior_step_and_keyboard_interrupt_propagates(self):
         wr = _FaultyWindowResolver()
         ee = _make_all_perm_engine(wr)
-        step1 = WindowFocusAction("New Tab - Google Chrome", window_resolver=wr)
-        step2 = WindowMinimizeAction("Untitled - Notepad", window_resolver=wr)
+        step1 = WindowFocusAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr)
+        step2 = WindowMinimizeAction("Untitled - Notepad", match_mode="title", window_resolver=wr)
         wr.injected_errors["minimize_window"] = ValueError("unexpected win32 state")
 
         with patch.dict(os.environ, _clean_env(), clear=True):
@@ -535,7 +535,7 @@ class TestM6318UnexpectedExceptionNormalization(unittest.TestCase):
         wr_ki.injected_errors["minimize_window"] = KeyboardInterrupt()
         with patch.dict(os.environ, _clean_env(), clear=True):
             with self.assertRaises(KeyboardInterrupt):
-                ee_ki.execute_plan(Plan(Intent("MINIMIZE_WINDOW"), [WindowMinimizeAction("Untitled - Notepad", window_resolver=wr_ki)]))
+                ee_ki.execute_plan(Plan(Intent("MINIMIZE_WINDOW"), [WindowMinimizeAction("Untitled - Notepad", match_mode="title", window_resolver=wr_ki)]))
 
 
 class TestM6318MockSubclassIsolation(unittest.TestCase):

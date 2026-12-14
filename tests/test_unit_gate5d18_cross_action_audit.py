@@ -224,7 +224,7 @@ class TestAuditATargetIntegrity(BaseAuditTestSetup):
             (WindowMoveAction, {"x": 200, "y": 200}),
             (WindowResizeAction, {"width": 500, "height": 500}),
         ]:
-            act = action_cls(target="Report", window_resolver=self.resolver, **kwargs)
+            act = action_cls(target="Report", window_resolver=self.resolver, match_mode="title", **kwargs)
             valid, msg = act.validate()
             self.assertFalse(valid, f"{act.name} must reject ambiguous target")
             self.assertIn("Ambiguous target", msg)
@@ -576,7 +576,7 @@ class TestAuditDExecutionChainSafety(BaseAuditTestSetup):
 
     def test_d11_resolver_returns_ambiguity(self):
         """11. Resolver returns ambiguity: planner rejects plan."""
-        plan = self.planner.create_plan(Intent(goal="MOVE_WINDOW", entities={"target": "Report", "x": 200, "y": 200}))
+        plan = self.planner.create_plan(Intent(goal="MOVE_WINDOW", entities={"target": "Report", "x": 200, "y": 200}, match_mode="title"))
         self.assertFalse(plan.is_valid)
         self.assertIn("Ambiguous target", plan.validation_error)
 

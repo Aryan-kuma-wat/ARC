@@ -243,7 +243,7 @@ class TestAuthorizationPolicy(BaseGate5D26TestCase):
             )
 
             app_close = AppCloseAction(app_name="notepad", app_closer=self.mock_closer)
-            win_close = WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver)
+            win_close = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver)
 
             res_app = engine.execute_plan(_make_plan("CLOSE_APP", app_close))
             self.assertEqual(res_app.status, ExecutionStatus.FAILED)
@@ -331,7 +331,7 @@ class TestAuthorizationPolicy(BaseGate5D26TestCase):
                 action_registry=self.registry,
                 allow_close=True,
             )
-            action_a = WindowCloseAction(target="Untitled - Notepad", window_resolver=resolver_a)
+            action_a = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=resolver_a)
             res_a = engine_a.execute_plan(_make_plan("CLOSE_WINDOW", action_a))
             self.assertNotEqual(res_a.status, ExecutionStatus.SUCCESS)
             user32_a.PostMessageW.assert_not_called()
@@ -346,7 +346,7 @@ class TestAuthorizationPolicy(BaseGate5D26TestCase):
                 action_registry=self.registry,
                 allow_close=False,
             )
-            action_b = WindowCloseAction(target="Untitled - Notepad", window_resolver=resolver_b)
+            action_b = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=resolver_b)
             res_b = engine_b.execute_plan(_make_plan("CLOSE_WINDOW", action_b))
             self.assertEqual(res_b.status, ExecutionStatus.FAILED)
             self.assertIn("not authorized by the engine policy", res_b.error.lower())
@@ -362,7 +362,7 @@ class TestAuthorizationPolicy(BaseGate5D26TestCase):
                 action_registry=self.registry,
                 allow_close=True,
             )
-            action_c = WindowCloseAction(target="Untitled - Notepad", window_resolver=resolver_c)
+            action_c = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=resolver_c)
             res_c = engine_c.execute_plan(_make_plan("CLOSE_WINDOW", action_c))
             self.assertEqual(res_c.status, ExecutionStatus.SUCCESS)
             user32_c.PostMessageW.assert_called_once_with(1001, 0x0010, 0, 0)
@@ -504,7 +504,7 @@ class TestDevelopmentFreezeEnforcement(BaseGate5D26TestCase):
                 action_registry=self.registry,
                 allow_close=True,
             )
-            action = WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver)
+            action = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver)
             res = engine.execute_plan(_make_plan("CLOSE_WINDOW", action))
             self.assertEqual(res.status, ExecutionStatus.BLOCKED)
             self.assertEqual(res.failure_category, FailureCategory.SAFETY_BLOCKED)
@@ -538,7 +538,7 @@ class TestDevelopmentFreezeEnforcement(BaseGate5D26TestCase):
 
             user32, kernel32 = _make_native_mocks()
             native_resolver = WindowsApiResolver(user32=user32, kernel32=kernel32, allow_close=True)
-            win_close = WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver)
+            win_close = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver)
             ok_w, msg_w = win_close.validate()
             self.assertFalse(ok_w)
             self.assertIn("development", msg_w.lower())
@@ -589,7 +589,7 @@ class TestDevelopmentFreezeEnforcement(BaseGate5D26TestCase):
                 action_registry=self.registry,
                 allow_close=True,
             )
-            win_close = WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver)
+            win_close = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver)
             res = engine.execute_plan(_make_plan("CLOSE_WINDOW", win_close))
             self.assertEqual(res.status, ExecutionStatus.BLOCKED)
             self.assertEqual(res.failure_category, FailureCategory.SAFETY_BLOCKED)
@@ -620,7 +620,7 @@ class TestNativeSafetyAndIntegrity(BaseGate5D26TestCase):
             user32.PostMessageW.assert_not_called()
 
             # Action level hidden target rejection via MockWindowResolver
-            action = WindowCloseAction(target="Hidden Helper", window_resolver=self.mock_resolver)
+            action = WindowCloseAction(target="Hidden Helper", match_mode="title", window_resolver=self.mock_resolver)
             val_ok, val_msg = action.validate()
             self.assertFalse(val_ok)
             self.assertIn("hidden", val_msg.lower())
@@ -661,7 +661,7 @@ class TestNativeSafetyAndIntegrity(BaseGate5D26TestCase):
     def test_18_ambiguous_targets_rejected(self):
         """18. Ambiguous target matches reject close cleanly without dispatching close."""
         with patch.dict(os.environ, _make_clean_env(), clear=True):
-            action = WindowCloseAction(target="Report", window_resolver=self.mock_resolver)
+            action = WindowCloseAction(target="Report", match_mode="title", window_resolver=self.mock_resolver)
             val_ok, val_msg = action.validate()
             self.assertFalse(val_ok)
             self.assertIn("ambiguous", val_msg.lower())
@@ -683,15 +683,15 @@ class TestNativeSafetyAndIntegrity(BaseGate5D26TestCase):
         with patch.dict(os.environ, _make_clean_env(), clear=True):
             eng_default = ExecutionEngine(window_resolver=native_allowed, action_registry=self.registry)
             eng_default.execute_plan(
-                _make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", window_resolver=native_allowed))
+                _make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_allowed))
             )
 
         with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
             eng_frozen = ExecutionEngine(window_resolver=native_allowed, action_registry=self.registry, allow_close=True)
             eng_frozen.execute_plan(
-                _make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", window_resolver=native_allowed))
+                _make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_allowed))
             )
-            WindowCloseAction(target="Untitled - Notepad", window_resolver=native_allowed).execute()
+            WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_allowed).execute()
 
         user32.PostMessageW.assert_not_called()
 
@@ -750,7 +750,7 @@ class TestNativeSafetyAndIntegrity(BaseGate5D26TestCase):
                 native_resolver = WindowsApiResolver(user32=user32, kernel32=kernel32, allow_close=True)
                 eng_win = self._make_exec_engine(window_resolver=native_resolver, allow_close=True)
                 res_win = eng_win.execute_plan(
-                    _make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver))
+                    _make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver))
                 )
                 self.assertEqual(res_win.status, ExecutionStatus.FAILED)
                 user32.PostMessageW.assert_called_once_with(1001, 0x0010, 0, 0)
@@ -860,7 +860,7 @@ class TestRegressionSafety(BaseGate5D26TestCase):
                  patch("subprocess.Popen") as spied_popen, \
                  patch("os.kill") as spied_kill:
                 res = engine.execute_plan(
-                    _make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", window_resolver=native_resolver))
+                    _make_plan("CLOSE_WINDOW", WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_resolver))
                 )
                 self.assertEqual(res.status, ExecutionStatus.SUCCESS)
                 spied_run.assert_not_called()

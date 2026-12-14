@@ -144,7 +144,7 @@ class TestWindowMoveSuccessfulExecution(BaseMoveActionTestSetup):
 
     def test_successful_move_to_positive_coordinates(self):
         """Window moves to requested positive coordinates and is verified."""
-        action = WindowMoveAction(target="Untitled - Notepad", x=500, y=400, window_resolver=self.resolver)
+        action = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=500, y=400, window_resolver=self.resolver)
         valid, val_msg = action.validate()
         self.assertTrue(valid)
         self.assertEqual(action.resolved_hwnd, 101)
@@ -193,7 +193,7 @@ class TestWindowMoveSuccessfulExecution(BaseMoveActionTestSetup):
     def test_successful_move_to_negative_coordinates_multi_monitor(self):
         """Negative coordinates (monitors left of or above primary) are permitted and verified."""
         # Screen positioned left of primary: x=-1920, y=100
-        action = WindowMoveAction(target="Untitled - Notepad", x=-1920, y=100, window_resolver=self.resolver)
+        action = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=-1920, y=100, window_resolver=self.resolver)
         valid, val_msg = action.validate()
         self.assertTrue(valid, f"Negative coordinates should be valid for multi-monitor: {val_msg}")
 
@@ -248,7 +248,7 @@ class TestWindowMoveTargetIntegrity(BaseMoveActionTestSetup):
 
     def test_ambiguous_target_fails_closed(self):
         """Ambiguous target title fails closed and reports candidate HWNDs."""
-        action = WindowMoveAction(target="Report", x=100, y=100, window_resolver=self.resolver)
+        action = WindowMoveAction(target="Report", match_mode="title", x=100, y=100, window_resolver=self.resolver)
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Ambiguous target", val_msg)
@@ -260,7 +260,7 @@ class TestWindowMoveTargetIntegrity(BaseMoveActionTestSetup):
 
     def test_stale_hwnd_disappears_before_execution(self):
         """Target window closes or disappears between validate() and execute()."""
-        action = WindowMoveAction(target="Untitled - Notepad", x=300, y=300, window_resolver=self.resolver)
+        action = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=300, y=300, window_resolver=self.resolver)
         valid, _ = action.validate()
         self.assertTrue(valid)
         self.assertEqual(action.resolved_hwnd, 101)
@@ -275,7 +275,7 @@ class TestWindowMoveTargetIntegrity(BaseMoveActionTestSetup):
 
     def test_target_identity_change_detected_and_refused(self):
         """Target PID changes between validate() and execute() (handle recycling)."""
-        action = WindowMoveAction(target="Untitled - Notepad", x=300, y=300, window_resolver=self.resolver)
+        action = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=300, y=300, window_resolver=self.resolver)
         valid, _ = action.validate()
         self.assertTrue(valid)
         self.assertEqual(action.validated_pid, 1001)
@@ -301,7 +301,7 @@ class TestWindowMoveTargetIntegrity(BaseMoveActionTestSetup):
 
     def test_target_disappears_after_dispatch(self):
         """Target window moves, but closes before observer inspects it."""
-        action = WindowMoveAction(target="Untitled - Notepad", x=500, y=500, window_resolver=self.resolver)
+        action = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=500, y=500, window_resolver=self.resolver)
         action.validate()
         succ, _, _ = action.execute()
         self.assertTrue(succ)
@@ -330,42 +330,42 @@ class TestWindowMoveCoordinateValidation(BaseMoveActionTestSetup):
     def test_missing_coordinates_fail_closed(self):
         """Missing x or y parameter fails validation."""
         # Missing x
-        a1 = WindowMoveAction(target="Untitled - Notepad", x=None, y=100, window_resolver=self.resolver)
+        a1 = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=None, y=100, window_resolver=self.resolver)
         valid, msg = a1.validate()
         self.assertFalse(valid)
         self.assertIn("Missing required coordinate 'x'", msg)
 
         # Missing y
-        a2 = WindowMoveAction(target="Untitled - Notepad", x=100, y=None, window_resolver=self.resolver)
+        a2 = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=100, y=None, window_resolver=self.resolver)
         valid, msg = a2.validate()
         self.assertFalse(valid)
         self.assertIn("Missing required coordinate 'y'", msg)
 
         # Both missing
-        a3 = WindowMoveAction(target="Untitled - Notepad", window_resolver=self.resolver)
+        a3 = WindowMoveAction(target="Untitled - Notepad", match_mode="title", window_resolver=self.resolver)
         valid, msg = a3.validate()
         self.assertFalse(valid)
 
     def test_float_coordinates_rejected(self):
         """Float coordinates are not silently accepted or cast."""
-        a1 = WindowMoveAction(target="Untitled - Notepad", x=100.5, y=200, window_resolver=self.resolver)
+        a1 = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=100.5, y=200, window_resolver=self.resolver)
         valid, msg = a1.validate()
         self.assertFalse(valid)
         self.assertIn("must be an integer", msg)
 
-        a2 = WindowMoveAction(target="Untitled - Notepad", x=100, y=200.75, window_resolver=self.resolver)
+        a2 = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=100, y=200.75, window_resolver=self.resolver)
         valid, msg = a2.validate()
         self.assertFalse(valid)
         self.assertIn("must be an integer", msg)
 
     def test_bool_coordinates_rejected(self):
         """Boolean True/False are rejected despite being int subclasses in Python."""
-        a1 = WindowMoveAction(target="Untitled - Notepad", x=True, y=100, window_resolver=self.resolver)
+        a1 = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=True, y=100, window_resolver=self.resolver)
         valid, msg = a1.validate()
         self.assertFalse(valid)
         self.assertIn("must be an integer", msg)
 
-        a2 = WindowMoveAction(target="Untitled - Notepad", x=100, y=False, window_resolver=self.resolver)
+        a2 = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=100, y=False, window_resolver=self.resolver)
         valid, msg = a2.validate()
         self.assertFalse(valid)
         self.assertIn("must be an integer", msg)
@@ -373,7 +373,7 @@ class TestWindowMoveCoordinateValidation(BaseMoveActionTestSetup):
     def test_string_coordinates_rejected(self):
         """String coordinates are not silently cast; must be explicit ints."""
         for inv_coord in ("100", "top-left", "center", "auto"):
-            a = WindowMoveAction(target="Untitled - Notepad", x=inv_coord, y=100, window_resolver=self.resolver)
+            a = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=inv_coord, y=100, window_resolver=self.resolver)
             valid, msg = a.validate()
             self.assertFalse(valid)
             self.assertIn("must be an integer", msg)
@@ -381,12 +381,12 @@ class TestWindowMoveCoordinateValidation(BaseMoveActionTestSetup):
     def test_extremely_large_coordinates_rejected(self):
         """Absurd/extreme coordinates outside bounded desktop range (|coord| > 100,000) fail."""
         for extreme in (100_001, 1_000_000, -100_001, -999_999):
-            a_x = WindowMoveAction(target="Untitled - Notepad", x=extreme, y=100, window_resolver=self.resolver)
+            a_x = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=extreme, y=100, window_resolver=self.resolver)
             valid_x, msg_x = a_x.validate()
             self.assertFalse(valid_x)
             self.assertIn("out of bounded virtual desktop range", msg_x)
 
-            a_y = WindowMoveAction(target="Untitled - Notepad", x=100, y=extreme, window_resolver=self.resolver)
+            a_y = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=100, y=extreme, window_resolver=self.resolver)
             valid_y, msg_y = a_y.validate()
             self.assertFalse(valid_y)
             self.assertIn("out of bounded virtual desktop range", msg_y)
@@ -421,7 +421,7 @@ class TestWindowMoveFalseSuccessPrevention(BaseMoveActionTestSetup):
         # Window 101 initial position is (100, 100)
         self.resolver.set_no_op_move(101, enable=True)
 
-        action = WindowMoveAction(target="Untitled - Notepad", x=800, y=600, window_resolver=self.resolver)
+        action = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=800, y=600, window_resolver=self.resolver)
         action.validate()
         succ, _, _ = action.execute()
         self.assertTrue(succ, "Dispatch reports True under simulated no-op")
@@ -444,7 +444,7 @@ class TestWindowMoveFalseSuccessPrevention(BaseMoveActionTestSetup):
 
     def test_partial_wrong_position_detected(self):
         """Window moves to wrong coordinates; Verifier rejects outcome."""
-        action = WindowMoveAction(target="Untitled - Notepad", x=500, y=500, window_resolver=self.resolver)
+        action = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=500, y=500, window_resolver=self.resolver)
         action.validate()
         action.execute()
 
@@ -467,7 +467,7 @@ class TestWindowMoveFalseSuccessPrevention(BaseMoveActionTestSetup):
         """Resolver refuses movement (e.g. permission/OS refusal)."""
         self.resolver.set_move_failure(101, fail=True)
 
-        action = WindowMoveAction(target="Untitled - Notepad", x=300, y=300, window_resolver=self.resolver)
+        action = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=300, y=300, window_resolver=self.resolver)
         action.validate()
         succ, msg, data = action.execute()
         self.assertFalse(succ)
@@ -479,7 +479,7 @@ class TestWindowMoveFalseSuccessPrevention(BaseMoveActionTestSetup):
         obs = Observer(window_resolver=None)
         ver = Verifier()
 
-        action = WindowMoveAction(target="Untitled - Notepad", x=300, y=300, window_resolver=self.resolver)
+        action = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=300, y=300, window_resolver=self.resolver)
         action.validate()
         exp = action.get_expected_state()
 
@@ -502,7 +502,7 @@ class TestWindowMovePipelineIntegration(BaseMoveActionTestSetup):
         """Planner creates and validates WindowMoveAction from structured Intent."""
         registry = ActionRegistry()
         actions = registry.create_action(
-            Intent(goal="MOVE_WINDOW", entities={"target": "Untitled - Notepad", "x": 600, "y": 700}),
+            Intent(goal="MOVE_WINDOW", entities={"target": "Untitled - Notepad", "x": 600, "y": 700}, match_mode="title"),
             window_resolver=self.resolver,
         )
         self.assertEqual(len(actions), 1)
@@ -512,7 +512,7 @@ class TestWindowMovePipelineIntegration(BaseMoveActionTestSetup):
 
         # Plan creation via Planner
         planner = Planner(window_resolver=self.resolver)
-        plan = planner.create_plan(Intent(goal="MOVE_WINDOW", entities={"target": "Untitled - Notepad", "x": 600, "y": 700}))
+        plan = planner.create_plan(Intent(goal="MOVE_WINDOW", entities={"target": "Untitled - Notepad", "x": 600, "y": 700}, match_mode="title"))
         self.assertTrue(plan.is_valid)
         self.assertEqual(len(plan.actions), 1)
 
@@ -553,7 +553,7 @@ class TestWindowMovePipelineIntegration(BaseMoveActionTestSetup):
         )
 
         plan = Plan(intent=Intent(goal="MOVE_WINDOW", entities={"target": "Untitled - Notepad", "x": 350, "y": 450}))
-        action = WindowMoveAction(target="Untitled - Notepad", x=350, y=450, window_resolver=self.resolver)
+        action = WindowMoveAction(target="Untitled - Notepad", match_mode="title", x=350, y=450, window_resolver=self.resolver)
         plan.actions = [action]
 
         exec_res = engine.execute_plan(plan)

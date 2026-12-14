@@ -112,7 +112,7 @@ class TestWindowFocusAction(BaseWindowActionTestSetup):
 
     def test_ambiguous_target_fails_closed(self):
         # "Report" matches both Project Report and Financial Report
-        action = WindowFocusAction(target="Report", window_resolver=self.resolver)
+        action = WindowFocusAction(target="Report", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Ambiguous target: 2 windows match 'Report'", val_msg)
@@ -206,7 +206,7 @@ class TestWindowMinimizeAction(BaseWindowActionTestSetup):
         self.assertFalse(action_missing.validate()[0])
         self.assertEqual(action_missing.execute()[2]["status"], "WINDOW_NOT_FOUND")
 
-        action_ambig = WindowMinimizeAction(target="Report", window_resolver=self.resolver)
+        action_ambig = WindowMinimizeAction(target="Report", window_resolver=self.resolver, match_mode="title")
         self.assertFalse(action_ambig.validate()[0])
         self.assertEqual(action_ambig.execute()[2]["status"], "AMBIGUOUS_TARGET")
 
@@ -386,7 +386,7 @@ class TestPlannerAndEngineWindowIntegration(BaseWindowActionTestSetup):
 
     def test_planner_plan_validation_fails_on_ambiguous_target(self):
         planner = Planner(action_registry=ActionRegistry(), window_resolver=self.resolver)
-        intent = Intent(goal="FOCUS_WINDOW", entities={"target": "Report"})
+        intent = Intent(goal="FOCUS_WINDOW", entities={"target": "Report"}, match_mode="title")
 
         plan = planner.create_plan(intent)
         self.assertFalse(plan.is_valid)

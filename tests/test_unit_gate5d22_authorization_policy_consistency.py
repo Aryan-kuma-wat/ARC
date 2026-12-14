@@ -72,6 +72,7 @@ class BaseGate5D22Fixture(unittest.TestCase):
             pid=2001,
             title="Test Notepad",
             class_name="Notepad",
+            process_name="notepad.exe",
             is_visible=True,
             is_responsive=True,
             display_state=WindowDisplayState.NORMAL,
@@ -124,7 +125,19 @@ class BaseGate5D22Fixture(unittest.TestCase):
         mock_user32.PostMessageW.return_value = 1
         mock_user32.SetWindowPos.return_value = 1
 
-        resolver = WindowsApiResolver(user32=mock_user32, **kwargs)
+        mock_kernel32 = MagicMock()
+        mock_kernel32.OpenProcess.side_effect = lambda _acc, _inh, pid: 100 if pid == 2001 else 0
+
+        def _fake_query_img(handle, _flags, buf, _plen):
+            if handle == 100 and buf is not None:
+                buf.value = r"C:\Windows\System32\notepad.exe"
+                return 1
+            return 0
+
+        mock_kernel32.QueryFullProcessImageNameW.side_effect = _fake_query_img
+        mock_kernel32.CloseHandle.return_value = 1
+
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=mock_kernel32, **kwargs)
         resolver._spy_user32 = mock_user32
         return resolver
 

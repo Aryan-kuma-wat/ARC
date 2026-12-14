@@ -332,7 +332,7 @@ class TestM639TargetlessCloseHardening(unittest.TestCase):
 
         # 3. Direct WindowCloseAction HMAC grant requirement intact
         with patch.dict(os.environ, _clean_env(), clear=True):
-            wc = WindowCloseAction(target="Untitled - Notepad", window_resolver=wr)
+            wc = WindowCloseAction(target="Untitled - Notepad", window_resolver=wr, match_mode="title")
             self.assertTrue(wc.validate()[0])
             ok_d, _, data_d = wc.execute()
             self.assertFalse(ok_d)

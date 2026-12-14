@@ -423,7 +423,7 @@ class TestReplayAndSingleUseIntegrity(BaseM5D28TestCase):
                 action_registry=self.registry,
                 allow_close=True,
             )
-            act = WindowCloseAction(target="Untitled - Notepad", window_resolver=native_res)
+            act = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=native_res)
             orig_close_win = native_res.close_window
 
             def _nested_replay(hwnd):
@@ -503,7 +503,7 @@ class TestConcurrencyAndContextIsolation(BaseM5D28TestCase):
             # A. Spawning child thread using copy_context() inside active step must FAIL closed
             engine_parent = self._make_engine(window_resolver=res_a, allow_close=True)
             child_thread_outcomes = []
-            parent_act = WindowCloseAction(target="Untitled - Notepad", window_resolver=res_a)
+            parent_act = WindowCloseAction(target="Untitled - Notepad", match_mode="title", window_resolver=res_a)
             orig_res_a_close = res_a.close_window
 
             def _spawn_thread_with_copied_context(hwnd):
@@ -540,8 +540,9 @@ class TestConcurrencyAndContextIsolation(BaseM5D28TestCase):
 
             def _run_eng(key, eng, target, resolver):
                 barrier.wait(timeout=2.0)
+                mode = "title" if " - " in target else "process"
                 results[key] = eng.execute_plan(
-                    _make_plan("CLOSE_WINDOW", WindowCloseAction(target=target, window_resolver=resolver))
+                    _make_plan("CLOSE_WINDOW", WindowCloseAction(target=target, window_resolver=resolver, match_mode=mode))
                 )
 
             t1 = threading.Thread(target=_run_eng, args=("a", eng_t1, "Untitled - Notepad", res_a))
@@ -797,7 +798,7 @@ class TestDirectEntryPointCounterAudit(BaseM5D28TestCase):
                 self.assertFalse(closer.close_app("notepad")[0])
                 self.assertFalse(closer._close_app_window_safe("notepad")[0])
                 self.assertFalse(closer._close_app_taskkill("notepad")[0])
-                self.assertFalse(WindowCloseAction("Untitled - Notepad", window_resolver=native_res).execute()[0])
+                self.assertFalse(WindowCloseAction("Untitled - Notepad", match_mode="title", window_resolver=native_res).execute()[0])
                 self.assertFalse(WindowCloseAction("Notepad", window_resolver=self.mock_resolver).execute()[0])
 
                 # Direct native resolver default deny
@@ -807,7 +808,7 @@ class TestDirectEntryPointCounterAudit(BaseM5D28TestCase):
             with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}):
                 eng_f = self._make_engine(window_resolver=native_res, allow_close=True)
                 eng_f.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", app_closer=closer)))
-                eng_f.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction("Untitled - Notepad", window_resolver=native_res)))
+                eng_f.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction("Untitled - Notepad", match_mode="title", window_resolver=native_res)))
 
             self.assertEqual(mock_pyauto.hotkey.call_count, 0)
             self.assertEqual(spied_subp.call_count, 0)
