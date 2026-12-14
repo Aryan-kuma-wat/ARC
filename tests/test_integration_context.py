@@ -2,6 +2,7 @@
 Integration tests for ARC Context & State Continuity - Milestone 1C
 """
 
+import os
 import unittest
 from unittest.mock import MagicMock, patch
 from arc_engine import ArcEngine
@@ -19,26 +20,44 @@ class TestIntegrationContext(unittest.TestCase):
     @patch("observer.Observer.observe_state")
     @patch("verifier.Verifier.verify")
     def test_open_app_then_close_it(self, mock_verify, mock_observe, mock_close, mock_launch):
-        with patch.dict("os.environ", {}, clear=True):
-            self.engine.controller_mode = False
-            mock_launch.return_value = (True, "Notepad launched")
-            mock_close.return_value = (True, "Closed notepad")
+        from models import WindowDisplayState, WindowInfo
+        from window_resolver import MockWindowResolver
+
+        clean_env = dict(os.environ)
+        clean_env.pop("ANTIGRAVITY_AGENT", None)
+        with patch.dict("os.environ", clean_env, clear=True):
+            wr = MockWindowResolver()
+            engine = ArcEngine(allow_close=True, window_resolver=wr)
+            engine.process_command("start")
+            engine.controller_mode = False
+
+            def _launch_with_fg(*args, **kwargs):
+                wr.add_window(WindowInfo(
+                    hwnd=101, pid=2001, title="Untitled - Notepad", class_name="Notepad",
+                    is_visible=True, is_responsive=True, display_state=WindowDisplayState.NORMAL,
+                    is_foreground=True,
+                ))
+                return (True, "Notepad launched")
+
+            mock_launch.side_effect = _launch_with_fg
             mock_observe.return_value = {"telemetry_available": True, "process_running": True}
             mock_verify.return_value = VerificationResult(
                 verified=True,
                 status=ExecutionStatus.SUCCESS,
                 category=None,
-                details="Notepad launched successfully"
+                details="Verified"
             )
 
             # Step 1: Open notepad
-            res1 = self.engine.process_command("open notepad")
+            res1 = engine.process_command("open notepad")
             self.assertIn("notepad", res1.lower())
-            self.assertEqual(self.engine.context_store.get_context().active_app, "notepad")
+            self.assertEqual(engine.context_store.get_context().active_app, "notepad")
 
-            # Step 2: Close it (contextual reference)
-            res2 = self.engine.process_command("close it")
-            self.assertIn("Closed notepad", res2)
+            # Step 2: Close it resolves through fresh foreground WindowCloseAction (never AppCloser)
+            res2 = engine.process_command_to_result("close it")
+            self.assertEqual(res2.status, ExecutionStatus.SUCCESS)
+            self.assertIsNone(wr.get_window_by_hwnd(101))
+            mock_close.assert_not_called()
 
     @patch("executor.Executor.execute_app")
     @patch("observer.Observer.observe_state")
@@ -64,10 +83,19 @@ class TestIntegrationContext(unittest.TestCase):
         self.assertFalse(hasattr(ctx, "new_document_created"))
 
     def test_unresolved_context_reference_stops_execution(self):
-        # Empty context, no active app
-        res = self.engine.process_command("close it")
-        self.assertIn("Could not resolve reference 'it'", res)
-        self.assertEqual(self.engine.context_store.get_context().last_execution_status, None)
+        # Normal mode (isolate ANTIGRAVITY_AGENT locally); empty context, no active app
+        import os
+        clean_env = dict(os.environ)
+        clean_env.pop("ANTIGRAVITY_AGENT", None)
+        with patch.dict("os.environ", clean_env, clear=True):
+            orig_cm = self.engine.controller_mode
+            self.engine.controller_mode = False
+            try:
+                res = self.engine.process_command("close it")
+                self.assertIn("unavailable", res.lower())
+                self.assertEqual(self.engine.context_store.get_context().last_execution_status, None)
+            finally:
+                self.engine.controller_mode = orig_cm
 
     def test_ambiguous_context_reference_presents_candidates(self):
         # Manually populate ambiguous context

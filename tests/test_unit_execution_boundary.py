@@ -1,0 +1,470 @@
+"""
+Unit and Integration Tests for ARC Sub-Milestone 2B.4A: Execution Boundary Protection.
+Tests:
+- FileOpenAction extension allowlist enforcement (.txt, .pdf, .docx vs .exe, .bat, .cmd, .ps1, .xyz)
+- Directory opening preservation
+- Executor.execute_file second-stage safety check (with/without action validation)
+- WebOpenAction destination validation (http, https, domain normalization, query params, fragments)
+- WebOpenAction protocol scheme rejection (javascript:, file:, data:, vbscript:, internal schemes)
+- WebOpenAction CLI flag and argument injection rejection (--, -, /, whitespace)
+- WebOpenAction hostname, malformed URL, and port validation
+- Executor.execute_website second-stage safety check
+- Independent OPEN_IN_BROWSER verification
+- Integration tests ensuring invalid files/URLs fail before execution and compound preflight blocks early
+"""
+
+import os
+import unittest
+from unittest.mock import patch, MagicMock
+
+from actions import FileOpenAction, WebOpenAction, SUPPORTED_FILE_EXTENSIONS
+from executor import Executor
+from arc_engine import ArcEngine
+from models import ExecutionStatus, FailureCategory, VerificationResult
+
+
+class TestFileExecutionBoundary(unittest.TestCase):
+    """Tests for FileOpenAction and Executor file execution boundary hardening"""
+
+    def setUp(self):
+        self.mock_file_resolver = MagicMock()
+        self.mock_executor = MagicMock()
+
+    # -------------------------------------------------------------------------
+    # 1. Action Validation Boundary Tests
+    # -------------------------------------------------------------------------
+
+    def test_supported_txt_file_accepted(self):
+        """Supported .txt document is authorized during validation"""
+        self.mock_file_resolver.resolve.return_value = "C:\\docs\\notes.txt"
+        action = FileOpenAction(path_ref="notes.txt", file_resolver=self.mock_file_resolver, executor=self.mock_executor)
+        valid, msg = action.validate()
+        self.assertTrue(valid)
+        self.assertEqual(msg, "Validation successful.")
+
+    def test_supported_pdf_file_accepted(self):
+        """Supported .pdf document is authorized during validation"""
+        self.mock_file_resolver.resolve.return_value = "C:\\docs\\manual.pdf"
+        action = FileOpenAction(path_ref="manual.pdf", file_resolver=self.mock_file_resolver, executor=self.mock_executor)
+        valid, msg = action.validate()
+        self.assertTrue(valid)
+        self.assertEqual(msg, "Validation successful.")
+
+    def test_supported_docx_file_accepted(self):
+        """Supported .docx document is authorized during validation"""
+        self.mock_file_resolver.resolve.return_value = "C:\\docs\\report.docx"
+        action = FileOpenAction(path_ref="report.docx", file_resolver=self.mock_file_resolver, executor=self.mock_executor)
+        valid, msg = action.validate()
+        self.assertTrue(valid)
+        self.assertEqual(msg, "Validation successful.")
+
+    def test_unsupported_extension_rejected(self):
+        """Unsupported arbitrary extension is rejected during validation"""
+        self.mock_file_resolver.resolve.return_value = "C:\\docs\\payload.xyz"
+        action = FileOpenAction(path_ref="payload.xyz", file_resolver=self.mock_file_resolver, executor=self.mock_executor)
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("not supported for security reasons", msg)
+
+    def test_executable_exe_rejected(self):
+        """Executable .exe file is rejected during validation"""
+        self.mock_file_resolver.resolve.return_value = "C:\\bin\\exploit.exe"
+        action = FileOpenAction(path_ref="exploit.exe", file_resolver=self.mock_file_resolver, executor=self.mock_executor)
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("'.exe' is not supported for security reasons", msg)
+
+    def test_batch_bat_rejected(self):
+        """Batch script .bat file is rejected during validation"""
+        self.mock_file_resolver.resolve.return_value = "C:\\scripts\\run.bat"
+        action = FileOpenAction(path_ref="run.bat", file_resolver=self.mock_file_resolver, executor=self.mock_executor)
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("'.bat' is not supported for security reasons", msg)
+
+    def test_cmd_script_rejected(self):
+        """Command script .cmd file is rejected during validation"""
+        self.mock_file_resolver.resolve.return_value = "C:\\scripts\\setup.cmd"
+        action = FileOpenAction(path_ref="setup.cmd", file_resolver=self.mock_file_resolver, executor=self.mock_executor)
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("'.cmd' is not supported for security reasons", msg)
+
+    def test_powershell_ps1_rejected(self):
+        """PowerShell script .ps1 file is rejected during validation"""
+        self.mock_file_resolver.resolve.return_value = "C:\\scripts\\deploy.ps1"
+        action = FileOpenAction(path_ref="deploy.ps1", file_resolver=self.mock_file_resolver, executor=self.mock_executor)
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("'.ps1' is not supported for security reasons", msg)
+
+    @patch("os.path.isdir", return_value=True)
+    def test_existing_directory_opening_preserved(self, mock_isdir):
+        """Existing directory targets are authorized for folder navigation"""
+        self.mock_file_resolver.resolve.return_value = "C:\\Users\\test\\Desktop"
+        action = FileOpenAction(path_ref="desktop", file_resolver=self.mock_file_resolver, executor=self.mock_executor)
+        valid, msg = action.validate()
+        self.assertTrue(valid)
+        self.assertEqual(msg, "Validation successful.")
+
+    # -------------------------------------------------------------------------
+    # 2. Execution Defense (Executor.execute_file) Tests
+    # -------------------------------------------------------------------------
+
+    @patch("os.startfile")
+    def test_executor_rejects_direct_call_with_unsupported_extension(self, mock_startfile):
+        """Direct call to Executor.execute_file with .exe is blocked without calling os.startfile"""
+        executor = Executor()
+        success, msg = executor.execute_file("C:\\malicious\\payload.exe")
+        self.assertFalse(success)
+        self.assertIn("Execution blocked", msg)
+        self.assertIn("'.exe'", msg)
+        mock_startfile.assert_not_called()
+
+    @patch("os.startfile")
+    def test_executor_defense_blocks_when_action_validation_bypassed(self, mock_startfile):
+        """FileOpenAction blocks spoofed resolved_path and Executor blocks unsafe extensions directly."""
+        real_executor = Executor()
+        action = FileOpenAction(path_ref="bypassed", file_resolver=self.mock_file_resolver, executor=real_executor)
+        # Manually force invalid path without calling validate()
+        action.resolved_path = "C:\\dangerous\\attack.ps1"
+
+        success, msg, data = action.execute()
+        self.assertFalse(success)
+        mock_startfile.assert_not_called()
+
+        # Direct Executor boundary independently rejects unsafe extension
+        exec_ok, exec_msg = real_executor.execute_file("C:\\dangerous\\attack.ps1")
+        self.assertFalse(exec_ok)
+        self.assertIn("Execution blocked", exec_msg)
+        mock_startfile.assert_not_called()
+
+    @patch("os.startfile")
+    def test_executor_allows_valid_document_extension(self, mock_startfile):
+        """Executor calls os.startfile for allowed extensions (.pdf, .docx, .txt)"""
+        executor = Executor()
+        success, msg = executor.execute_file("C:\\docs\\report.docx")
+        self.assertTrue(success)
+        self.assertIn("Opened file", msg)
+        mock_startfile.assert_called_once_with("C:\\docs\\report.docx")
+
+    @patch("subprocess.Popen")
+    @patch("os.path.isdir", return_value=True)
+    def test_executor_preserves_folder_opening(self, mock_isdir, mock_popen):
+        """Executor launches explorer.exe for directories"""
+        executor = Executor()
+        success, msg = executor.execute_file("C:\\Users\\test\\Documents")
+        self.assertTrue(success)
+        self.assertIn("Opened folder", msg)
+        mock_popen.assert_called_once_with(["explorer", "C:\\Users\\test\\Documents"], shell=False)
+
+
+class TestWebExecutionBoundary(unittest.TestCase):
+    """Tests for WebOpenAction and Executor website execution boundary hardening"""
+
+    def setUp(self):
+        self.mock_web_resolver = MagicMock()
+        self.mock_app_resolver = MagicMock()
+        self.mock_executor = MagicMock()
+        self.mock_web_resolver.brave_path = "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe"
+        self.mock_app_resolver.resolve.return_value = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+
+    # -------------------------------------------------------------------------
+    # 1. Action Validation Boundary Tests
+    # -------------------------------------------------------------------------
+
+    def test_https_url_accepted(self):
+        """Valid HTTPS URL destination is authorized"""
+        self.mock_web_resolver.resolve.return_value = ("https://example.com", self.mock_web_resolver.brave_path)
+        action = WebOpenAction(
+            website_ref="https://example.com",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertTrue(valid)
+        self.assertEqual(action.url, "https://example.com")
+
+    def test_http_url_accepted(self):
+        """Valid HTTP URL destination is authorized"""
+        self.mock_web_resolver.resolve.return_value = ("http://example.com", self.mock_web_resolver.brave_path)
+        action = WebOpenAction(
+            website_ref="http://example.com",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertTrue(valid)
+
+    def test_normalized_domain_accepted(self):
+        """Domain inputs (github.com) normalized to https://github.com are authorized"""
+        self.mock_web_resolver.resolve.return_value = ("https://github.com", self.mock_web_resolver.brave_path)
+        action = WebOpenAction(
+            website_ref="github.com",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertTrue(valid)
+        self.assertEqual(action.url, "https://github.com")
+
+    def test_url_with_query_parameters_accepted(self):
+        """Valid URL containing query parameters with '&' and '=' is preserved and authorized"""
+        target_url = "https://example.com/search?q=open+source&lang=en&page=1"
+        self.mock_web_resolver.resolve.return_value = (target_url, self.mock_web_resolver.brave_path)
+        action = WebOpenAction(
+            website_ref=target_url,
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertTrue(valid)
+        self.assertEqual(action.url, target_url)
+
+    def test_url_with_fragment_accepted(self):
+        """Valid URL containing fragment '#' is authorized"""
+        target_url = "https://example.com/docs#installation-guide"
+        self.mock_web_resolver.resolve.return_value = (target_url, self.mock_web_resolver.brave_path)
+        action = WebOpenAction(
+            website_ref=target_url,
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertTrue(valid)
+        self.assertEqual(action.url, target_url)
+
+    def test_javascript_scheme_rejected(self):
+        """javascript: URL scheme is strictly rejected"""
+        action = WebOpenAction(
+            website_ref="javascript:alert(1)",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("Invalid URL scheme", msg)
+
+    def test_file_scheme_rejected(self):
+        """file: URL scheme is strictly rejected"""
+        action = WebOpenAction(
+            website_ref="file:///C:/Windows/System32/cmd.exe",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("Invalid URL scheme", msg)
+
+    def test_data_scheme_rejected(self):
+        """data: URL scheme is strictly rejected"""
+        action = WebOpenAction(
+            website_ref="data:text/html,<script>alert(1)</script>",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("Invalid URL scheme", msg)
+
+    def test_vbscript_scheme_rejected(self):
+        """vbscript: URL scheme is strictly rejected"""
+        action = WebOpenAction(
+            website_ref="vbscript:msgbox(1)",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("Invalid URL scheme", msg)
+
+    def test_cli_flag_rejected(self):
+        """Browser CLI flag starting with '--' is rejected"""
+        action = WebOpenAction(
+            website_ref="--remote-debugging-port=9222",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("cannot start with '-' or '/'", msg)
+
+    def test_destination_starting_with_dash_rejected(self):
+        """Destination starting with '-' is rejected"""
+        action = WebOpenAction(
+            website_ref="-incognito",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("cannot start with '-' or '/'", msg)
+
+    def test_missing_hostname_rejected(self):
+        """URL missing hostname (e.g. 'http://' or 'http://:8080') is rejected"""
+        self.mock_web_resolver.resolve.return_value = ("http://", self.mock_web_resolver.brave_path)
+        action = WebOpenAction(
+            website_ref="http://",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("missing or malformed hostname", msg)
+
+    def test_invalid_port_rejected(self):
+        """URL with invalid port number is rejected"""
+        self.mock_web_resolver.resolve.return_value = ("https://example.com:99999", self.mock_web_resolver.brave_path)
+        action = WebOpenAction(
+            website_ref="https://example.com:99999",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("port", msg.lower())
+
+    # -------------------------------------------------------------------------
+    # 2. Independent OPEN_IN_BROWSER Verification
+    # -------------------------------------------------------------------------
+
+    def test_open_in_browser_with_valid_browser_and_url(self):
+        """OPEN_IN_BROWSER with explicit browser name is authorized"""
+        self.mock_app_resolver.resolve.return_value = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+        self.mock_web_resolver.resolve_with_browser.return_value = ("https://example.com", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe")
+        action = WebOpenAction(
+            website_ref="https://example.com",
+            browser_name="chrome",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertTrue(valid)
+        self.assertEqual(action.browser_path, "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe")
+
+    def test_open_in_browser_rejects_cli_flag_in_browser_name(self):
+        """OPEN_IN_BROWSER rejects browser name starting with '-'"""
+        action = WebOpenAction(
+            website_ref="https://example.com",
+            browser_name="--user-data-dir=C:\\temp",
+            web_resolver=self.mock_web_resolver,
+            app_resolver=self.mock_app_resolver,
+            executor=self.mock_executor
+        )
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("cannot start with '-' or '/'", msg)
+
+    # -------------------------------------------------------------------------
+    # 3. Execution Defense (Executor.execute_website) Tests
+    # -------------------------------------------------------------------------
+
+    @patch("subprocess.Popen")
+    def test_executor_execute_website_blocks_cli_flag_argument(self, mock_popen):
+        """Executor.execute_website rejects destination starting with '--'"""
+        executor = Executor()
+        success, msg = executor.execute_website("--app=https://malicious.com", "C:\\browser.exe")
+        self.assertFalse(success)
+        self.assertIn("Execution blocked", msg)
+        mock_popen.assert_not_called()
+
+    @patch("subprocess.Popen")
+    def test_executor_execute_website_blocks_unauthorized_scheme(self, mock_popen):
+        """Executor.execute_website rejects non-HTTP schemes (e.g. javascript:)"""
+        executor = Executor()
+        success, msg = executor.execute_website("javascript:alert(1)", "C:\\browser.exe")
+        self.assertFalse(success)
+        self.assertIn("Execution blocked: unauthorized URL scheme", msg)
+        mock_popen.assert_not_called()
+
+    @patch("subprocess.Popen")
+    def test_executor_execute_website_passes_argument_list_with_shell_false(self, mock_popen):
+        """Executor.execute_website executes browser with argument list and shell=False"""
+        executor = Executor(trusted_roots=("C:\\",))
+        success, msg = executor.execute_website("https://example.com/search?q=test", "C:\\browser.exe")
+        self.assertTrue(success)
+        mock_popen.assert_called_once_with(["C:\\browser.exe", "--new-window", "https://example.com/search?q=test"])
+
+
+class TestExecutionBoundaryIntegration(unittest.TestCase):
+    """End-to-end integration tests through ArcEngine for execution boundary protections"""
+
+    def setUp(self):
+        self.engine = ArcEngine()
+        self.engine.process_command("start")
+
+    @patch("executor.Executor.execute_file")
+    @patch("os.startfile")
+    def test_engine_rejects_invalid_file_extension_before_execution(self, mock_startfile, mock_exec_file):
+        """Invalid file extension (exploit.exe) is rejected during preflight before execution"""
+        with patch("file_resolver.FileResolver.resolve", return_value="C:\\temp\\exploit.exe"):
+            res = self.engine.process_command("open exploit.exe")
+            self.assertIn("is not supported for security reasons", res)
+            mock_exec_file.assert_not_called()
+            mock_startfile.assert_not_called()
+
+    @patch("executor.Executor.execute_website")
+    @patch("subprocess.Popen")
+    def test_engine_rejects_invalid_url_scheme_before_execution(self, mock_popen, mock_exec_web):
+        """Invalid URL scheme (javascript:alert(1)) is rejected during preflight before execution"""
+        res = self.engine.process_command("open javascript:alert(1) in chrome")
+        self.assertIn("Invalid URL scheme", res)
+        mock_exec_web.assert_not_called()
+        mock_popen.assert_not_called()
+
+    @patch("executor.Executor.execute_website")
+    @patch("subprocess.Popen")
+    def test_engine_rejects_browser_cli_flag_before_execution(self, mock_popen, mock_exec_web):
+        """Browser CLI flag starting with '--' is rejected during preflight before execution"""
+        res = self.engine.process_command("open --remote-debugging-port=9222 in chrome")
+        self.assertIn("cannot start with '-' or '/'", res)
+        mock_exec_web.assert_not_called()
+        mock_popen.assert_not_called()
+
+    @patch("executor.Executor.execute_app")
+    @patch("executor.Executor.execute_file")
+    def test_compound_chain_preflight_blocks_early_step_when_later_step_has_invalid_file(
+        self, mock_exec_file, mock_exec_app
+    ):
+        """In a compound chain, if step 2 has an invalid file extension, step 1 is never executed"""
+        with patch("file_resolver.FileResolver.resolve", return_value="C:\\temp\\exploit.exe"):
+            # Step 1 is valid app launch, Step 2 is invalid file
+            res = self.engine.process_command("open notepad then open exploit.exe")
+            # Step 1 must NOT have executed
+            mock_exec_app.assert_not_called()
+            mock_exec_file.assert_not_called()
+            self.assertIn("Chain stopped at step 2 of 2", res)
+            self.assertIn("Completed: 0 actions", res)
+            self.assertIn("is not supported for security reasons", res)
+
+    @patch("executor.Executor.execute_app")
+    @patch("executor.Executor.execute_website")
+    def test_compound_chain_preflight_blocks_early_step_when_later_step_has_invalid_url(
+        self, mock_exec_web, mock_exec_app
+    ):
+        """In a compound chain, if step 2 has an invalid URL scheme, step 1 is never executed"""
+        # Step 1 is valid app launch, Step 2 is invalid URL scheme
+        res = self.engine.process_command("open notepad then open javascript:alert(1) in chrome")
+        mock_exec_app.assert_not_called()
+        mock_exec_web.assert_not_called()
+        self.assertIn("Chain stopped at step 2 of 2", res)
+        self.assertIn("Completed: 0 actions", res)
+        self.assertIn("Invalid URL scheme", res)
+
+
+if __name__ == "__main__":
+    unittest.main()

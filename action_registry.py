@@ -3,77 +3,419 @@ ARC Action Capability Registry - Milestone 2A
 Single source of truth for action registration, metadata, parameter schemas, and instantiation.
 """
 
+import re
+from types import MappingProxyType
 from typing import Dict, Any, List, Optional, Tuple
-from models import ActionSpec, RiskLevel, Intent
+from models import ActionSpec, RiskLevel, Intent, validate_foreground_identity_object
 from actions import (
     Action, AppLaunchAction, FileOpenAction, WebOpenAction,
-    AppCloseAction, CreateFilePrepareAction
+    AppCloseAction, CreateFilePrepareAction,
+    WindowFocusAction, WindowMinimizeAction, WindowMaximizeAction, WindowRestoreAction,
+    WindowCloseAction, WindowMoveAction, WindowResizeAction,
+    validate_app_close_target, validate_window_close_target,
 )
+from window_resolver import IWindowResolver
 from app_resolver import AppResolver
 from file_resolver import FileResolver
 from web_resolver import WebResolver
 from app_closer import AppCloser
+from executor import Executor
 
 
 class ActionRegistry:
     """Authoritative registry for supported ARC action capabilities"""
 
+    CANONICAL_PERMISSION_KEYS = frozenset({
+        "focus",
+        "minimize",
+        "maximize",
+        "restore",
+        "close",
+        "move",
+        "resize",
+    })
+
+    RESERVED_CLOSE_ALIASES = frozenset({
+        "AppClose",
+        "AppCloseAction",
+        "WindowClose",
+        "WindowCloseAction",
+        "CLOSE",
+        "CLOSE_APP",
+        "CLOSE_TAB",
+        "CLOSE_WINDOW",
+        "WINDOW_CLOSE",
+    })
+
+    # Explicit authoritative mapping for every IntentParser output goal (M6.2 Phase 5)
+    # Classifications:
+    # - "supported": Maps directly to a registered ActionRegistry capability
+    # - "system": Engine lifecycle command (no OS Action required)
+    # - "unsupported_recognized": Recognized by IntentParser grammar, not registered as executable capability
+    # - "rejected_control": Explicit fail-closed safety sentinel (NEGATED)
+    # - "unknown": Unrecognized command sentinel (UNKNOWN)
+    INTENT_CAPABILITY_MAP = MappingProxyType({
+        "OPEN_APP": MappingProxyType({"classification": "supported", "action": "AppLaunch"}),
+        "OPEN_FILE": MappingProxyType({"classification": "supported", "action": "FileOpen"}),
+        "OPEN_WEBSITE": MappingProxyType({"classification": "supported", "action": "WebOpen"}),
+        "OPEN_IN_BROWSER": MappingProxyType({"classification": "supported", "action": "WebOpen"}),
+        "CREATE_NEW_FILE": MappingProxyType({"classification": "supported", "action": "CreateFilePrepare"}),
+        "OPEN_TARGET": MappingProxyType({"classification": "supported", "action": "OpenTargetResolution"}),
+        "CLOSE": MappingProxyType({"classification": "supported", "action": "AppClose"}),
+        "CLOSE_APP": MappingProxyType({"classification": "supported", "action": "AppClose"}),
+        "CLOSE_TAB": MappingProxyType({"classification": "unsupported_recognized", "action": None}),
+        "FOCUS_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowFocus"}),
+        "MINIMIZE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowMinimize"}),
+        "MAXIMIZE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowMaximize"}),
+        "RESTORE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowRestore"}),
+        "CLOSE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowClose"}),
+        "MOVE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowMove"}),
+        "RESIZE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowResize"}),
+        "ACTIVATE": MappingProxyType({"classification": "system", "action": None}),
+        "EXIT": MappingProxyType({"classification": "system", "action": None}),
+        "SAVE_FILE": MappingProxyType({"classification": "unsupported_recognized", "action": None}),
+        "NEW_TAB": MappingProxyType({"classification": "unsupported_recognized", "action": None}),
+        "MINIMIZE": MappingProxyType({"classification": "unsupported_recognized", "action": None}),
+        "MAXIMIZE": MappingProxyType({"classification": "unsupported_recognized", "action": None}),
+        "COPY": MappingProxyType({"classification": "unsupported_recognized", "action": None}),
+        "PASTE": MappingProxyType({"classification": "unsupported_recognized", "action": None}),
+        "UNDO": MappingProxyType({"classification": "unsupported_recognized", "action": None}),
+        "REDO": MappingProxyType({"classification": "unsupported_recognized", "action": None}),
+        "NEGATED": MappingProxyType({"classification": "rejected_control", "action": None}),
+        "UNKNOWN": MappingProxyType({"classification": "unknown", "action": None}),
+    })
+
     def __init__(self):
         self._specs: Dict[str, ActionSpec] = {}
+        self._alias_to_spec: Dict[str, str] = {}
         self._register_defaults()
 
     def _register_defaults(self):
-        """Register standard ARC Milestone 1A/1B/1C action capabilities"""
+        """Register standard ARC Milestone 1A/1B/1C and Gate 5D action capabilities"""
         self.register_action(ActionSpec(
             name="AppLaunch",
             action_class=AppLaunchAction,
             param_schema={"app_name": str},
-            risk_level=RiskLevel.LOW
+            risk_level=RiskLevel.LOW,
+            required_permission=None,
+            is_destructive=False,
+            is_protected=False,
         ))
 
         self.register_action(ActionSpec(
             name="FileOpen",
             action_class=FileOpenAction,
             param_schema={"path_ref": str},
-            risk_level=RiskLevel.LOW
+            risk_level=RiskLevel.LOW,
+            required_permission=None,
+            is_destructive=False,
+            is_protected=False,
         ))
 
         self.register_action(ActionSpec(
             name="WebOpen",
             action_class=WebOpenAction,
             param_schema={"website_ref": str},
-            risk_level=RiskLevel.LOW
+            risk_level=RiskLevel.LOW,
+            required_permission=None,
+            is_destructive=False,
+            is_protected=False,
         ))
 
         self.register_action(ActionSpec(
             name="AppClose",
             action_class=AppCloseAction,
             param_schema={"app_name": str},
-            risk_level=RiskLevel.HIGH
+            risk_level=RiskLevel.HIGH,
+            required_permission="close",
+            is_destructive=True,
+            is_protected=True,
+            aliases=("AppCloseAction", "CLOSE", "CLOSE_APP", "CLOSE_TAB"),
         ))
 
         self.register_action(ActionSpec(
             name="CreateFilePrepare",
             action_class=CreateFilePrepareAction,
             param_schema={"target_app": str},
-            risk_level=RiskLevel.LOW
+            risk_level=RiskLevel.LOW,
+            required_permission=None,
+            is_destructive=False,
+            is_protected=False,
+        ))
+
+        self.register_action(ActionSpec(
+            name="WindowFocus",
+            action_class=WindowFocusAction,
+            param_schema={"target": str},
+            risk_level=RiskLevel.LOW,
+            required_permission="focus",
+            is_destructive=False,
+            is_protected=True,
+            aliases=("WindowFocusAction",),
+        ))
+
+        self.register_action(ActionSpec(
+            name="WindowMinimize",
+            action_class=WindowMinimizeAction,
+            param_schema={"target": str},
+            risk_level=RiskLevel.LOW,
+            required_permission="minimize",
+            is_destructive=False,
+            is_protected=True,
+            aliases=("WindowMinimizeAction",),
+        ))
+
+        self.register_action(ActionSpec(
+            name="WindowMaximize",
+            action_class=WindowMaximizeAction,
+            param_schema={"target": str},
+            risk_level=RiskLevel.LOW,
+            required_permission="maximize",
+            is_destructive=False,
+            is_protected=True,
+            aliases=("WindowMaximizeAction",),
+        ))
+
+        self.register_action(ActionSpec(
+            name="WindowRestore",
+            action_class=WindowRestoreAction,
+            param_schema={"target": str},
+            risk_level=RiskLevel.LOW,
+            required_permission="restore",
+            is_destructive=False,
+            is_protected=True,
+            aliases=("WindowRestoreAction",),
+        ))
+
+        self.register_action(ActionSpec(
+            name="WindowClose",
+            action_class=WindowCloseAction,
+            param_schema={"target": str},
+            risk_level=RiskLevel.LOW,
+            required_permission="close",
+            is_destructive=True,
+            is_protected=True,
+            aliases=("WindowCloseAction", "CLOSE_WINDOW", "WINDOW_CLOSE"),
+        ))
+
+        self.register_action(ActionSpec(
+            name="WindowMove",
+            action_class=WindowMoveAction,
+            param_schema={"target": str, "x": int, "y": int},
+            risk_level=RiskLevel.LOW,
+            required_permission="move",
+            is_destructive=False,
+            is_protected=True,
+            aliases=("WindowMoveAction",),
+        ))
+
+        self.register_action(ActionSpec(
+            name="WindowResize",
+            action_class=WindowResizeAction,
+            param_schema={"target": str, "width": int, "height": int},
+            risk_level=RiskLevel.LOW,
+            required_permission="resize",
+            is_destructive=False,
+            is_protected=True,
+            aliases=("WindowResizeAction",),
         ))
 
     def register_action(self, spec: ActionSpec):
-        """Register a new action capability specification"""
+        """
+        Register a new action capability specification after strict metadata,
+        duplicate canonical name, and alias collision validation.
+        """
+        meta_ok, meta_err = self.validate_spec_metadata(spec)
+        if not meta_ok:
+            raise ValueError(meta_err)
+
+        if spec.name in self._specs or spec.name in self._alias_to_spec:
+            raise ValueError(f"Duplicate or conflicting action capability name '{spec.name}'.")
+
+        aliases = getattr(spec, "aliases", ())
+        for alias in aliases:
+            if alias == spec.name:
+                continue
+            if alias in self._specs or alias in self._alias_to_spec:
+                raise ValueError(f"Conflicting action alias '{alias}' cannot shadow an existing capability.")
+
         self._specs[spec.name] = spec
+        for alias in aliases:
+            if alias != spec.name:
+                self._alias_to_spec[alias] = spec.name
+
+    def snapshot_capabilities(self) -> Tuple[MappingProxyType, MappingProxyType]:
+        """Return immutable snapshots of registered ActionSpecs and aliases."""
+        return (
+            MappingProxyType(dict(self._specs)),
+            MappingProxyType(dict(self._alias_to_spec)),
+        )
 
     def is_registered(self, name: str) -> bool:
-        """Check if action name is registered"""
+        """Check if action name is registered."""
         return name in self._specs
 
     def get_spec(self, name: str) -> Optional[ActionSpec]:
-        """Retrieve ActionSpec for an action name"""
-        return self._specs.get(name)
+        """Retrieve ActionSpec for an action name or declared alias."""
+        if not isinstance(name, str) or not name:
+            return None
+        if name in self._specs:
+            return self._specs[name]
+        canonical = self._alias_to_spec.get(name)
+        if canonical:
+            return self._specs.get(canonical)
+        return None
 
     def get_supported_actions(self) -> List[ActionSpec]:
         """Return list of all registered action specs"""
         return list(self._specs.values())
+
+    def validate_spec_metadata(self, spec: Optional[ActionSpec]) -> Tuple[bool, str]:
+        """
+        Validate that an ActionSpec carries coherent, well-typed capability metadata.
+        Destructive/high-risk, close-class, or protected actions missing valid
+        permission metadata fail closed.
+        """
+        if not isinstance(spec, ActionSpec):
+            return False, "Capability specification is missing or not an ActionSpec."
+        if not isinstance(spec.name, str) or not spec.name.strip():
+            return False, "Capability specification name is missing or invalid."
+        if spec.name in self.CANONICAL_PERMISSION_KEYS:
+            return False, f"Action name '{spec.name}' cannot collide with canonical permission key."
+        if not isinstance(spec.action_class, type):
+            return False, f"Invalid action_class on ActionSpec '{spec.name}'."
+        if not isinstance(spec.risk_level, RiskLevel):
+            return False, f"Invalid risk_level type on ActionSpec '{spec.name}'."
+        if not isinstance(spec.is_destructive, bool):
+            return False, f"Invalid is_destructive type on ActionSpec '{spec.name}'."
+        if not isinstance(spec.is_protected, bool):
+            return False, f"Invalid is_protected type on ActionSpec '{spec.name}'."
+        if spec.required_permission is not None and (
+            not isinstance(spec.required_permission, str) or not spec.required_permission.strip()
+        ):
+            return False, f"Invalid required_permission on ActionSpec '{spec.name}'."
+        aliases = getattr(spec, "aliases", ())
+        if not isinstance(aliases, (tuple, list)) or any(not isinstance(a, str) or not a.strip() for a in aliases):
+            return False, f"Invalid aliases metadata on ActionSpec '{spec.name}'."
+
+        # Known destructive close Action classes must declare matching close/destructive metadata
+        if issubclass(spec.action_class, (AppCloseAction, WindowCloseAction)):
+            if not spec.is_destructive or not spec.is_protected or spec.required_permission != "close":
+                return (
+                    False,
+                    f"Close capability '{spec.name}' ({spec.action_class.__name__}) must declare is_destructive=True, is_protected=True, required_permission='close'.",
+                )
+            if issubclass(spec.action_class, AppCloseAction) and spec.risk_level != RiskLevel.HIGH:
+                return False, f"AppClose capability '{spec.name}' must declare RiskLevel.HIGH."
+
+        # Known protected Window classes must declare matching window permission
+        window_class_perms = {
+            WindowFocusAction: "focus",
+            WindowMinimizeAction: "minimize",
+            WindowMaximizeAction: "maximize",
+            WindowRestoreAction: "restore",
+            WindowMoveAction: "move",
+            WindowResizeAction: "resize",
+        }
+        for wcls, expected_perm in window_class_perms.items():
+            if issubclass(spec.action_class, wcls):
+                if not spec.is_protected or spec.required_permission != expected_perm:
+                    return (
+                        False,
+                        f"Window capability '{spec.name}' must declare is_protected=True and required_permission='{expected_perm}'.",
+                    )
+
+        # Canonical close alias protection & alias-permission coherence
+        for alias in aliases:
+            if alias in self.CANONICAL_PERMISSION_KEYS:
+                return False, f"Alias '{alias}' on '{spec.name}' cannot collide with canonical permission key."
+            if alias in self.RESERVED_CLOSE_ALIASES and (
+                spec.required_permission != "close" or not spec.is_destructive or not spec.is_protected
+            ):
+                return (
+                    False,
+                    f"Alias permission mismatch: reserved close alias '{alias}' requires 'close', is_destructive=True, is_protected=True.",
+                )
+
+        if spec.is_destructive or spec.risk_level == RiskLevel.HIGH:
+            if not spec.is_protected:
+                return False, f"Destructive or HIGH-risk capability '{spec.name}' must set is_protected=True."
+            if not spec.required_permission or spec.required_permission not in self.CANONICAL_PERMISSION_KEYS:
+                return (
+                    False,
+                    f"Destructive or HIGH-risk capability '{spec.name}' lacks a valid required_permission.",
+                )
+
+        if spec.required_permission is not None:
+            if spec.required_permission not in self.CANONICAL_PERMISSION_KEYS:
+                return False, f"Unknown required_permission '{spec.required_permission}' on ActionSpec '{spec.name}'."
+            if not spec.is_protected:
+                return False, f"Capability '{spec.name}' with required_permission must set is_protected=True."
+
+        if spec.is_protected and not spec.required_permission:
+            return False, f"Protected capability '{spec.name}' must declare required_permission."
+
+        return True, "Capability metadata valid."
+
+    def is_window_action(self, action_name: str) -> bool:
+        """Check if an action name maps to a registered authoritative Window capability."""
+        spec = self.get_spec(action_name)
+        if spec is None:
+            return False
+        return spec.name.startswith("Window") and spec.is_protected
+
+    def is_close_action(self, action_name: str) -> bool:
+        """Check if an action name maps to an authoritative registered close capability."""
+        spec = self.get_spec(action_name)
+        if spec is None:
+            return False
+        ok, _ = self.validate_spec_metadata(spec)
+        return ok and spec.required_permission == "close"
+
+    def is_destructive_action(self, action_name: str) -> bool:
+        """Check authoritative metadata for whether an action is destructive."""
+        spec = self.get_spec(action_name)
+        if spec is None:
+            return False
+        ok, _ = self.validate_spec_metadata(spec)
+        if not ok:
+            return True
+        return bool(spec.is_destructive or spec.risk_level == RiskLevel.HIGH)
+
+    def is_protected_action(self, action_name: str) -> bool:
+        """
+        Check if an action is protected under centralized engine authorization.
+        Driven by authoritative ActionSpec metadata; unknown/unregistered or
+        invalidly configured capabilities fail closed (protected = True).
+        """
+        if not isinstance(action_name, str) or not action_name.strip():
+            return True
+        spec = self.get_spec(action_name)
+        if spec is None:
+            return True
+        ok, _ = self.validate_spec_metadata(spec)
+        if not ok:
+            return True
+        return bool(
+            spec.is_protected
+            or spec.is_destructive
+            or spec.risk_level == RiskLevel.HIGH
+            or spec.required_permission is not None
+        )
+
+    def get_permission_key_for_action(self, action_name: str) -> Optional[str]:
+        """Return canonical permission key from authoritative metadata, or None if unmapped/invalid."""
+        if not isinstance(action_name, str) or not action_name.strip():
+            return None
+        if action_name in self.CANONICAL_PERMISSION_KEYS:
+            return action_name
+        spec = self.get_spec(action_name)
+        if spec is None:
+            return None
+        ok, _ = self.validate_spec_metadata(spec)
+        if not ok:
+            return None
+        return spec.required_permission
 
     def get_capability_descriptors(self) -> List[Dict[str, Any]]:
         """
@@ -86,38 +428,119 @@ class ActionRegistry:
             descriptors.append({
                 "goal": "OPEN_APP",
                 "description": "Launch a desktop application by name.",
-                "required_entities": ["target_app"]
+                "required_entities": ["target_app"],
+                "entity_types": {"target_app": "string"},
             })
         if self.is_registered("FileOpen"):
             descriptors.append({
                 "goal": "OPEN_FILE",
                 "description": "Open a local file or document by path or filename.",
-                "required_entities": ["path_ref"]
+                "required_entities": ["path_ref"],
+                "entity_types": {"path_ref": "string"},
             })
         if self.is_registered("WebOpen"):
             descriptors.append({
                 "goal": "OPEN_WEBSITE",
                 "description": "Open a URL or web domain in the default browser.",
-                "required_entities": ["website"]
+                "required_entities": ["website"],
+                "entity_types": {"website": "string"},
             })
             descriptors.append({
                 "goal": "OPEN_IN_BROWSER",
                 "description": "Open a URL or web domain in a specific browser.",
-                "required_entities": ["website", "browser"]
+                "required_entities": ["website", "browser"],
+                "entity_types": {"website": "string", "browser": "string"},
             })
         if self.is_registered("CreateFilePrepare"):
             descriptors.append({
                 "goal": "CREATE_NEW_FILE",
                 "description": "Prepare a new blank file in an editor application.",
-                "required_entities": ["target_app"]
+                "required_entities": ["target_app"],
+                "entity_types": {"target_app": "string"},
             })
         if self.is_registered("AppClose"):
             descriptors.append({
                 "goal": "CLOSE_APP",
                 "description": "Terminate or close a running application.",
-                "required_entities": ["target_app"]
+                "required_entities": ["target_app"],
+                "entity_types": {"target_app": "string"},
+            })
+        if self.is_registered("WindowFocus"):
+            descriptors.append({
+                "goal": "FOCUS_WINDOW",
+                "description": "Bring a uniquely identified visible desktop window to the foreground.",
+                "required_entities": ["target"],
+                "entity_types": {"target": "string"},
+            })
+        if self.is_registered("WindowMinimize"):
+            descriptors.append({
+                "goal": "MINIMIZE_WINDOW",
+                "description": "Minimize a uniquely identified desktop window.",
+                "required_entities": ["target"],
+                "entity_types": {"target": "string"},
+            })
+        if self.is_registered("WindowMaximize"):
+            descriptors.append({
+                "goal": "MAXIMIZE_WINDOW",
+                "description": "Maximize a uniquely identified desktop window.",
+                "required_entities": ["target"],
+                "entity_types": {"target": "string"},
+            })
+        if self.is_registered("WindowRestore"):
+            descriptors.append({
+                "goal": "RESTORE_WINDOW",
+                "description": "Restore a uniquely identified desktop window from minimized or maximized state.",
+                "required_entities": ["target"],
+                "entity_types": {"target": "string"},
+            })
+        if self.is_registered("WindowClose"):
+            descriptors.append({
+                "goal": "CLOSE_WINDOW",
+                "description": "Close a uniquely identified visible desktop window (protected by authorization and freeze policy).",
+                "required_entities": ["target"],
+                "entity_types": {"target": "string"},
+            })
+        if self.is_registered("WindowMove"):
+            descriptors.append({
+                "goal": "MOVE_WINDOW",
+                "description": "Move a uniquely identified desktop window to integer screen coordinates (x, y).",
+                "required_entities": ["target", "x", "y"],
+                "entity_types": {"target": "string", "x": "integer", "y": "integer"},
+            })
+        if self.is_registered("WindowResize"):
+            descriptors.append({
+                "goal": "RESIZE_WINDOW",
+                "description": "Resize a uniquely identified desktop window to positive integer dimensions (width, height).",
+                "required_entities": ["target", "width", "height"],
+                "entity_types": {"target": "string", "width": "integer", "height": "integer"},
             })
         return descriptors
+
+    def get_intent_capability_table(self) -> MappingProxyType:
+        """Return the authoritative IntentParser-to-ActionRegistry classification table."""
+        return self.INTENT_CAPABILITY_MAP
+
+    def classify_intent_goal(self, goal: Optional[str]) -> Dict[str, Any]:
+        """Classify any intent goal into supported, system, unsupported_recognized, rejected_control, or unknown."""
+        if not goal or not isinstance(goal, str) or not goal.strip():
+            return {"goal": goal, "classification": "unknown", "action": None, "registered": False}
+
+        goal_key = goal.strip().upper()
+        entry = self.INTENT_CAPABILITY_MAP.get(goal_key)
+        if entry is None:
+            return {"goal": goal_key, "classification": "unregistered", "action": None, "registered": False}
+
+        action_name = entry.get("action")
+        is_reg = True
+        if entry["classification"] == "supported" and action_name not in (None, "OpenTargetResolution"):
+            is_reg = self.is_registered(action_name)
+
+        return {
+            "goal": goal_key,
+            "classification": entry["classification"],
+            "action": action_name,
+            "registered": is_reg,
+        }
 
     def validate_schema(self, name: str, parameters: Dict[str, Any]) -> Tuple[bool, str]:
         """Validate parameter existence against registered schema"""
@@ -131,13 +554,57 @@ class ActionRegistry:
 
         return True, "Schema validation successful."
 
+    @staticmethod
+    def _is_registry_unsafe_tab_or_placeholder(target: Any, is_app_close: bool = False) -> bool:
+        """ActionRegistry independent check rejecting tab references and placeholder targets before instantiation."""
+        if not isinstance(target, str):
+            return True
+        s = re.sub(r"\s+", " ", target.strip()).rstrip(".,;!? \t").lower().replace("\u2019", "'")
+        if not s:
+            return True
+        if " - " not in s and re.search(r"\btabs?\b", s):
+            owners = (
+                r"(?:google\s+chrome|chrome|microsoft\s+edge|ms\s+edge|edge|mozilla\s+firefox|firefox|"
+                r"brave\s+browser|brave|opera|safari|vivaldi|arc\s+browser|arc|comet\s+browser|browser|"
+                r"(?:(?:this|that|the|my|active|current|focused|foreground|same)\s+)?windows?)"
+            )
+            mods = (
+                r"(?:current|active|present|focused|previous|last|open|other|new|first|second|third|fourth|fifth|"
+                r"\d+(?:st|nd|rd|th)|next|pinned|unpinned|incognito|private|duplicate|rightmost|leftmost|"
+                r"main|primary|inactive|background|browser)"
+            )
+            cur = s
+            prev = None
+            while cur != prev:
+                prev = cur
+                cur = re.sub(r"(?:,\s*|\s+)(?:right\s+now|now|please|immediately|quickly|already|pls|plz)$", "", cur).strip(" ,.;!?\t")
+                cur = re.sub(r"\s+(?:that|which)\s+(?:is|are|was|were)(?:\s+\w+){0,2}\s+(?:open|active|focused|selected|current|pinned|duplicated)$", "", cur).strip(" ,.;!?\t")
+                cur = re.sub(r"\s+(?:(?:on|to|at|from)\s+(?:the\s+)?(?:left|right|far\s+left|far\s+right|front|back|end)|to\s+the\s+(?:left|right))$", "", cur).strip(" ,.;!?\t")
+                cur = re.sub(rf"^(?:in|on|of|from|inside|for|within)\s+(?:the\s+|my\s+)?{owners}\s+(.+)$", r"\1", cur).strip()
+                cur = re.sub(rf"\s+(?:in|on|of|from|inside|for|within)\s+(?:the\s+|my\s+)?{owners}$", "", cur).strip()
+            if re.match(
+                rf"^(?:(?:the|a|an|this|that|my|all|another|each|every)\s+)?(?:(?:the|my)\s+)?(?:{owners}(?:'s|s')?\s+)?"
+                rf"(?:{mods}\s+){{0,3}}tabs?(?:\s+#?\d+)?$",
+                cur,
+            ):
+                return True
+        if is_app_close and s in {
+            "it", "this", "that", "them", "these", "those", "window", "the window",
+            "this window", "that window", "active window", "current window",
+            "app", "the app", "application", "the application", "active app", "current app",
+        }:
+            return True
+        return False
+
     def create_action(
         self,
         intent: Intent,
         app_resolver: Optional[AppResolver] = None,
         file_resolver: Optional[FileResolver] = None,
         web_resolver: Optional[WebResolver] = None,
-        app_closer: Optional[AppCloser] = None
+        app_closer: Optional[AppCloser] = None,
+        executor: Optional[Executor] = None,
+        window_resolver: Optional[IWindowResolver] = None,
     ) -> List[Action]:
         """
         Instantiate concrete Action instances from structured Intent using registered specs.
@@ -152,50 +619,129 @@ class ActionRegistry:
         app_res = app_resolver or AppResolver()
         file_res = file_resolver or FileResolver()
         web_res = web_resolver or WebResolver()
-        app_cls = app_closer or AppCloser()
+        app_cls = app_closer
+        exec_dep = executor
 
         if goal == "OPEN_APP":
             app_name = entities.get("target_app") or entities.get("target") or ""
-            return [AppLaunchAction(app_name=app_name, app_resolver=app_res)]
+            return [AppLaunchAction(app_name=app_name, app_resolver=app_res, executor=exec_dep, app_closer=app_cls)]
 
         elif goal == "OPEN_FILE":
             path_ref = entities.get("path_ref") or entities.get("target") or ""
-            return [FileOpenAction(path_ref=path_ref, file_resolver=file_res)]
+            return [FileOpenAction(path_ref=path_ref, file_resolver=file_res, executor=exec_dep)]
 
         elif goal == "OPEN_WEBSITE":
             website_ref = entities.get("website") or entities.get("target") or ""
-            return [WebOpenAction(website_ref=website_ref, web_resolver=web_res, app_resolver=app_res)]
+            return [WebOpenAction(website_ref=website_ref, web_resolver=web_res, app_resolver=app_res, executor=exec_dep)]
 
         elif goal == "OPEN_IN_BROWSER":
             website_ref = entities.get("website") or ""
             browser_name = entities.get("browser")
-            return [WebOpenAction(website_ref=website_ref, browser_name=browser_name, web_resolver=web_res, app_resolver=app_res)]
+            return [WebOpenAction(website_ref=website_ref, browser_name=browser_name, web_resolver=web_res, app_resolver=app_res, executor=exec_dep)]
 
         elif goal == "CREATE_NEW_FILE":
             target_app = entities.get("target_app") or context.get("app") or "notepad"
-            return [CreateFilePrepareAction(target_app=target_app, app_resolver=app_res)]
+            return [CreateFilePrepareAction(target_app=target_app, app_resolver=app_res, executor=exec_dep, app_closer=app_cls)]
 
-        elif goal in ["CLOSE_APP", "CLOSE", "CLOSE_TAB"]:
-            app_name = entities.get("target_app") or entities.get("target") or "active window"
+        elif goal in ["CLOSE_APP", "CLOSE"]:
+            raw_app = entities.get("target_app") or entities.get("target")
+            if self._is_registry_unsafe_tab_or_placeholder(raw_app, is_app_close=True):
+                return []
+            ok_app, _ = validate_app_close_target(raw_app)
+            if not ok_app:
+                return []
+            app_name = raw_app.strip()
             return [AppCloseAction(app_name=app_name, app_closer=app_cls)]
+
+        elif goal == "CLOSE_TAB":
+            return []
 
         elif goal == "OPEN_TARGET":
             target = entities.get("target") or ""
             if app_res.is_known_app_or_browser(target):
-                return [AppLaunchAction(app_name=target, app_resolver=app_res)]
+                return [AppLaunchAction(app_name=target, app_resolver=app_res, executor=exec_dep, app_closer=app_cls)]
 
             t_lower = target.lower()
             if any(t_lower.startswith(p) for p in ["http://", "https://", "www."]) or any(tld in t_lower for tld in [".com", ".org", ".net"]):
-                return [WebOpenAction(website_ref=target, web_resolver=web_res, app_resolver=app_res)]
+                return [WebOpenAction(website_ref=target, web_resolver=web_res, app_resolver=app_res, executor=exec_dep)]
 
             if file_res.resolve(target):
-                return [FileOpenAction(path_ref=target, file_resolver=file_res)]
+                return [FileOpenAction(path_ref=target, file_resolver=file_res, executor=exec_dep)]
 
             results = file_res.search_by_name(target)
             if results:
-                top_match_path = results[0][0]
-                return [FileOpenAction(path_ref=top_match_path, file_resolver=file_res)]
+                if len(results) == 1:
+                    top_match_path = results[0][0]
+                    return [FileOpenAction(path_ref=top_match_path, file_resolver=file_res, executor=exec_dep)]
+                return [FileOpenAction(path_ref=target, file_resolver=file_res, executor=exec_dep)]
 
-            return [AppLaunchAction(app_name=target, app_resolver=app_res)]
+            return [AppLaunchAction(app_name=target, app_resolver=app_res, executor=exec_dep, app_closer=app_cls)]
+
+        elif goal in ["FOCUS_WINDOW", "SWITCH_TO_WINDOW", "ACTIVATE_WINDOW"]:
+            target = entities.get("target") or entities.get("target_app") or ""
+            fg_id = getattr(intent, "_foreground_binding", None)
+            return [WindowFocusAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+
+        elif goal == "MINIMIZE_WINDOW":
+            target = entities.get("target") or entities.get("target_app") or ""
+            fg_id = getattr(intent, "_foreground_binding", None)
+            return [WindowMinimizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+
+        elif goal == "MINIMIZE":
+            target = (entities.get("target") or entities.get("target_app") or "").strip()
+            if not target:
+                # Bare MINIMIZE terminal intent has no registered executable capability
+                return []
+            fg_id = getattr(intent, "_foreground_binding", None)
+            return [WindowMinimizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+
+        elif goal == "MAXIMIZE_WINDOW":
+            target = entities.get("target") or entities.get("target_app") or ""
+            fg_id = getattr(intent, "_foreground_binding", None)
+            return [WindowMaximizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+
+        elif goal == "MAXIMIZE":
+            target = (entities.get("target") or entities.get("target_app") or "").strip()
+            if not target:
+                # Bare MAXIMIZE terminal intent has no registered executable capability
+                return []
+            fg_id = getattr(intent, "_foreground_binding", None)
+            return [WindowMaximizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+
+        elif goal in ["SAVE_FILE", "NEW_TAB", "COPY", "PASTE", "UNDO", "REDO", "NEGATED", "UNKNOWN"]:
+            return []
+
+        elif goal in ["RESTORE_WINDOW", "RESTORE"]:
+            target = entities.get("target") or entities.get("target_app") or ""
+            fg_id = getattr(intent, "_foreground_binding", None)
+            return [WindowRestoreAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+
+        elif goal in ["CLOSE_WINDOW", "WINDOW_CLOSE"]:
+            target = entities.get("target") or entities.get("target_app") or ""
+            fg_id = getattr(intent, "_foreground_binding", None)
+            if self._is_registry_unsafe_tab_or_placeholder(target, is_app_close=False):
+                return []
+            if fg_id is not None:
+                ok_fg, _ = validate_foreground_identity_object(fg_id)
+                if not ok_fg:
+                    return []
+            ok_win, _ = validate_window_close_target(target, fg_id)
+            if not ok_win:
+                return []
+            return [WindowCloseAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+
+        elif goal in ["MOVE_WINDOW", "WINDOW_MOVE"]:
+            target = entities.get("target") or entities.get("target_app") or ""
+            x = entities.get("x")
+            y = entities.get("y")
+            fg_id = getattr(intent, "_foreground_binding", None)
+            return [WindowMoveAction(target=target, x=x, y=y, window_resolver=window_resolver, foreground_identity=fg_id)]
+
+        elif goal in ["RESIZE_WINDOW", "WINDOW_RESIZE"]:
+            target = entities.get("target") or entities.get("target_app") or ""
+            width = entities.get("width")
+            height = entities.get("height")
+            fg_id = getattr(intent, "_foreground_binding", None)
+            return [WindowResizeAction(target=target, width=width, height=height, window_resolver=window_resolver, foreground_identity=fg_id)]
 
         return []

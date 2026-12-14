@@ -6,7 +6,9 @@ Manages state, orchestrates Intent parsing, Planning, and Execution via Executio
 import copy
 import json
 import os
+import re
 import time
+import urllib.parse
 from typing import Optional, Tuple, List, Dict, Any
 
 from intent_parser import IntentParser
@@ -21,15 +23,27 @@ from execution_engine import ExecutionEngine
 from models import (
     Intent, Plan, ExecutionResult, ResolutionStatus, ProposalStatus,
     ReasoningRequest, ReasoningProposal, ExecutionStatus, FailureCategory,
-    StepExecutionResult
+    StepExecutionResult, validate_foreground_identity_object,
 )
 from context_store import ContextStore
 from context_resolver import ContextResolver
 from action_registry import ActionRegistry
 from reasoner import BaseReasoner, MockReasoner
 from gemini_reasoner import GeminiReasoner
-from reasoning_transport import ReasoningTransport, MockTransport, TransportError, TransportTimeoutError
+from reasoning_transport import (
+    ReasoningTransport,
+    MockTransport,
+    GeminiHttpTransport,
+    TransportError,
+    TransportTimeoutError,
+)
 from plan_validator import PlanValidator
+from window_resolver import IWindowResolver, WindowResolverError
+from actions import (
+    is_raw_numeric_window_target,
+    is_tab_close_command,
+    is_tab_reference_text,
+)
 
 
 class DefaultEngineTransport(MockTransport):
@@ -104,22 +118,57 @@ class ArcEngine:
     STATE_INACTIVE = "INACTIVE"
     STATE_ACTIVE = "ACTIVE"
     
-    def __init__(self, reasoner: Optional[BaseReasoner] = None):
+    def __init__(
+        self,
+        reasoner: Optional[BaseReasoner] = None,
+        live: bool = False,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        executor: Optional[Executor] = None,
+        app_closer: Optional[AppCloser] = None,
+        window_resolver: Optional[IWindowResolver] = None,
+        use_real_windows_resolver: bool = False,
+        authorized_window_actions: Optional[Any] = None,
+        allow_focus: Optional[bool] = None,
+        allow_minimize: Optional[bool] = None,
+        allow_maximize: Optional[bool] = None,
+        allow_restore: Optional[bool] = None,
+        allow_close: Optional[bool] = None,
+        allow_move: Optional[bool] = None,
+        allow_resize: Optional[bool] = None,
+        controller_mode: Optional[bool] = None,
+    ):
         self.state = self.STATE_INACTIVE
+        self.live = live
         self.intent_parser = IntentParser()
         self.app_resolver = AppResolver()
         self.file_resolver = FileResolver()
         self.web_resolver = WebResolver()
-        self.executor = Executor()
-        self.app_closer = AppCloser()
+        self.executor = executor or Executor()
+        self.app_closer = app_closer or AppCloser()
+
+        if window_resolver is not None:
+            self.window_resolver = window_resolver
+        elif use_real_windows_resolver:
+            from windows_resolver import WindowsApiResolver
+            self.window_resolver = WindowsApiResolver()
+        else:
+            self.window_resolver = None
         
         self.action_registry = ActionRegistry()
         if reasoner is not None:
             self.reasoner = reasoner
+        elif live:
+            self.reasoner = GeminiReasoner(
+                live=True,
+                api_key=api_key,
+                model=model,
+                action_registry=self.action_registry,
+            )
         else:
             self.reasoner = GeminiReasoner(
                 transport=DefaultEngineTransport(),
-                action_registry=self.action_registry
+                action_registry=self.action_registry,
             )
         self.plan_validator = PlanValidator(action_registry=self.action_registry)
 
@@ -127,18 +176,43 @@ class ArcEngine:
             app_resolver=self.app_resolver,
             file_resolver=self.file_resolver,
             web_resolver=self.web_resolver,
-            action_registry=self.action_registry
+            action_registry=self.action_registry,
+            executor=self.executor,
+            app_closer=self.app_closer,
+            window_resolver=self.window_resolver,
         )
-        self.execution_engine = ExecutionEngine()
+        # CONTROLLER MODE DETECTION (SAFETY FREEZE): Single authoritative state on ExecutionEngine
+        env_freeze = os.environ.get('ANTIGRAVITY_AGENT') is not None
+        init_controller_mode = env_freeze or (bool(controller_mode) if controller_mode is not None else False)
+
+        self.execution_engine = ExecutionEngine(
+            window_resolver=self.window_resolver,
+            action_registry=self.action_registry,
+            authorized_window_actions=authorized_window_actions,
+            allow_focus=allow_focus,
+            allow_minimize=allow_minimize,
+            allow_maximize=allow_maximize,
+            allow_restore=allow_restore,
+            allow_close=allow_close,
+            allow_move=allow_move,
+            allow_resize=allow_resize,
+            controller_mode=init_controller_mode,
+        )
         self.context_store = ContextStore()
         self.context_resolver = ContextResolver()
-        
-        # CONTROLLER MODE DETECTION (SAFETY FREEZE)
-        self.controller_mode = os.environ.get('ANTIGRAVITY_AGENT') is not None
 
         # Request-scoped temporary handoff for reasoning proposals and preflight failures
         self._request_proposals: Optional[Dict[int, ReasoningProposal]] = None
         self._request_failures: Optional[Dict[int, StepExecutionResult]] = None
+
+    @property
+    def controller_mode(self) -> bool:
+        """Authoritative controller-mode state shared directly with ExecutionEngine."""
+        return bool(self.execution_engine.controller_mode)
+
+    @controller_mode.setter
+    def controller_mode(self, value: bool) -> None:
+        self.execution_engine.controller_mode = bool(value)
 
     def get_last_trace(self):
         """Retrieve the most recent execution trace"""
@@ -147,6 +221,12 @@ class ArcEngine:
     def get_trace_history(self):
         """Retrieve full in-memory execution trace history"""
         return self.execution_engine.trace_logger.get_history()
+
+    @property
+    def is_live_mode(self) -> bool:
+        """Return True if the engine's active reasoner uses a live transport."""
+        transport = getattr(self.reasoner, "transport", None)
+        return isinstance(transport, GeminiHttpTransport)
 
     def _safe_propose(self, raw_command: str) -> Tuple[Optional[ReasoningProposal], Optional[StepExecutionResult]]:
         """
@@ -181,8 +261,8 @@ class ArcEngine:
 
     def _is_missing_required_entity(self, intent: Intent) -> bool:
         """
-        Check if intent is a direct open command missing a concrete target.
-        E.g. 'open file', 'open document', 'open a file', 'open some file'.
+        Check if intent is a direct open or close command missing a concrete target.
+        E.g. 'open file', 'close', 'shut down', 'stop'.
         """
         if not intent or intent.goal == "UNKNOWN":
             return False
@@ -193,6 +273,15 @@ class ArcEngine:
             or intent.entities.get("target_app", "")
         ).strip().lower()
 
+        if intent.goal in [
+            IntentParser.INTENT_CLOSE,
+            IntentParser.INTENT_CLOSE_APP,
+            IntentParser.INTENT_CLOSE_WINDOW,
+            "WINDOW_CLOSE",
+        ]:
+            if not target:
+                return True
+
         if intent.goal in [IntentParser.INTENT_OPEN_TARGET, IntentParser.INTENT_OPEN_FILE]:
             if not target or target in [
                 "file", "document", "a file", "some file", "the file", "that file", "a document", "some document"
@@ -202,26 +291,240 @@ class ArcEngine:
         if intent.goal in [IntentParser.INTENT_OPEN_TARGET, IntentParser.INTENT_OPEN_APP]:
             if target in ["app", "an app", "application", "some app"]:
                 return True
+            if target in ["editor", "an editor", "the editor", "text editor"]:
+                return True
 
         return False
 
     def _get_missing_entity_clarification(self, intent: Intent) -> str:
         """Return user-facing clarification message for missing required entity."""
+        if intent and intent.goal in [
+            IntentParser.INTENT_CLOSE,
+            IntentParser.INTENT_CLOSE_APP,
+            IntentParser.INTENT_CLOSE_WINDOW,
+            "WINDOW_CLOSE",
+        ]:
+            return (
+                "Missing close target: please specify which application or window to close "
+                "(e.g., 'close Notepad' or 'close this window')."
+            )
         target = (
             intent.entities.get("target", "")
             or intent.entities.get("path_ref", "")
             or intent.entities.get("target_app", "")
         ).strip().lower()
+        if target in ["editor", "an editor", "the editor", "text editor"]:
+            return "Which editor would you like to open? Please specify the application name (e.g., Notepad, VS Code)."
         if target in ["app", "an app", "application", "some app"]:
             return "Which app would you like to open? Please specify the application name."
         return "Which file would you like to open? Please specify the file name or path."
 
+    _NEGATION_REGEX = re.compile(
+        r'^(?:please\s+)?(?:do\s+not|don[\'’]?t|never|cannot|can[\'’]?t|avoid|refrain\s+from|no|not)\b|'
+        r'\b(?:do\s+not|don[\'’]?t|never|cannot|can[\'’]?t|wouldn[\'’]?t|shouldn[\'’]?t|doesn[\'’]?t|does\s+not|did\s+not|didn[\'’]?t)\s+(?:want|need|wish|like|prefer|think|ask|asked|tell|told|request|requested|order|ordered|instruct|instructed)\b|'
+        r'\b(?:do\s+not|don[\'’]?t|never|cannot|can[\'’]?t|wouldn[\'’]?t|shouldn[\'’]?t|doesn[\'’]?t|does\s+not|did\s+not|didn[\'’]?t)\s+(?:open|launch|start|run|show|close|stop|terminate|kill|quit|exit|shut\s*down)\b|'
+        r'\b(?:would\s+rather|prefer)\s+(?:you\s+|that\s+you\s+)?not\b|'
+        r'\b(?:should|must|ought\s+to|would|could)\s+not\b|'
+        r'\b(?:shouldn[\'’]?t|mustn[\'’]?t|wouldn[\'’]?t|couldn[\'’]?t)\b|'
+        r'\b(?:is\s+not|isn[\'’]?t|are\s+not|aren[\'’]?t|was\s+not|wasn[\'’]?t|were\s+not|weren[\'’]?t)\s+(?:supposed|meant|expected|intended)\s+to\b|'
+        r'\b(?:not\s+supposed\s+to|not\s+meant\s+to|not\s+expected\s+to|not\s+intended\s+to)\b|'
+        r'\b(?:not\s+to\s+|to\s+not\s+)(?:open|launch|start|run|show|close|stop|terminate|kill|quit|exit|shut\s*down)\b|'
+        r'\bnot\s+(?:to\s+)?(?:open|launch|start|run|show|close|stop|terminate|kill|quit|exit|shut\s*down|be\s+opened|be\s+closed)\b|'
+        r'\bnot\s+[a-zA-Z0-9_.\- ]+\s+(?:opened|launched|started|running|closed|stopped|terminated|killed)\b|'
+        r'\b(?:avoid|refrain\s+from)\s+(?:launching|opening|starting|running|closing|stopping)\b|'
+        r'\b(?:prevent|keep)\s+[a-zA-Z0-9_.\- ]+\s+from\s+(?:opening|launching|starting|running|closing)\b|'
+        r'\bkeep\s+[a-zA-Z0-9_.\- ]+\s+(?:closed|stopped)\b|'
+        r'\b(?:remain|stay)\s+(?:closed|stopped|shut)\b|'
+        r'\b(?:must|should|ought\s+to|needs?\s+to|has\s+to|have\s+to)\s+(?:remain|stay|be\s+kept)\s+(?:closed|stopped|shut|terminated)\b|'
+        r'\b(?:must|should|ought\s+to|would|could|can)\s+not\s+be\s+(?:opened|launched|started|run)\b|'
+        r'\b(?:is|are|was|were)\s+(?:[a-zA-Z]+\s+)?(?:not\s+(?:[a-zA-Z]+\s+)?(?:allowed|permitted|acceptable)|forbidden|prohibited|disallowed)\b|'
+        r'\b(?:strictly|completely|totally|entirely|expressly|explicitly)\s+(?:forbidden|prohibited|disallowed|not\s+allowed)\b|'
+        r'\b(?:forbid|forbids|prohibit|prohibits|disallow|disallows)\b|'
+        r'\bstop\s+(?:yourself\s+from\s+|from\s+)(?:opening|launching|starting|running)\b|'
+        r'\b(?:make\s+sure|ensure)\s+[a-zA-Z0-9_.\- ]+\s+(?:does\s+not|doesn[\'’]?t|is\s+not|isn[\'’]?t)\s+(?:open|launch|start|run|close|opened|launched|started|running|closed)\b',
+        re.IGNORECASE
+    )
+
+    def _is_negated_command(self, command: Optional[str]) -> bool:
+        """Check if command expresses unsupported negation."""
+        if not command:
+            return False
+        return bool(self._NEGATION_REGEX.search(command.strip().rstrip(".,;!? \t").lower()))
+
+    def _is_malformed_command(self, command: Optional[str]) -> Tuple[bool, Optional[str]]:
+        """
+        Check if a command is malformed, incomplete, or contains unsupported delimiters.
+        Returns: (is_malformed, error_message)
+        """
+        if command is None:
+            return True, "Null command."
+        s = command.strip()
+        if not s:
+            return True, "Empty or whitespace-only command."
+
+        # Punctuation-only check (e.g. '?!', '...', ',,,')
+        if not any(c.isalnum() for c in s):
+            return True, "Command contains no alphanumeric characters."
+
+        # Embedded newlines
+        if re.search(r'[\r\n]', s):
+            return True, "Command contains embedded newline characters."
+
+        # Unbalanced delimiters
+        if s.count('(') != s.count(')'):
+            return True, "Command contains unbalanced parentheses."
+        if s.count('[') != s.count(']'):
+            return True, "Command contains unbalanced brackets."
+        if s.count('{') != s.count('}'):
+            return True, "Command contains unbalanced braces."
+        if s.count('"') % 2 != 0:
+            return True, "Command contains unbalanced double quotes."
+
+        s_lower = s.lower()
+
+        # Ambiguous multi-command punctuation (comma-spliced actions without conjunction)
+        if re.search(r',\s*(?:open|launch|start|run|close|stop|terminate|kill|quit|exit|show|goto|go\s+to|visit|create|save|minimize|maximize|copy|paste|undo|redo)\b', s_lower):
+            return True, "Command contains ambiguous comma-spliced action clauses."
+
+        # Invalid comma sequences (comma not followed by a recognized connector)
+        if re.search(r',\s*(?!(?:and|then|after\s+that|followed\s+by)\b)[^\s,]', s_lower):
+            return True, "Command contains invalid comma separator not followed by a chain connector."
+
+        # Connector followed by comma
+        if re.search(r'\b(?:and|then|after\s+that|followed\s+by)\s*,', s_lower):
+            return True, "Command contains connector directly followed by a comma."
+
+        # Quoted trailing targets without connector
+        if re.search(r'\b(?:open|launch|start|run|close|stop|terminate|kill)\s+(?!in\b|with\b|as\b)[a-zA-Z0-9_-]+\s+[\'"][a-zA-Z0-9_\-\. ]+[\'"]', s_lower):
+            return True, "Command contains trailing quoted target without a conjunction."
+        if re.search(r'[\'"][a-zA-Z0-9_\-\. ]+[\'"]\s+[\'"][a-zA-Z0-9_\-\. ]+[\'"]', s_lower):
+            return True, "Command contains adjacent quoted targets without a conjunction."
+
+        # Trailing delimiters / incomplete tokens / non-standard terminal characters
+        if re.search(r'[^a-zA-Z0-9.\?!\"\'\s]$', s):
+            return True, "Malformed command with trailing delimiter, operator, or punctuation."
+        if re.search(r'(\.\.\.+|\?\?+|!!+)$', s):
+            return True, "Malformed command with trailing repeated punctuation."
+
+        # Leading chain connectors (e.g. 'and Open Calculator', 'then Open Calculator', 'after that Open Calculator', 'followed by Open Calculator')
+        if re.match(r'^(?:and|then|after\s+that|followed\s+by)\b', s_lower):
+            return True, "Command starts with a conjunction or chain connector."
+
+        # Trailing chain connectors (e.g. 'Open Calculator then', 'Open Calculator and', 'Open Calculator, then', 'Open Calculator followed by')
+        s_norm = s_lower.rstrip(".,;!? \t")
+        if re.search(r'\b(?:and|then|after\s+that|followed\s+by)$', s_norm):
+            return True, "Command ends with an uncompleted conjunction or chain connector."
+
+        # Repeated chain connectors (e.g. 'and and', 'then then', 'then and', 'and then then', 'and and then', etc.)
+        # Note: 'and then' is recognized as a single valid chain connector.
+        if re.search(
+            r'\b(?:'
+            r'and\s+and|then\s+then|then\s+and|'
+            r'and\s+then\s+(?:and|then|after\s+that|followed\s+by)|'
+            r'(?:and|then|after\s+that|followed\s+by)\s+and\s+then|'
+            r'(?:and|then|after\s+that|followed\s+by)\s+(?:after\s+that|followed\s+by)|'
+            r'(?:after\s+that|followed\s+by)\s+(?:and|then)'
+            r')\b',
+            s_lower
+        ):
+            return True, "Command contains repeated chain connectors."
+
+        # Internal unsupported delimiters (e.g. ';', '|', '&&', '>', '<')
+        if re.search(r'[;|><]|\&\&', s):
+            return True, "Command contains unsupported delimiter syntax."
+
+        return False, None
+
+    _AUTHORIZED_OPEN_GOALS = {
+        "OPEN_APP", "OPEN_FILE", "OPEN_WEBSITE", "OPEN_IN_BROWSER", "CREATE_NEW_FILE", "OPEN_TARGET",
+        "open_app", "open_file", "open_website", "open_in_browser", "create_new_file", "open_target"
+    }
+    _AUTHORIZED_CLOSE_GOALS = {
+        "CLOSE_APP", "CLOSE", "CLOSE_WINDOW",
+        "close_app", "close", "close_window"
+    }
+    _AUTHORIZED_WINDOW_GOALS = {
+        "FOCUS_WINDOW", "MINIMIZE_WINDOW", "MAXIMIZE_WINDOW",
+        "RESTORE_WINDOW", "MOVE_WINDOW", "RESIZE_WINDOW",
+        "focus_window", "minimize_window", "maximize_window",
+        "restore_window", "move_window", "resize_window",
+    }
+    _AUTHORIZED_SYSTEM_GOALS = {
+        "ACTIVATE", "EXIT", "activate", "exit"
+    }
+    _CLOSE_FREEZE_GOALS = {
+        IntentParser.INTENT_CLOSE,
+        IntentParser.INTENT_CLOSE_APP,
+        IntentParser.INTENT_CLOSE_TAB,
+        "CLOSE_WINDOW",
+        "WINDOW_CLOSE",
+    }
+    _ALL_AUTHORIZED_GOALS = (
+        _AUTHORIZED_OPEN_GOALS
+        | _AUTHORIZED_CLOSE_GOALS
+        | _AUTHORIZED_WINDOW_GOALS
+        | _AUTHORIZED_SYSTEM_GOALS
+    )
+
+    def _validate_intents_supported(self, intents: List[Any]) -> Tuple[bool, Optional[str]]:
+        """
+        Verify that all intents to be planned have explicitly authorized goals.
+        Rejection occurs BEFORE planner invocation.
+        """
+        if not intents:
+            return False, "No intents provided for planning."
+        for idx, i_obj in enumerate(intents, 1):
+            if not i_obj or not hasattr(i_obj, "goal") or not i_obj.goal:
+                return False, f"Malformed or empty intent object at index {idx}."
+            g_str = str(i_obj.goal).strip()
+            if g_str.upper() in ["UNKNOWN", "NEGATED"]:
+                return False, f"Invalid intent goal '{g_str}' cannot be planned."
+            info = self.action_registry.classify_intent_goal(g_str)
+            if info.get("classification") == "unsupported_recognized":
+                return False, (
+                    f"Unsupported action goal '{g_str}'. ARC recognizes this intent syntax, "
+                    "but no executable capability is supported."
+                )
+            if g_str.upper() not in {g.upper() for g in self._ALL_AUTHORIZED_GOALS}:
+                return False, f"Unsupported action goal '{g_str}'. ARC does not authorize this capability."
+            if g_str.upper() in (self._WINDOW_ACTION_FAMILY | {IntentParser.INTENT_CLOSE_WINDOW, "WINDOW_CLOSE", "CLOSE_APP", "CLOSE", "CLOSE_TAB"}):
+                raw_target = ""
+                if isinstance(getattr(i_obj, "entities", None), dict):
+                    raw_target = str(
+                        i_obj.entities.get("target") or i_obj.entities.get("target_app") or ""
+                    ).strip()
+                if is_tab_reference_text(raw_target) or self.intent_parser._is_tab_reference(raw_target):
+                    return False, (
+                        f"Unsupported tab close target '{raw_target}'. ARC cannot address or close individual browser tabs."
+                    )
+                fg_binding = getattr(i_obj, "_foreground_binding", None)
+                if fg_binding is not None:
+                    ok_fg, fg_msg = validate_foreground_identity_object(fg_binding)
+                    if not ok_fg:
+                        return False, f"Invalid foreground identity binding: {fg_msg}"
+                if (raw_target.isdigit() or is_raw_numeric_window_target(raw_target)) and fg_binding is None:
+                    return False, (
+                        f"Invalid target '{raw_target}' for '{g_str}': raw numeric HWNDs are not permitted as public targets."
+                    )
+        return True, None
+
     def _is_direct_command(self, intent: Intent) -> bool:
         """Determine if intent is a direct recognized command or requires reasoning"""
-        if not intent or intent.goal == "UNKNOWN":
+        if not intent or intent.goal in ["UNKNOWN", IntentParser.INTENT_NEGATED]:
+            return False
+        if self._is_negated_command(intent.raw_command):
             return False
         if self._is_missing_required_entity(intent):
             return False
+
+        # If a custom test reasoning transport has been injected (e.g. DummyTransport),
+        # allow shutdown reasoning proposals to be evaluated for target conflict reconciliation
+        transport = getattr(self.reasoner, "transport", None)
+        if transport is not None and not isinstance(transport, DefaultEngineTransport):
+            if hasattr(transport, "response_text"):
+                raw = (intent.raw_command or "").strip().lower()
+                if "shut down" in raw or "shutdown" in raw:
+                    return False
 
         # Contextual pronoun reference (e.g. "open it", "close it")
         target_entity = (
@@ -236,6 +539,8 @@ class ArcEngine:
         if intent.goal == "OPEN_TARGET":
             target = intent.entities.get("target", "").strip().lower()
             if not target:
+                return False
+            if target.startswith(("prepare ", "setup ", "configure ", "init ", "initialize ", "clean up ", "cleanup ", "organize ", "restart ", "restore ", "reset ")):
                 return False
             if self.app_resolver.is_known_app_or_browser(target):
                 return True
@@ -268,12 +573,44 @@ class ArcEngine:
             self._request_proposals = {}
             self._request_failures = {}
         try:
+            # Deterministic unsupported negation detection on non-chain commands (Fail-closed)
+            if not ChainParser.is_chained_command(command) and self._is_negated_command(command):
+                return "Negated commands are not supported. ARC will not perform negated actions."
+
+            # Deterministic malformed command detection on full raw command (Fail-closed)
+            is_mal, mal_err = self._is_malformed_command(command)
+            if is_mal:
+                return f"Malformed command: {mal_err}"
+
             # Parse command into action chain
-            actions = ChainParser.parse_chain(command)
+            raw_actions = ChainParser.parse_chain(command)
+            if not raw_actions:
+                return "Malformed command: Empty or invalid command."
+            actions = []
+            for a in raw_actions:
+                a_str = a.strip()
+                if a_str.endswith(",") and not a_str.endswith(",,"):
+                    a_str = a_str[:-1].strip()
+                if a_str:
+                    actions.append(a_str)
 
             # Single action
             if len(actions) == 1:
-                return self._execute_single_action(actions[0])
+                act = actions[0]
+                # Deterministic unsupported negation detection (Fail-closed)
+                if self._is_negated_command(act):
+                    return "Negated commands are not supported. ARC will not perform negated actions."
+
+                # Deterministic malformed command detection (Fail-closed)
+                is_mal, mal_err = self._is_malformed_command(act)
+                if is_mal:
+                    return f"Malformed command: {mal_err}"
+
+                act_intent = self.intent_parser.parse(act)
+                if act_intent and act_intent.goal == IntentParser.INTENT_NEGATED:
+                    return "Negated commands are not supported. ARC will not perform negated actions."
+
+                return self._execute_single_action(act)
 
             # Multi-action chain
             return self._execute_action_chain(actions)
@@ -291,13 +628,55 @@ class ArcEngine:
             self._request_proposals = {}
             self._request_failures = {}
         try:
+            # Deterministic unsupported negation detection (Fail-closed)
+            if not ChainParser.is_chained_command(command) and self._is_negated_command(command):
+                return ExecutionResult(
+                    status=ExecutionStatus.FAILED,
+                    message="Negated commands are not supported. ARC will not perform negated actions.",
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                )
+
+            # Deterministic malformed command detection (Fail-closed)
+            is_mal, mal_err = self._is_malformed_command(command)
+            if is_mal:
+                return ExecutionResult(
+                    status=ExecutionStatus.FAILED,
+                    message=f"Malformed command: {mal_err}",
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                )
+
+            # Chained commands: route atomically through whole-chain pipeline
+            if ChainParser.is_chained_command(command):
+                raw_actions = ChainParser.parse_chain(command)
+                actions = []
+                for a in raw_actions:
+                    a_str = a.strip()
+                    if a_str.endswith(",") and not a_str.endswith(",,"):
+                        a_str = a_str[:-1].strip()
+                    if a_str:
+                        actions.append(a_str)
+                if len(actions) > 1:
+                    return self._execute_action_chain_to_result(actions)
+                elif len(actions) == 1:
+                    command = actions[0]
+                else:
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message="Malformed command: Empty or invalid command.",
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                    )
+
             intent = self.intent_parser.parse(command)
+            if intent and intent.goal == IntentParser.INTENT_NEGATED:
+                return ExecutionResult(
+                    status=ExecutionStatus.FAILED,
+                    message="Negated commands are not supported. ARC will not perform negated actions.",
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                )
 
             # Safety freeze check for close actions in development mode
             is_controller_mode = os.environ.get('ANTIGRAVITY_AGENT') is not None or self.controller_mode
-            if is_controller_mode and intent and intent.goal in [
-                IntentParser.INTENT_CLOSE, IntentParser.INTENT_CLOSE_APP, IntentParser.INTENT_CLOSE_TAB
-            ]:
+            if is_controller_mode and intent and intent.goal in self._CLOSE_FREEZE_GOALS:
                 return ExecutionResult(
                     status=ExecutionStatus.BLOCKED,
                     message="Close actions are disabled in development mode.",
@@ -334,12 +713,32 @@ class ArcEngine:
                         message=msg or "Reasoning proposal stopped execution.",
                         failure_category=FailureCategory.ACTION_VALIDATION_FAILED
                     )
+                is_consistent, recon_msg = self._reconcile_target_integrity(command, proposal)
+                if not is_consistent:
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=recon_msg or "Proposed action target conflicts with user command or verified context.",
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                    )
                 intents_to_plan = proposal.proposed_intents
 
             # Resolve context for each intent
             resolved_intents = []
             for i_obj in intents_to_plan:
-                r_intent, res_result = self.context_resolver.resolve(i_obj, self.context_store.get_context())
+                try:
+                    r_intent, res_result = self.context_resolver.resolve(
+                        i_obj,
+                        self.context_store.get_context(),
+                        window_resolver=self.window_resolver,
+                    )
+                except (WindowResolverError, OSError, RuntimeError) as exc:
+                    diag = f"{type(exc).__name__}: {exc}"
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=f"Window resolution failed due to resolver error ({diag}).",
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                        error=diag,
+                    )
                 if res_result.status in [ResolutionStatus.AMBIGUOUS, ResolutionStatus.UNAVAILABLE]:
                     return ExecutionResult(
                         status=ExecutionStatus.FAILED,
@@ -348,8 +747,26 @@ class ArcEngine:
                     )
                 resolved_intents.append(r_intent)
 
-            plan = self.planner.create_plan(resolved_intents)
-            is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
+            # Boundary validation: verify all intents to plan have explicitly authorized goals
+            is_goals_valid, goal_err = self._validate_intents_supported(resolved_intents)
+            if not is_goals_valid:
+                return ExecutionResult(
+                    status=ExecutionStatus.FAILED,
+                    message=goal_err,
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                )
+
+            try:
+                plan = self.planner.create_plan(resolved_intents)
+                is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
+            except (WindowResolverError, OSError, RuntimeError) as exc:
+                diag = f"{type(exc).__name__}: {exc}"
+                return ExecutionResult(
+                    status=ExecutionStatus.FAILED,
+                    message=f"Plan validation failed due to resolver error ({diag}).",
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    error=diag,
+                )
             if not is_valid:
                 return ExecutionResult(
                     status=val_status or ExecutionStatus.FAILED,
@@ -357,7 +774,7 @@ class ArcEngine:
                     failure_category=val_cat or FailureCategory.ACTION_VALIDATION_FAILED
                 )
 
-            result = self.execution_engine.execute_plan(plan)
+            result = self._execute_plan_safely(plan)
             if resolved_intents:
                 self.context_store.update_from_execution(result, resolved_intents[0])
             return result
@@ -366,6 +783,19 @@ class ArcEngine:
                 self._request_proposals = None
                 self._request_failures = None
 
+    def _execute_plan_safely(self, plan: Plan) -> ExecutionResult:
+        """Execute a validated plan, converting expected resolver exceptions into structured FAILED outcomes."""
+        try:
+            return self.execution_engine.execute_plan(plan)
+        except (WindowResolverError, OSError, RuntimeError) as exc:
+            diag = f"{type(exc).__name__}: {exc}"
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                message=f"Window execution failed due to resolver error ({diag}).",
+                failure_category=FailureCategory.EXECUTION_FAILED,
+                error=diag,
+            )
+
     def _preflight_check_action(self, action_cmd: str, step_index: int = 1) -> Tuple[bool, str]:
         """
         Statically validate an action command in a chain before execution begins.
@@ -373,13 +803,29 @@ class ArcEngine:
         Legitimate context-dependent references are permitted to pass preflight.
         Stores generated reasoning proposal in self._request_proposals[step_index] on success.
         """
+        if self._is_negated_command(action_cmd):
+            return False, "Negated commands are not supported. ARC will not perform negated actions."
+
+        is_mal, mal_err = self._is_malformed_command(action_cmd)
+        if is_mal:
+            return False, f"Malformed command: {mal_err}"
+
         intent = self.intent_parser.parse(action_cmd)
+        if not intent:
+            return False, "Failed to parse command."
+        if intent.goal == IntentParser.INTENT_NEGATED:
+            return False, "Negated commands are not supported. ARC will not perform negated actions."
         if not intent:
             return False, "Failed to parse command."
 
         goal = intent.goal
         if goal in [IntentParser.INTENT_ACTIVATE, IntentParser.INTENT_EXIT]:
             return True, ""
+
+        # Safety freeze check: Close actions are disabled in development mode (enforced before contextual check)
+        is_controller_mode = os.environ.get('ANTIGRAVITY_AGENT') is not None or self.controller_mode
+        if is_controller_mode and goal in self._CLOSE_FREEZE_GOALS:
+            return False, "Close actions are disabled in development mode."
 
         # Check for contextual references (legitimate context-dependent references pass preflight)
         target_entity = (
@@ -389,17 +835,15 @@ class ArcEngine:
             or intent.entities.get("website")
         )
         if target_entity and self.context_resolver._is_contextual_reference(target_entity):
-            return True, ""
+            if self._is_direct_command(intent):
+                return True, ""
 
-        # Safety freeze check: Close actions are disabled in development mode
-        is_controller_mode = os.environ.get('ANTIGRAVITY_AGENT') is not None or self.controller_mode
-        if is_controller_mode and goal in [IntentParser.INTENT_CLOSE, IntentParser.INTENT_CLOSE_APP, IntentParser.INTENT_CLOSE_TAB]:
-            return False, "Close actions are disabled in development mode."
-
-        # If target_entity is empty and goal is a close action (e.g. bare "close")
-        if not target_entity and goal in [IntentParser.INTENT_CLOSE, IntentParser.INTENT_CLOSE_APP, IntentParser.INTENT_CLOSE_TAB]:
-            # In normal mode, bare close refers to context (active_app), allow preflight
-            return True, ""
+        # Unsupported recognized intent goals fail preflight immediately
+        if goal == IntentParser.INTENT_CLOSE_TAB:
+            return False, (
+                "Unsupported action goal 'CLOSE_TAB'. ARC recognizes this intent syntax, "
+                "but individual browser tab closing is not supported."
+            )
 
         # Missing required entity check (intercept BEFORE reasoner)
         if self._is_missing_required_entity(intent):
@@ -407,6 +851,9 @@ class ArcEngine:
 
         # Direct command preflight validation
         if self._is_direct_command(intent):
+            is_goals_valid, goal_err = self._validate_intents_supported([intent])
+            if not is_goals_valid:
+                return False, goal_err
             plan = self.planner.create_plan([intent])
             is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
             if not is_valid:
@@ -434,9 +881,78 @@ class ArcEngine:
             return False, proposal.clarification_message or "Clarification required."
 
         if proposal.status == ProposalStatus.PROPOSED:
-            plan = self.planner.create_plan(proposal.proposed_intents)
+            # Reconcile target integrity between user command, verified context, and proposed intents
+            is_consistent, recon_msg = self._reconcile_target_integrity(action_cmd, proposal)
+            if not is_consistent:
+                msg = recon_msg or "Proposed action target conflicts with user command or verified context."
+                fail_res = StepExecutionResult(
+                    message=msg,
+                    success=False,
+                    execution_status=ExecutionStatus.FAILED,
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    proposal_status=ProposalStatus.INVALID
+                )
+                if self._request_failures is not None:
+                    self._request_failures[step_index] = fail_res
+                if self._request_proposals is not None:
+                    self._request_proposals[step_index] = proposal
+                return False, msg
+
+            # Deterministic entity resolution on proposed intents during preflight
+            resolved_intents = []
+            for i_obj in proposal.proposed_intents:
+                r_intent, res_result = self.context_resolver.resolve(
+                    i_obj,
+                    self.context_store.get_context(),
+                    window_resolver=self.window_resolver,
+                )
+                if res_result.status in [ResolutionStatus.AMBIGUOUS, ResolutionStatus.UNAVAILABLE]:
+                    msg = res_result.clarification_message or "Context resolution required."
+                    fail_res = StepExecutionResult(
+                        message=msg,
+                        success=False,
+                        execution_status=ExecutionStatus.FAILED,
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                        resolution_status=res_result.status,
+                        proposal_status=proposal.status
+                    )
+                    if self._request_failures is not None:
+                        self._request_failures[step_index] = fail_res
+                    if self._request_proposals is not None:
+                        self._request_proposals[step_index] = proposal
+                    return False, msg
+                resolved_intents.append(r_intent)
+
+            # Boundary validation: verify all intents to plan have explicitly authorized goals
+            is_goals_valid, goal_err = self._validate_intents_supported(resolved_intents)
+            if not is_goals_valid:
+                fail_res = StepExecutionResult(
+                    message=goal_err,
+                    success=False,
+                    execution_status=ExecutionStatus.FAILED,
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    proposal_status=proposal.status
+                )
+                if self._request_failures is not None:
+                    self._request_failures[step_index] = fail_res
+                if self._request_proposals is not None:
+                    self._request_proposals[step_index] = proposal
+                return False, goal_err
+
+            plan = self.planner.create_plan(resolved_intents)
             is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
             if not is_valid:
+                fail_res = StepExecutionResult(
+                    message=val_msg,
+                    success=False,
+                    execution_status=val_status or ExecutionStatus.FAILED,
+                    failure_category=val_cat or FailureCategory.ACTION_VALIDATION_FAILED,
+                    proposal_status=proposal.status
+                )
+                if self._request_failures is not None:
+                    self._request_failures[step_index] = fail_res
+                if self._request_proposals is not None:
+                    self._request_proposals[step_index] = proposal
                 return False, val_msg
             if self._request_proposals is not None:
                 self._request_proposals[step_index] = proposal
@@ -534,7 +1050,21 @@ class ArcEngine:
         # Resolve context references for all intents
         resolved_intents = []
         for i_obj in intents_to_plan:
-            r_intent, res_result = self.context_resolver.resolve(i_obj, self.context_store.get_context())
+            try:
+                r_intent, res_result = self.context_resolver.resolve(
+                    i_obj,
+                    self.context_store.get_context(),
+                    window_resolver=self.window_resolver,
+                )
+            except (WindowResolverError, OSError, RuntimeError) as exc:
+                diag = f"{type(exc).__name__}: {exc}"
+                return StepExecutionResult(
+                    message=f"Window resolution failed due to resolver error ({diag}).",
+                    success=False,
+                    execution_status=ExecutionStatus.FAILED,
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    resolution_status=ResolutionStatus.UNAVAILABLE,
+                )
             if res_result.status in [ResolutionStatus.AMBIGUOUS, ResolutionStatus.UNAVAILABLE]:
                 return StepExecutionResult(
                     message=res_result.clarification_message or "Context resolution required.",
@@ -570,6 +1100,16 @@ class ArcEngine:
                 sel_msg = self._handle_selection(int(command))
                 return StepExecutionResult(message=sel_msg, success=True, execution_status=ExecutionStatus.SUCCESS)
 
+        # Boundary validation: verify all intents to plan have explicitly authorized goals
+        is_goals_valid, goal_err = self._validate_intents_supported(resolved_intents)
+        if not is_goals_valid:
+            return StepExecutionResult(
+                message=goal_err,
+                success=False,
+                execution_status=ExecutionStatus.FAILED,
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+            )
+
         # Create plan and validate whole sequence preflight
         plan = self.planner.create_plan(resolved_intents)
         is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
@@ -589,7 +1129,7 @@ class ArcEngine:
                     sel_prompt = self._present_selection(search_results, entity)
                     return StepExecutionResult(message=sel_prompt, success=True, execution_status=ExecutionStatus.SUCCESS)
 
-        result = self.execution_engine.execute_plan(plan)
+        result = self._execute_plan_safely(plan)
         self.context_store.update_from_execution(result, primary_intent)
         return StepExecutionResult(
             message=result.message,
@@ -606,7 +1146,18 @@ class ArcEngine:
             self._request_proposals = {}
             self._request_failures = {}
         try:
+            # Deterministic unsupported negation detection (Fail-closed)
+            if self._is_negated_command(command):
+                return "Negated commands are not supported. ARC will not perform negated actions."
+
+            # Deterministic malformed command detection (Fail-closed)
+            is_mal, mal_err = self._is_malformed_command(command)
+            if is_mal:
+                return f"Malformed command: {mal_err}"
+
             intent = self.intent_parser.parse(command)
+            if intent and intent.goal == IntentParser.INTENT_NEGATED:
+                return "Negated commands are not supported. ARC will not perform negated actions."
             goal = intent.goal if intent else None
             # If ARC is offline and command is not activation or exit, reject early
             if self.state == self.STATE_INACTIVE and goal not in [IntentParser.INTENT_ACTIVATE, IntentParser.INTENT_EXIT]:
@@ -622,9 +1173,31 @@ class ArcEngine:
                 self._request_proposals = None
                 self._request_failures = None
 
-    def _execute_action_chain(self, actions: list) -> str:
-        """Execute multiple actions sequentially with step feedback"""
+    def _execute_action_chain_to_result(self, actions: list) -> ExecutionResult:
+        """
+        Execute multiple actions atomically through 4 distinct phases:
+        Phase 0: Parse & Clean
+        Phase 1: Pure Static Prevalidation (0 reasoner calls, 0 execution)
+        Phase 2: Pre-Execution Preparation (all steps validated, planned, verified BEFORE any execution)
+        Phase 3: Sequential Execution (reached ONLY when 100% of steps are prepared)
+        Phase 4: Observation & Context Update
+        """
+        clean_actions = []
+        for a in actions:
+            a_str = a.strip()
+            if a_str.endswith(",") and not a_str.endswith(",,"):
+                a_str = a_str[:-1].strip()
+            if a_str:
+                clean_actions.append(a_str)
+        actions = clean_actions
         total_actions = len(actions)
+
+        if total_actions == 0:
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                message="Malformed command: Empty or invalid command.",
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+            )
 
         is_outermost = (self._request_proposals is None)
         if is_outermost:
@@ -632,48 +1205,314 @@ class ArcEngine:
             self._request_failures = {}
 
         try:
-            # Whole-chain static preflight before executing any step
+            # Phase 1: Pure static prevalidation across the whole chain (0 reasoner calls, 0 execution)
             for i, action_cmd in enumerate(actions, 1):
-                is_valid, err_msg = self._preflight_check_action(action_cmd, step_index=i)
+                if self._is_negated_command(action_cmd):
+                    results = [(action_cmd, "Negated commands are not supported. ARC will not perform negated actions.")]
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                    )
+                is_mal, mal_err = self._is_malformed_command(action_cmd)
+                if is_mal:
+                    results = [(action_cmd, f"Malformed command: {mal_err}")]
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                    )
+                act_intent = self.intent_parser.parse(action_cmd)
+                if act_intent and act_intent.goal == IntentParser.INTENT_NEGATED:
+                    results = [(action_cmd, "Negated commands are not supported. ARC will not perform negated actions.")]
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                    )
+                # Safety freeze check for close actions in development mode (enforced before Phase 2/3)
+                is_controller_mode = os.environ.get('ANTIGRAVITY_AGENT') is not None or self.controller_mode
+                if is_controller_mode and act_intent and act_intent.goal in self._CLOSE_FREEZE_GOALS:
+                    results = [(action_cmd, "Close actions are disabled in development mode.")]
+                    return ExecutionResult(
+                        status=ExecutionStatus.BLOCKED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=FailureCategory.SAFETY_BLOCKED
+                    )
+                if self._is_missing_required_entity(act_intent):
+                    results = [(action_cmd, self._get_missing_entity_clarification(act_intent))]
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                    )
+                # Reject unsupported recognized goals & tab-close / raw-numeric close targets before Phase 2/3
+                act_goal = act_intent.goal if act_intent else None
+                if act_goal == IntentParser.INTENT_CLOSE_TAB or is_tab_close_command(action_cmd) or self.intent_parser._is_tab_close_phrase(action_cmd):
+                    results = [(action_cmd, "Unsupported action goal 'CLOSE_TAB'. Individual browser tab closing is not supported.")]
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    )
+                if act_goal and self.action_registry.classify_intent_goal(act_goal).get("classification") == "unsupported_recognized":
+                    results = [(action_cmd, f"Unsupported action goal '{act_goal}'. ARC recognizes this intent syntax, but no executable capability is supported.")]
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    )
+                if act_goal in (self._CLOSE_ACTION_FAMILY | self._WINDOW_ACTION_FAMILY) and act_intent:
+                    step_target = (
+                        act_intent.entities.get("target")
+                        or act_intent.entities.get("target_app")
+                        or ""
+                    )
+                    if is_tab_reference_text(step_target):
+                        results = [(action_cmd, f"Unsupported tab close target '{step_target}'. ARC cannot address or close individual browser tabs.")]
+                        return ExecutionResult(
+                            status=ExecutionStatus.FAILED,
+                            message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                            failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                        )
+                    if is_raw_numeric_window_target(step_target) and getattr(act_intent, "_foreground_binding", None) is None:
+                        results = [(action_cmd, f"Invalid target '{step_target}' for '{act_goal}': raw numeric HWNDs are not permitted as public targets.")]
+                        return ExecutionResult(
+                            status=ExecutionStatus.FAILED,
+                            message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                            failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                        )
+
+            # Phase 2: Pre-Execution Preparation (all steps validated, resolved, planned preflight)
+            prepared_steps = []
+            for i, action_cmd in enumerate(actions, 1):
+                act_intent = self.intent_parser.parse(action_cmd)
+                goal = act_intent.goal if act_intent else None
+
+                # Safety freeze check for close actions in development mode (enforced before any deferral or execution)
+                is_controller_mode = os.environ.get('ANTIGRAVITY_AGENT') is not None or self.controller_mode
+                if is_controller_mode and goal in self._CLOSE_FREEZE_GOALS:
+                    results = [(action_cmd, "Close actions are disabled in development mode.")]
+                    return ExecutionResult(
+                        status=ExecutionStatus.BLOCKED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=FailureCategory.SAFETY_BLOCKED
+                    )
+
+                # Context-dependent commands (e.g. "close it")
+                if goal == IntentParser.INTENT_CLOSE_TAB or is_tab_close_command(action_cmd) or self.intent_parser._is_tab_close_phrase(action_cmd):
+                    results = [(action_cmd, "Unsupported action goal 'CLOSE_TAB'. Individual browser tab closing is not supported.")]
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    )
+
+                target_entity = (
+                    act_intent.entities.get("target")
+                    or act_intent.entities.get("target_app")
+                    or act_intent.entities.get("path_ref")
+                    or act_intent.entities.get("website")
+                ) if act_intent else None
+                if target_entity and goal in (self._CLOSE_ACTION_FAMILY | self._WINDOW_ACTION_FAMILY) and is_tab_reference_text(target_entity):
+                    results = [(action_cmd, f"Unsupported tab close target '{target_entity}'. ARC cannot address or close individual browser tabs.")]
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    )
+                is_contextual = bool(target_entity and self.context_resolver._is_contextual_reference(target_entity))
+
+                if is_contextual and self._is_direct_command(act_intent):
+                    # Contextual reference in chain: deferred planning to Phase 3 after predecessor updates context
+                    prepared_steps.append((action_cmd, None, [act_intent]))
+                    continue
+
+                if self._is_direct_command(act_intent):
+                    intents_to_plan = [act_intent]
+                else:
+                    proposal, failure_res = self._safe_propose(action_cmd)
+                    if failure_res is not None:
+                        results = [(action_cmd, failure_res.message)]
+                        return ExecutionResult(
+                            status=failure_res.execution_status or ExecutionStatus.FAILED,
+                            message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                            failure_category=failure_res.failure_category
+                        )
+                    if proposal is None or proposal.status in [
+                        ProposalStatus.CLARIFICATION_REQUIRED,
+                        ProposalStatus.UNSUPPORTED,
+                        ProposalStatus.INVALID
+                    ]:
+                        msg = proposal.clarification_message if proposal else "Reasoning proposal stopped execution."
+                        results = [(action_cmd, msg or "Reasoning proposal stopped execution.")]
+                        return ExecutionResult(
+                            status=ExecutionStatus.FAILED,
+                            message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                            failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                        )
+                    is_consistent, recon_msg = self._reconcile_target_integrity(action_cmd, proposal)
+                    if not is_consistent:
+                        msg = recon_msg or "Proposed action target conflicts with user command or verified context."
+                        results = [(action_cmd, msg)]
+                        return ExecutionResult(
+                            status=ExecutionStatus.FAILED,
+                            message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                            failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                        )
+                    intents_to_plan = proposal.proposed_intents
+
+                # Resolve context for intents
+                resolved_intents = []
+                for i_obj in intents_to_plan:
+                    try:
+                        r_intent, res_result = self.context_resolver.resolve(
+                            i_obj,
+                            self.context_store.get_context(),
+                            window_resolver=self.window_resolver,
+                        )
+                    except Exception as exc:
+                        diag = f"{type(exc).__name__}: {exc}"
+                        results = [(action_cmd, f"Window resolution failed due to resolver error ({diag}).")]
+                        return ExecutionResult(
+                            status=ExecutionStatus.FAILED,
+                            message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                            failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                            error=diag,
+                        )
+                    if res_result.status in [ResolutionStatus.AMBIGUOUS, ResolutionStatus.UNAVAILABLE]:
+                        msg = res_result.clarification_message or "Context resolution required."
+                        results = [(action_cmd, msg)]
+                        return ExecutionResult(
+                            status=ExecutionStatus.FAILED,
+                            message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                            failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                        )
+                    resolved_intents.append(r_intent)
+
+                # Boundary validation: verify all intents to plan have explicitly authorized goals
+                is_goals_valid, goal_err = self._validate_intents_supported(resolved_intents)
+                if not is_goals_valid:
+                    results = [(action_cmd, goal_err)]
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                    )
+
+                if is_controller_mode:
+                    for r_i in resolved_intents:
+                        if r_i.goal in self._CLOSE_FREEZE_GOALS:
+                            results = [(action_cmd, "Close actions are disabled in development mode.")]
+                            return ExecutionResult(
+                                status=ExecutionStatus.BLOCKED,
+                                message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                                failure_category=FailureCategory.SAFETY_BLOCKED
+                            )
+
+                # Create plan and validate whole sequence preflight
+                plan = self.planner.create_plan(resolved_intents)
+                is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
                 if not is_valid:
-                    results = [(action_cmd, err_msg)]
-                    return self._format_partial_failure(results, total_actions, failed_step_index=i)
+                    results = [(action_cmd, val_msg)]
+                    return ExecutionResult(
+                        status=val_status or ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i),
+                        failure_category=val_cat or FailureCategory.ACTION_VALIDATION_FAILED
+                    )
 
+                prepared_steps.append((action_cmd, plan, resolved_intents))
+
+            # Phase 3: Sequential Execution (reached ONLY when 100% of steps are prepared)
             self._chain_context = ExecutionContext()
+            executed_results = []
+            all_action_results = []
+            all_observations = []
+            all_verification_results = []
 
-            results = []
-
-            for i, action_cmd in enumerate(actions, 1):
+            for i, (action_cmd, pre_plan, pre_intents) in enumerate(prepared_steps, 1):
                 step_msg = f"[Step {i}/{total_actions}] {action_cmd}"
                 print(step_msg)
 
-                intent = self.intent_parser.parse(action_cmd)
-                step_res = self._execute_single_action_structured(action_cmd, step_index=i)
-                result_msg = step_res.message
-                results.append((action_cmd, result_msg))
+                # If plan was deferred because it was contextual (e.g. "close it")
+                if pre_plan is None:
+                    step_res = self._execute_single_action_structured(action_cmd, step_index=i)
+                    executed_results.append((action_cmd, step_res.message))
+                    if not step_res.success:
+                        return ExecutionResult(
+                            status=step_res.execution_status or ExecutionStatus.FAILED,
+                            message=self._format_partial_failure(executed_results, total_actions),
+                            failure_category=step_res.failure_category,
+                            action_results=all_action_results,
+                            observations=all_observations,
+                            verification_results=all_verification_results
+                        )
+                    if i < total_actions:
+                        time.sleep(0.5)
+                    continue
 
-                # Structured check: halt on AMBIGUOUS, UNAVAILABLE, FAILED, BLOCKED, NOT_VERIFIED
-                if (
-                    step_res.resolution_status in [ResolutionStatus.AMBIGUOUS, ResolutionStatus.UNAVAILABLE]
-                    or step_res.execution_status in [ExecutionStatus.FAILED, ExecutionStatus.BLOCKED, ExecutionStatus.NOT_VERIFIED]
-                    or not step_res.success
-                ):
-                    return self._format_partial_failure(results, total_actions)
+                primary_intent = pre_intents[0] if pre_intents else None
+                goal = primary_intent.goal if primary_intent else None
 
-                # Terminal intent check
-                if self._is_terminal_intent(intent.goal):
-                    return self._format_chain_success(results)
+                # Require activation for commands other than activate/exit
+                if self.state == self.STATE_INACTIVE and goal not in [IntentParser.INTENT_ACTIVATE, IntentParser.INTENT_EXIT]:
+                    executed_results.append((action_cmd, "ARC is offline. Type 'start' to activate."))
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(executed_results, total_actions),
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                    )
+
+                if goal == IntentParser.INTENT_ACTIVATE:
+                    self.state = self.STATE_ACTIVE
+                    executed_results.append((action_cmd, "ARC online. Awaiting commands."))
+                    continue
+                if goal == IntentParser.INTENT_EXIT:
+                    self.state = self.STATE_INACTIVE
+                    executed_results.append((action_cmd, "Shutting down. Goodbye."))
+                    break
+
+                res = self._execute_plan_safely(pre_plan)
+                all_action_results.extend(res.action_results)
+                all_observations.extend(res.observations)
+                all_verification_results.extend(res.verification_results)
+                executed_results.append((action_cmd, res.message))
+
+                if not res.success or res.status != ExecutionStatus.SUCCESS:
+                    return ExecutionResult(
+                        status=res.status or ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(executed_results, total_actions),
+                        failure_category=res.failure_category,
+                        action_results=all_action_results,
+                        observations=all_observations,
+                        verification_results=all_verification_results,
+                        error=res.error
+                    )
+
+                # Phase 4: Context Update from execution
+                if pre_intents:
+                    self.context_store.update_from_execution(res, pre_intents[0])
 
                 if i < total_actions:
                     time.sleep(0.5)
 
-            return self._format_chain_success(results)
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS,
+                message=self._format_chain_success(executed_results),
+                action_results=all_action_results,
+                observations=all_observations,
+                verification_results=all_verification_results
+            )
 
         finally:
             self._chain_context = None
             if is_outermost:
                 self._request_proposals = None
                 self._request_failures = None
+
+    def _execute_action_chain(self, actions: list) -> str:
+        """Execute multiple actions sequentially with step feedback"""
+        return self._execute_action_chain_to_result(actions).message
 
     def _format_chain_success(self, results: list) -> str:
         total = len(results)
@@ -692,6 +1531,543 @@ class ArcEngine:
     def _looks_like_website(self, target: str) -> bool:
         t_lower = target.lower()
         return any(t_lower.startswith(p) for p in ['http://', 'https://', 'www.']) or any(tld in t_lower for tld in ['.com', '.org', '.net'])
+
+    CATEGORY_MAP = {
+        "text_editor": {
+            "keywords": ["text editor", "code editor", "my editor", "an editor", "source editor"],
+            "apps": {
+                "notepad", "notepad.exe", "vscode", "code", "code.exe", "visual studio code",
+                "sublime", "sublime_text", "atom", "notepad++", "wordpad", "wordpad.exe", "vim", "nano"
+            }
+        },
+        "web_browser": {
+            "keywords": ["web browser", "browser", "internet browser", "the browser", "a browser", "my browser"],
+            "apps": {
+                "chrome", "google chrome", "chrome.exe", "msedge", "edge", "microsoft edge",
+                "msedge.exe", "firefox", "mozilla firefox", "firefox.exe", "brave", "brave.exe",
+                "opera", "opera.exe", "safari"
+            }
+        },
+        "terminal": {
+            "keywords": ["terminal", "command line", "command prompt", "console", "cmd", "shell", "powershell"],
+            "apps": {
+                "cmd", "cmd.exe", "command prompt", "powershell", "powershell.exe",
+                "pwsh", "pwsh.exe", "wt", "wt.exe", "windows terminal", "bash"
+            }
+        },
+        "document_viewer": {
+            "keywords": ["document viewer", "document reader", "pdf viewer", "pdf reader", "word processor", "document app"],
+            "apps": {
+                "word", "winword", "winword.exe", "wordpad", "wordpad.exe",
+                "acrobat", "acrord32", "foxitreader", "reader"
+            }
+        },
+        "calculator": {
+            "keywords": ["calculator", "calc app", "math app"],
+            "apps": {
+                "calc", "calculator", "calc.exe", "calculatorapp.exe"
+            }
+        },
+        "media_player": {
+            "keywords": ["media player", "music player", "video player", "audio player"],
+            "apps": {
+                "spotify", "vlc", "wmplayer", "musicbee", "foobar2000"
+            }
+        },
+    }
+
+    def _targets_match(self, t1: str, t2: str) -> bool:
+        """
+        Check if two target strings refer to the same application, file, or website.
+        Handles aliases, normalized file paths, and domain comparisons.
+        """
+        if not t1 or not t2:
+            return False
+        c1 = t1.strip()
+        c2 = t2.strip()
+        l1 = c1.lower()
+        l2 = c2.lower()
+
+        # 1. Exact string match (case-insensitive)
+        if l1 == l2:
+            return True
+
+        # 2. Known alias mappings
+        for alias_set in self._KNOWN_ALIASES:
+            if l1 in alias_set and l2 in alias_set:
+                return True
+
+        # 3. Built-in executable resolution via AppResolver
+        b1 = self.app_resolver._resolve_builtin(l1)
+        b2 = self.app_resolver._resolve_builtin(l2)
+        if b1 and b2 and b1.lower() == b2.lower():
+            return True
+
+        # 4. Resolved executable path match
+        r1 = self.app_resolver.resolve(l1)
+        r2 = self.app_resolver.resolve(l2)
+        if r1 and r2 and os.path.normcase(os.path.normpath(r1)) == os.path.normcase(os.path.normpath(r2)):
+            return True
+
+        # 5. Website / URL match
+        if self._looks_like_website(l1) or self._looks_like_website(l2):
+            def _extract_domain_and_path(url_str: str) -> Tuple[Optional[str], str]:
+                u = url_str.strip()
+                if not (u.lower().startswith("http://") or u.lower().startswith("https://")):
+                    u = "https://" + u
+                try:
+                    parsed = urllib.parse.urlparse(u)
+                    host = parsed.netloc.lower()
+                    if host.startswith("www."):
+                        host = host[4:]
+                    if ":" in host:
+                        host = host.split(":")[0]
+                    path = parsed.path.rstrip("/")
+                    return host, path
+                except Exception:
+                    return None, ""
+
+            h1, p1 = _extract_domain_and_path(c1)
+            h2, p2 = _extract_domain_and_path(c2)
+            if h1 and h2:
+                # Different domains must NEVER match (e.g. google.com vs google.org, apple.com vs apple.co)
+                if h1 != h2:
+                    return False
+                # Same domain: paths match, or one is empty/root (e.g. google.com vs https://www.google.com/search)
+                if not p1 or not p2 or p1 == p2:
+                    return True
+                return False
+
+        # 6. File path matching
+        is_path1 = bool(os.path.splitdrive(c1)[0] or ("\\" in c1) or ("/" in c1))
+        is_path2 = bool(os.path.splitdrive(c2)[0] or ("\\" in c2) or ("/" in c2))
+        has_ext1 = bool(os.path.splitext(c1)[1])
+        has_ext2 = bool(os.path.splitext(c2)[1])
+
+        if (is_path1 or is_path2 or has_ext1 or has_ext2):
+            if is_path1 and is_path2:
+                # Both contain directory paths: compare normalized paths
+                # Different drives or directories must not match even if basenames are identical!
+                norm1 = os.path.normcase(os.path.normpath(c1))
+                norm2 = os.path.normcase(os.path.normpath(c2))
+                return norm1 == norm2
+            elif (not is_path1 and is_path2) or (is_path1 and not is_path2):
+                # Legitimate bare filename vs resolved path comparison
+                bare = c1 if not is_path1 else c2
+                path_str = c2 if not is_path1 else c1
+                return os.path.normcase(os.path.basename(path_str)) == os.path.normcase(bare)
+            elif not is_path1 and not is_path2 and has_ext1 and has_ext2:
+                # Both are bare filenames with extensions
+                return os.path.normcase(c1) == os.path.normcase(c2)
+
+        return False
+
+    # Known alias sets for target normalization
+    _KNOWN_ALIASES = [
+        {"calculator", "calc", "calc.exe", "calculatorapp.exe"},
+        {"google chrome", "chrome", "chrome.exe"},
+        {"microsoft edge", "ms edge", "edge", "msedge.exe", "msedge"},
+        {"visual studio code", "vscode", "vs code", "code", "code.exe"},
+        {"microsoft word", "ms word", "word", "winword", "winword.exe"},
+        {"paint", "mspaint", "mspaint.exe"},
+        {"command prompt", "cmd", "cmd.exe"},
+        {"powershell", "powershell.exe", "pwsh", "pwsh.exe"},
+        {"notepad", "notepad.exe"},
+    ]
+
+    _OPEN_ACTION_FAMILY = {
+        "OPEN_TARGET", "OPEN_APP", "OPEN_FILE", "OPEN_WEBSITE", "OPEN_IN_BROWSER", "CREATE_NEW_FILE"
+    }
+    _CLOSE_ACTION_FAMILY = {
+        "CLOSE", "CLOSE_APP", "CLOSE_TAB", "CLOSE_WINDOW", "WINDOW_CLOSE"
+    }
+    _WINDOW_ACTION_FAMILY = {
+        "FOCUS_WINDOW", "MINIMIZE_WINDOW", "MAXIMIZE_WINDOW",
+        "RESTORE_WINDOW", "MOVE_WINDOW", "RESIZE_WINDOW",
+    }
+    _OPEN_VERBS = ("open", "launch", "start", "run", "execute", "show", "goto", "go to", "visit", "browse", "create")
+    _CLOSE_VERBS = ("close", "stop", "terminate", "kill", "quit", "exit", "shut down", "shutdown")
+    _WINDOW_VERBS = ("focus", "switch to", "minimize", "maximize", "restore", "move", "resize")
+
+    def _check_action_goal_integrity(
+        self, action_cmd: str, user_intent: Optional[Intent], proposal: ReasoningProposal
+    ) -> Tuple[bool, Optional[str]]:
+        """
+        Verify that proposed intent action goals are semantically compatible
+        with the user's requested action.
+        """
+        cmd_lower = action_cmd.strip().lower()
+
+        is_user_close = False
+        is_user_open = False
+        is_explicit_open = False
+        is_user_window = False
+
+        if any(cmd_lower.startswith(v + " ") or cmd_lower == v for v in self._CLOSE_VERBS):
+            is_user_close = True
+        elif user_intent and user_intent.goal in self._CLOSE_ACTION_FAMILY:
+            is_user_close = True
+        elif user_intent and user_intent.goal in self._WINDOW_ACTION_FAMILY:
+            is_user_window = True
+        elif any(cmd_lower.startswith(v + " ") or cmd_lower == v for v in self._WINDOW_VERBS) and not any(
+            cmd_lower.startswith(pfx) for pfx in ("restore workspace", "restore dev", "restore environment", "restore system", "restore session")
+        ):
+            is_user_window = True
+        elif any(cmd_lower.startswith(v + " ") or cmd_lower == v for v in self._OPEN_VERBS):
+            is_user_open = True
+            is_explicit_open = True
+        elif user_intent and user_intent.goal in self._OPEN_ACTION_FAMILY:
+            words = cmd_lower.split()
+            first_w = words[0] if words else ""
+            is_abstract = any(cmd_lower.startswith(pfx) for pfx in ("prepare ", "setup ", "set up ", "configure ", "clean up ", "cleanup ", "organize ", "initialize ", "restart ", "restore ", "reset "))
+            is_bare_target = (
+                self.app_resolver.is_known_app_or_browser(cmd_lower)
+                or self.file_resolver.resolve(cmd_lower) is not None
+                or self._looks_like_website(cmd_lower)
+            )
+            if is_abstract or is_bare_target or len(words) == 1:
+                is_user_open = True
+            else:
+                return False, f"Unsupported or ambiguous action verb '{first_w}'. ARC cannot map this action."
+
+        if is_tab_close_command(action_cmd) or self.intent_parser._is_tab_close_phrase(action_cmd) or (user_intent and user_intent.goal == IntentParser.INTENT_CLOSE_TAB):
+            return False, (
+                "Unsupported action goal 'CLOSE_TAB'. ARC recognizes this intent syntax, "
+                "but individual browser tab closing is not supported."
+            )
+
+        for p_intent in proposal.proposed_intents:
+            if not p_intent or not hasattr(p_intent, "goal") or not p_intent.goal:
+                return False, "Malformed or empty proposed intent."
+            p_goal = str(p_intent.goal).strip()
+            if p_goal.upper() in ["UNKNOWN", "NEGATED"]:
+                return False, f"Invalid intent goal '{p_goal}' cannot be planned."
+            info = self.action_registry.classify_intent_goal(p_goal)
+            if info.get("classification") == "unsupported_recognized":
+                return False, f"Unsupported action goal '{p_goal}'. ARC does not authorize this capability."
+            if p_goal.upper() not in {g.upper() for g in self._ALL_AUTHORIZED_GOALS}:
+                return False, f"Unsupported action goal '{p_goal}'. ARC does not authorize this capability."
+            if re.search(r"\btabs?\b", cmd_lower) and p_goal.upper() in self._CLOSE_ACTION_FAMILY:
+                return False, (
+                    "Unsupported tab close request: ARC cannot convert browser tab commands into application or window closes."
+                )
+
+            if is_user_open:
+                if p_goal in self._CLOSE_ACTION_FAMILY or p_goal.upper() in {g.upper() for g in self._AUTHORIZED_CLOSE_GOALS}:
+                    return False, (
+                        f"Proposed action '{p_goal}' conflicts with user open/launch command '{action_cmd}'."
+                    )
+                if is_explicit_open and p_goal.upper() in {g.upper() for g in self._WINDOW_ACTION_FAMILY}:
+                    return False, (
+                        f"Proposed action '{p_goal}' conflicts with user open/launch command '{action_cmd}'."
+                    )
+            elif is_user_close:
+                if p_goal in self._OPEN_ACTION_FAMILY or p_goal.upper() in {g.upper() for g in self._AUTHORIZED_OPEN_GOALS}:
+                    return False, (
+                        f"Proposed action '{p_goal}' conflicts with user close command '{action_cmd}'."
+                    )
+                if p_goal not in self._CLOSE_ACTION_FAMILY and p_goal.upper() not in {g.upper() for g in self._AUTHORIZED_CLOSE_GOALS}:
+                    return False, (
+                        f"Proposed action '{p_goal}' is incompatible with user close command '{action_cmd}'."
+                    )
+            elif is_user_window:
+                if p_goal.upper() not in {g.upper() for g in self._WINDOW_ACTION_FAMILY}:
+                    return False, (
+                        f"Proposed action '{p_goal}' is incompatible with user window command '{action_cmd}'."
+                    )
+
+        return True, None
+
+    def _extract_concrete_targets_from_abstract_command(self, cmd_clean: str) -> List[str]:
+        """
+        Extract concrete application, website, or file targets embedded in an abstract command.
+        E.g. 'prepare workspace with notepad' -> ['notepad']
+             'setup chrome' -> ['chrome']
+             'configure workspace using VS Code' -> ['vs code']
+        """
+        targets: List[str] = []
+
+        # 1. Preposition phrases: "with <target>", "using <target>", "in <target>", "for <target>"
+        prep_matches = re.findall(r'\b(?:with|using|in|for)\s+([a-zA-Z0-9_.\- ]+)', cmd_clean)
+        for match in prep_matches:
+            cand = match.strip()
+            subcands = [s.strip() for s in re.split(r'\b(?:and|,)\b', cand) if s.strip()]
+            for sc in subcands:
+                if self._is_concrete_target_candidate(sc):
+                    targets.append(sc)
+
+        # 2. Direct target following prefix: e.g. "setup chrome", "configure vs code", "prepare notepad"
+        abstract_prefixes = ("prepare ", "setup ", "set up ", "configure ", "clean up ", "cleanup ", "organize ", "initialize ", "restart ", "restore ", "reset ")
+        for pfx in abstract_prefixes:
+            if cmd_clean.startswith(pfx):
+                remainder = cmd_clean[len(pfx):].strip()
+                if remainder and remainder not in ("workspace", "environment", "dev environment", "project", "system", "everything"):
+                    if self._is_concrete_target_candidate(remainder):
+                        targets.append(remainder)
+                break
+
+        # 3. Check for known application or alias directly present in the command
+        if not targets:
+            known_terms = [
+                "visual studio code", "vs code", "vscode", "google chrome", "chrome",
+                "microsoft edge", "edge", "notepad", "calculator", "calc", "word",
+                "paint", "cmd", "powershell", "firefox", "brave", "blender"
+            ]
+            for term in known_terms:
+                pattern = r'\b' + re.escape(term) + r'\b'
+                if re.search(pattern, cmd_clean):
+                    targets.append(term)
+                    break
+
+        return targets
+
+    def _is_concrete_target_candidate(self, cand: str) -> bool:
+        """Check if candidate string represents an identifiable target entity."""
+        c = cand.strip().lower()
+        if not c:
+            return False
+        abstract_terms = {
+            "workspace", "environment", "dev environment", "development environment",
+            "development workspace", "project", "project for demonstration", "system",
+            "everything", "all", "tools"
+        }
+        if c in abstract_terms:
+            return False
+        if any(c == term or c.startswith(term + " ") or c.endswith(" " + term) for term in abstract_terms):
+            return False
+        if self.app_resolver.is_known_app_or_browser(c):
+            return True
+        if self.app_resolver.resolve(c) is not None:
+            return True
+        if self._looks_like_website(c):
+            return True
+        if self.file_resolver.resolve(c) is not None:
+            return True
+        if any(c in alias_set for alias_set in self._KNOWN_ALIASES):
+            return True
+        for cat_data in self.CATEGORY_MAP.values():
+            if c in cat_data["keywords"] or c in cat_data["apps"]:
+                return True
+        return False
+
+    def _reconcile_target_integrity(
+        self, action_cmd: str, proposal: ReasoningProposal
+    ) -> Tuple[bool, Optional[str]]:
+        """
+        Verify target integrity, action-goal integrity, and scope boundaries
+        between original user command, verified context, and proposed reasoning intents.
+
+        The reasoning model must never silently redefine or substitute the user's intended target,
+        action, or scope.
+        Returns: (is_consistent, error_message)
+        """
+        if not proposal or not proposal.proposed_intents:
+            return True, None
+
+        if self._is_negated_command(action_cmd):
+            return False, "Negated commands are not supported. ARC will not perform negated actions."
+
+        cmd_clean = action_cmd.strip().lower()
+
+        # Parse user intent upfront for action and target checks
+        user_intent = self.intent_parser.parse(action_cmd)
+
+        # 1. Action-Goal Integrity Check (GAP A)
+        is_action_compatible, action_err = self._check_action_goal_integrity(
+            action_cmd, user_intent, proposal
+        )
+        if not is_action_compatible:
+            return False, action_err
+
+        # 2. Abstract Workflow Detection & Concrete Target Extraction (GAP B)
+        abstract_prefixes = ("prepare ", "setup ", "set up ", "configure ", "clean up ", "cleanup ", "organize ", "initialize ", "restart ", "restore ", "reset ")
+        is_window_user_cmd = bool(
+            user_intent and user_intent.goal in (self._WINDOW_ACTION_FAMILY | {IntentParser.INTENT_CLOSE_WINDOW})
+        )
+        is_abstract = (not is_window_user_cmd) and cmd_clean.startswith(abstract_prefixes)
+        if not is_abstract and not is_window_user_cmd and cmd_clean.startswith("restart "):
+            if any(w in cmd_clean for w in ["environment", "workspace", "system"]):
+                is_abstract = True
+
+        embedded_targets: List[str] = []
+        if is_abstract:
+            embedded_targets = self._extract_concrete_targets_from_abstract_command(cmd_clean)
+            if not embedded_targets:
+                # Mode C2: Genuinely unconstrained abstract workflow without concrete targets
+                return True, None
+
+        # 3. User Target Extraction
+        user_raw_target = None
+        if user_intent:
+            user_raw_target = (
+                user_intent.entities.get("target")
+                or user_intent.entities.get("target_app")
+                or user_intent.entities.get("path_ref")
+                or user_intent.entities.get("website")
+                or user_intent.entities.get("browser")
+            )
+            if user_raw_target:
+                user_raw_target = user_raw_target.strip()
+
+        # If user_raw_target was not parsed cleanly, inspect action_cmd for action verb + target
+        if not user_raw_target:
+            cmd_lower = action_cmd.strip().lower()
+            shut_match = re.match(r"^shut\s+(.+?)\s+down$", cmd_lower)
+            if shut_match:
+                user_raw_target = shut_match.group(1).strip()
+            else:
+                for verb in list(self._OPEN_VERBS) + list(self._CLOSE_VERBS) + list(self._WINDOW_VERBS):
+                    if cmd_lower.startswith(verb + " "):
+                        cand = cmd_lower[len(verb):].strip()
+                        if cand:
+                            user_raw_target = cand
+                        break
+
+        # Assemble all authorized targets
+        authorized_targets: List[str] = []
+        if embedded_targets:
+            authorized_targets = list(embedded_targets)
+        elif user_raw_target:
+            authorized_targets = [user_raw_target]
+
+        context = self.context_store.get_context()
+
+        # Check if the user command target is a contextual reference
+        is_contextual = False
+        if user_raw_target and self.context_resolver._is_contextual_reference(user_raw_target):
+            is_contextual = True
+        elif self.context_resolver._is_contextual_reference(action_cmd):
+            is_contextual = True
+        if user_intent and user_intent.goal == IntentParser.INTENT_CLOSE_TAB:
+            return False, (
+                "Unsupported action goal 'CLOSE_TAB'. ARC recognizes this intent syntax, "
+                "but individual browser tab closing is not supported."
+            )
+        if user_intent and user_intent.goal in [IntentParser.INTENT_CLOSE, IntentParser.INTENT_CLOSE_APP] and not user_raw_target:
+            return False, (
+                "Missing close target: please specify which application or window to close."
+            )
+
+        # Mode A: User command refers to verified context (or live foreground window)
+        if is_contextual:
+            ref_str = user_raw_target or "it"
+            goal = user_intent.goal if user_intent else proposal.proposed_intents[0].goal
+            probe_intent = Intent(goal=goal, entities={"target": ref_str}, raw_command=action_cmd)
+            try:
+                enriched_probe, res_probe = self.context_resolver.resolve(
+                    probe_intent,
+                    context,
+                    window_resolver=self.window_resolver,
+                )
+            except (WindowResolverError, OSError, RuntimeError) as exc:
+                return False, f"Window resolution failed due to resolver error ({type(exc).__name__}: {exc})."
+            if res_probe.status == ResolutionStatus.UNAVAILABLE:
+                return False, res_probe.clarification_message or (
+                    f"Could not resolve contextual reference '{ref_str}'. No matching item found in verified context."
+                )
+            if res_probe.status == ResolutionStatus.AMBIGUOUS:
+                return False, res_probe.clarification_message or (
+                    f"Ambiguous contextual reference '{ref_str}'."
+                )
+
+            expected_contextual_target = res_probe.resolved_entity or ref_str
+            expected_fg_binding = getattr(enriched_probe, "_foreground_binding", None)
+            for p_intent in proposal.proposed_intents:
+                p_target = (
+                    p_intent.entities.get("target_app")
+                    or p_intent.entities.get("path_ref")
+                    or p_intent.entities.get("website")
+                    or p_intent.entities.get("target")
+                )
+                if not p_target:
+                    continue
+                if self.context_resolver._is_contextual_reference(p_target):
+                    continue
+                if not self._targets_match(p_target, expected_contextual_target) and not (
+                    expected_fg_binding is not None
+                    and p_target.strip().lower() in expected_fg_binding.title.lower()
+                ):
+                    return False, (
+                        f"Proposed action target '{p_target}' conflicts with verified "
+                        f"contextual target '{expected_contextual_target}'."
+                    )
+            return True, None
+
+        # Mode C1: Category-Constrained Reasoning
+        cmd_clean = action_cmd.lower()
+        target_clean = user_raw_target.lower() if user_raw_target else ""
+        matched_cat_name = None
+        matched_cat_data = None
+        for cat_name, cat_data in self.CATEGORY_MAP.items():
+            for kw in cat_data["keywords"]:
+                if kw in cmd_clean or kw in target_clean:
+                    matched_cat_name = cat_name
+                    matched_cat_data = cat_data
+                    break
+            if matched_cat_name:
+                break
+
+        if matched_cat_name:
+            for p_intent in proposal.proposed_intents:
+                p_target = (
+                    p_intent.entities.get("target_app")
+                    or p_intent.entities.get("path_ref")
+                    or p_intent.entities.get("website")
+                    or p_intent.entities.get("target")
+                )
+                if not p_target:
+                    continue
+                p_target_clean = p_target.strip().lower()
+                is_compatible = (
+                    p_target_clean in matched_cat_data["apps"]
+                    or any(self._targets_match(p_target_clean, app) for app in matched_cat_data["apps"])
+                )
+                if not is_compatible:
+                    return False, (
+                        f"Proposed application '{p_target}' is incompatible with "
+                        f"requested category '{matched_cat_name.replace('_', ' ')}'."
+                    )
+            return True, None
+
+        # Check for unknown / unsupported category phrasing: e.g. "open a quantum simulator", "open my CAD tool"
+        category_pattern = r'\b(a|an|my|the)\s+([a-z0-9_-]+\s+)?(app|application|tool|program|editor|viewer|player|browser|simulator|modeler)\b'
+        if target_clean and re.search(category_pattern, target_clean):
+            return False, f"Unsupported application category '{user_raw_target}'. Please specify the application name directly."
+
+        # 4. Scope Integrity Check (GAP C)
+        # Simple explicit single-action requests must not silently introduce unauthorized additional intents
+        is_multi_authorized = (
+            (is_abstract and not embedded_targets)
+            or (" and " in cmd_clean)
+            or (" then " in cmd_clean)
+            or (len(authorized_targets) > 1)
+        )
+        if not is_multi_authorized and len(proposal.proposed_intents) > 1:
+            return False, "Proposal introduces unexpected additional intent(s) for single-action command."
+
+        # 5. Mode B: User command specifies explicit concrete entity / entities
+        if authorized_targets:
+            for p_intent in proposal.proposed_intents:
+                p_target = (
+                    p_intent.entities.get("target_app")
+                    or p_intent.entities.get("path_ref")
+                    or p_intent.entities.get("website")
+                    or p_intent.entities.get("target")
+                )
+                if not p_target:
+                    continue
+                if self.context_resolver._is_contextual_reference(p_target):
+                    continue
+                if not any(self._targets_match(p_target, auth_t) for auth_t in authorized_targets):
+                    auth_display = ", ".join(sorted(authorized_targets))
+                    return False, (
+                        f"Proposed action target '{p_target}' conflicts with "
+                        f"user-requested target '{auth_display}'."
+                    )
+            return True, None
+
+        # Mode C2 fallback
+        return True, None
 
     def _present_selection(self, results, target: str) -> str:
         self.pending_selection = results

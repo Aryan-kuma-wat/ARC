@@ -38,9 +38,17 @@ class PlanValidator:
             return True, "Empty action list.", None, None
 
         for action in plan.actions:
-            # 1. ActionRegistry Capability Check
+            # 1. ActionRegistry Capability & Metadata Integrity Check
             if not self.action_registry.is_registered(action.name):
                 msg = f"Action capability '{action.name}' is not registered in ActionRegistry."
+                plan.is_valid = False
+                plan.validation_error = msg
+                return False, msg, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED
+
+            spec = self.action_registry.get_spec(action.name)
+            meta_ok, meta_err = self.action_registry.validate_spec_metadata(spec)
+            if not meta_ok:
+                msg = f"Action capability '{action.name}' has invalid metadata: {meta_err}"
                 plan.is_valid = False
                 plan.validation_error = msg
                 return False, msg, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED
@@ -66,9 +74,15 @@ class PlanValidator:
                 plan.validation_error = val_msg
                 return False, val_msg, status, category
 
-            # 4. Static Safety Freeze & Risk Policy Check
-            if action.risk_level == RiskLevel.HIGH and os.environ.get('ANTIGRAVITY_AGENT') is not None:
-                msg = f"Close actions are disabled in development mode."
+            # 4. Static Safety Freeze & Destructive Policy Check (M5D.27 authoritative metadata)
+            is_destructive_or_close = (
+                action.risk_level == RiskLevel.HIGH
+                or self.action_registry.is_close_action(action.name)
+                or self.action_registry.is_destructive_action(action.name)
+                or (spec is not None and (spec.is_destructive or spec.required_permission == "close"))
+            )
+            if is_destructive_or_close and os.environ.get('ANTIGRAVITY_AGENT') is not None:
+                msg = "Close actions are disabled in development mode."
                 plan.is_valid = False
                 plan.validation_error = msg
                 return False, msg, ExecutionStatus.BLOCKED, FailureCategory.SAFETY_BLOCKED

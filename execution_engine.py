@@ -3,55 +3,997 @@ ARC Execution Engine - Milestone 1B
 Executes Action Plans, enforces safety risk policies, orchestrates Observer & Verifier, records ExecutionTrace, and produces ExecutionResult.
 """
 
-from typing import List, Dict, Any, Optional
+import os
+import re
+from typing import List, Dict, Any, Optional, Set, Tuple, Collection, Mapping, Sequence
+from unittest.mock import MagicMock, Mock, NonCallableMock, Base as _MockBase
 from models import (
-    Plan, ExecutionResult, ExecutionStatus, FailureCategory,
-    RiskLevel, VerificationResult
+    ActionSpec, Intent, Plan, ExecutionResult, ExecutionStatus, FailureCategory,
+    RiskLevel, VerificationResult, validate_foreground_identity_object,
+    SemanticIntentSnapshot, SemanticActionSnapshot, freeze_semantic_value,
+)
+from actions import (
+    Action,
+    AppLaunchAction,
+    FileOpenAction,
+    WebOpenAction,
+    CreateFilePrepareAction,
+    AppCloseAction,
+    BaseWindowAction,
+    WindowFocusAction,
+    WindowMinimizeAction,
+    WindowMaximizeAction,
+    WindowRestoreAction,
+    WindowCloseAction,
+    WindowMoveAction,
+    WindowResizeAction,
+    is_raw_numeric_window_target,
+    is_tab_reference_text,
+    validate_app_close_target,
+    validate_window_close_target,
 )
 from observer import Observer
 from verifier import Verifier
 from trace_logger import TraceLogger
+from window_resolver import IWindowResolver, WindowResolverError
+from action_registry import ActionRegistry
+from close_authorization import (
+    _ACTIVE_ISSUANCE_PROOF,
+    _register_engine_issuer,
+    authorize_close_execution,
+)
 
 
 class ExecutionEngine:
     """Orchestrates plan execution, safety enforcement, state verification, and lifecycle tracing"""
 
-    def __init__(self, observer: Optional[Observer] = None, verifier: Optional[Verifier] = None, trace_logger: Optional[TraceLogger] = None):
-        self.observer = observer or Observer()
+    def __init__(
+        self,
+        observer: Optional[Observer] = None,
+        verifier: Optional[Verifier] = None,
+        trace_logger: Optional[TraceLogger] = None,
+        window_resolver: Optional[IWindowResolver] = None,
+        action_registry: Optional[ActionRegistry] = None,
+        authorized_window_actions: Optional[Any] = None,
+        allow_focus: Optional[bool] = None,
+        allow_minimize: Optional[bool] = None,
+        allow_maximize: Optional[bool] = None,
+        allow_restore: Optional[bool] = None,
+        allow_close: Optional[bool] = None,
+        allow_move: Optional[bool] = None,
+        allow_resize: Optional[bool] = None,
+        controller_mode: bool = False,
+        allow_test_doubles: bool = False,
+    ):
+        self.window_resolver = window_resolver
+        self.action_registry = action_registry or ActionRegistry()
+        self._capability_specs, self._capability_aliases = self.action_registry.snapshot_capabilities()
+        self.__issuer_secret = _register_engine_issuer(self)
+        self.controller_mode: bool = bool(controller_mode)
+        self._allow_test_doubles: bool = bool(allow_test_doubles)
+        if observer is not None:
+            self.observer = observer
+            if window_resolver is not None and getattr(self.observer, "window_resolver", None) is None:
+                self.observer.window_resolver = window_resolver
+        else:
+            self.observer = Observer(window_resolver=window_resolver)
+
         self.verifier = verifier or Verifier()
         self.trace_logger = trace_logger or TraceLogger()
 
+        # Engine-level Authorization Barrier Configuration (Milestone M5D.21 - M5D.23)
+        self._is_config_valid = True
+        self._config_error: Optional[str] = None
+        self._has_explicit_config: bool = False
+        self._permissions: Dict[str, bool] = {
+            "focus": False,
+            "minimize": False,
+            "maximize": False,
+            "restore": False,
+            "close": False,
+            "move": False,
+            "resize": False,
+        }
+        self._init_authorization_policy(
+            authorized_window_actions=authorized_window_actions,
+            allow_focus=allow_focus,
+            allow_minimize=allow_minimize,
+            allow_maximize=allow_maximize,
+            allow_restore=allow_restore,
+            allow_close=allow_close,
+            allow_move=allow_move,
+            allow_resize=allow_resize,
+        )
+
+    def _init_authorization_policy(
+        self,
+        authorized_window_actions: Optional[Any] = None,
+        allow_focus: Optional[bool] = None,
+        allow_minimize: Optional[bool] = None,
+        allow_maximize: Optional[bool] = None,
+        allow_restore: Optional[bool] = None,
+        allow_close: Optional[bool] = None,
+        allow_move: Optional[bool] = None,
+        allow_resize: Optional[bool] = None,
+    ) -> None:
+        """
+        Initialize and validate engine-level authorization permissions for Gate 5D window actions.
+        Fail closed on any malformed or unexpected configuration.
+        """
+        kwarg_flags = {
+            "focus": allow_focus,
+            "minimize": allow_minimize,
+            "maximize": allow_maximize,
+            "restore": allow_restore,
+            "close": allow_close,
+            "move": allow_move,
+            "resize": allow_resize,
+        }
+
+        # 1. Validate boolean type of any explicitly passed kwargs
+        for k, v in kwarg_flags.items():
+            if v is not None:
+                if not isinstance(v, bool):
+                    self._is_config_valid = False
+                    self._config_error = f"Configuration 'allow_{k}' must be a bool, got {type(v).__name__} ({v!r})."
+                    return
+
+        # 2. Check authorized_window_actions argument if provided
+        has_explicit_kwargs = any(v is not None for v in kwarg_flags.values())
+        has_explicit_collection = (authorized_window_actions is not None)
+        self._has_explicit_config = has_explicit_kwargs or has_explicit_collection
+
+        if has_explicit_collection:
+            # Strings are not allowed as collections (prevents character iteration bugs)
+            if isinstance(authorized_window_actions, (str, bytes)):
+                self._is_config_valid = False
+                self._config_error = f"authorized_window_actions must be a set, list, or dict, not {type(authorized_window_actions).__name__}."
+                return
+
+            if isinstance(authorized_window_actions, dict):
+                for k, v in authorized_window_actions.items():
+                    if not isinstance(k, str):
+                        self._is_config_valid = False
+                        self._config_error = f"Dictionary key must be string action name, got {type(k).__name__}."
+                        return
+                    if not isinstance(v, bool):
+                        self._is_config_valid = False
+                        self._config_error = f"Dictionary value for '{k}' must be bool, got {type(v).__name__} ({v!r})."
+                        return
+                    perm = self.action_registry.get_permission_key_for_action(k)
+                    if not perm:
+                        perm = k.lower().replace("allow_", "").replace("window", "").strip()
+                    if perm in self._permissions:
+                        self._permissions[perm] = v
+                    else:
+                        self._is_config_valid = False
+                        self._config_error = f"Unknown window action capability '{k}' in authorization dictionary."
+                        return
+            elif isinstance(authorized_window_actions, (set, list, tuple)):
+                for item in authorized_window_actions:
+                    if not isinstance(item, str):
+                        self._is_config_valid = False
+                        self._config_error = f"Collection item must be string action name, got {type(item).__name__} ({item!r})."
+                        return
+                    perm = self.action_registry.get_permission_key_for_action(item)
+                    if not perm:
+                        perm = item.lower().replace("allow_", "").replace("window", "").strip()
+                    if perm in self._permissions:
+                        self._permissions[perm] = True
+                    else:
+                        self._is_config_valid = False
+                        self._config_error = f"Unknown window action capability '{item}' in authorization collection."
+                        return
+            else:
+                self._is_config_valid = False
+                self._config_error = f"Invalid authorization configuration type: {type(authorized_window_actions).__name__}."
+                return
+
+        # 3. Apply individual kwargs (overriding collection if both provided)
+        if has_explicit_kwargs:
+            for k, v in kwarg_flags.items():
+                if v is not None:
+                    self._permissions[k] = v
+
+        # 4. If neither explicit collection nor explicit kwargs were provided:
+        if not self._has_explicit_config:
+            # Baseline: all permissions default to False (fail closed)
+            for k in self._permissions:
+                self._permissions[k] = False
+
+    def _lookup_capability_spec(self, action_name: str) -> Optional[ActionSpec]:
+        """Resolve an ActionSpec exclusively from the immutable initialization snapshot."""
+        if not isinstance(action_name, str) or not action_name:
+            return None
+        spec = self._capability_specs.get(action_name)
+        if spec is not None:
+            return spec
+        canonical = self._capability_aliases.get(action_name)
+        if canonical:
+            return self._capability_specs.get(canonical)
+        return None
+
+    def is_action_authorized(self, action: Any) -> Tuple[bool, str]:
+        """
+        Evaluate engine-level authorization barrier for an action using the
+        immutable initialization-time ActionSpec capability snapshot.
+        Unknown, unmapped, tampered, or invalidly configured capabilities fail closed.
+        Returns: (is_authorized, reason_message)
+        """
+        if action is None:
+            return False, "Null or malformed action object."
+        try:
+            raw_name = getattr(action, "name", None)
+        except (AttributeError, TypeError, RuntimeError, ValueError) as exc:
+            return False, f"Malformed action name property ({type(exc).__name__}: {exc})."
+
+        if not isinstance(raw_name, str):
+            return False, "Null or malformed action object."
+
+        action_name = raw_name
+        if not action_name.strip():
+            return False, "Action name cannot be empty."
+
+        spec = self._lookup_capability_spec(action_name)
+        if spec is None:
+            return False, f"Action '{action_name}' cannot be mapped to an authoritative capability."
+
+        meta_ok, meta_err = self.action_registry.validate_spec_metadata(spec)
+        if not meta_ok:
+            return False, f"Invalid capability metadata for '{action_name}': {meta_err}"
+
+        # Reject close action instances attempting to masquerade under a non-close capability name
+        if isinstance(action, (AppCloseAction, WindowCloseAction)) and spec.required_permission != "close":
+            return False, f"Close action instance '{type(action).__name__}' cannot execute under non-close capability '{action_name}'."
+
+        # Reject runtime action objects claiming destructive behavior beyond a non-destructive spec
+        try:
+            action_risk = getattr(action, "risk_level", None)
+            raw_destructive = getattr(action, "is_destructive", False)
+        except (AttributeError, TypeError, RuntimeError, ValueError) as exc:
+            return False, f"Malformed action metadata property ({type(exc).__name__}: {exc})."
+        action_destructive = isinstance(raw_destructive, bool) and raw_destructive
+        if (action_risk == RiskLevel.HIGH or action_destructive) and not (
+            spec.is_destructive or spec.risk_level == RiskLevel.HIGH
+        ):
+            return False, f"Action '{action_name}' declares destructive attributes inconsistent with ActionSpec."
+
+        is_protected = bool(
+            spec.is_protected
+            or spec.is_destructive
+            or spec.risk_level == RiskLevel.HIGH
+            or spec.required_permission is not None
+        )
+        if not is_protected:
+            return True, f"Action '{action_name}' is not a window or close mutation."
+
+        # Check configuration validity (fail closed on malformed config)
+        if not self._is_config_valid:
+            return False, f"Authorization barrier configuration is malformed: {self._config_error}"
+
+        # Resolve permission key from authoritative ActionSpec snapshot metadata
+        perm_key = spec.required_permission
+        if not perm_key:
+            return False, f"Action '{action_name}' cannot be mapped to an authoritative capability."
+
+        # Case 1: Explicit engine authorization policy configured
+        if self._has_explicit_config:
+            if not self._permissions.get(perm_key, False):
+                return False, f"Action '{action_name}' (capability '{perm_key}') is not authorized by the engine policy."
+            return True, f"Action '{action_name}' authorized."
+
+        # Case 2: Default Fail-Closed Policy (All window and close actions denied by default)
+        return False, f"Action '{action_name}' (capability '{perm_key}') is not authorized by the engine policy."
+
+    _ENGINE_OPEN_GOALS = frozenset({
+        "OPEN_TARGET", "OPEN_APP", "OPEN_FILE", "OPEN_WEBSITE", "OPEN_IN_BROWSER", "CREATE_NEW_FILE"
+    })
+    _ENGINE_CLOSE_GOALS = frozenset({
+        "CLOSE", "CLOSE_APP", "CLOSE_WINDOW", "WINDOW_CLOSE"
+    })
+    _ENGINE_WINDOW_GOALS = frozenset({
+        "FOCUS_WINDOW", "SWITCH_TO_WINDOW", "ACTIVATE_WINDOW",
+        "MINIMIZE_WINDOW", "MINIMIZE", "MAXIMIZE_WINDOW", "MAXIMIZE",
+        "RESTORE_WINDOW", "RESTORE", "CLOSE_WINDOW", "WINDOW_CLOSE",
+        "MOVE_WINDOW", "WINDOW_MOVE", "RESIZE_WINDOW", "WINDOW_RESIZE",
+        "FOCUS_AND_MOVE", "MOVE_AND_FOCUS",
+    })
+    _ENGINE_NON_ACTION_GOALS = frozenset({
+        "UNKNOWN", "NEGATED", "CLOSE_TAB", "SAVE_FILE", "NEW_TAB",
+        "COPY", "PASTE", "UNDO", "REDO", "ACTIVATE", "EXIT",
+    })
+    _SINGLE_ACTION_CLASS_BY_GOAL = {
+        "OPEN_APP": (AppLaunchAction,),
+        "OPEN_FILE": (FileOpenAction,),
+        "OPEN_WEBSITE": (WebOpenAction,),
+        "OPEN_IN_BROWSER": (WebOpenAction,),
+        "CREATE_NEW_FILE": (CreateFilePrepareAction,),
+        "OPEN_TARGET": (AppLaunchAction, FileOpenAction, WebOpenAction),
+        "CLOSE_APP": (AppCloseAction,),
+        "CLOSE_WINDOW": (WindowCloseAction,),
+        "WINDOW_CLOSE": (WindowCloseAction,),
+        "FOCUS_WINDOW": (WindowFocusAction,),
+        "SWITCH_TO_WINDOW": (WindowFocusAction,),
+        "ACTIVATE_WINDOW": (WindowFocusAction,),
+        "MINIMIZE_WINDOW": (WindowMinimizeAction,),
+        "MAXIMIZE_WINDOW": (WindowMaximizeAction,),
+        "RESTORE_WINDOW": (WindowRestoreAction,),
+        "MOVE_WINDOW": (WindowMoveAction,),
+        "WINDOW_MOVE": (WindowMoveAction,),
+        "RESIZE_WINDOW": (WindowResizeAction,),
+        "WINDOW_RESIZE": (WindowResizeAction,),
+    }
+
+    BUILTIN_ACTION_TYPES = frozenset({
+        AppLaunchAction,
+        FileOpenAction,
+        WebOpenAction,
+        CreateFilePrepareAction,
+        AppCloseAction,
+        WindowFocusAction,
+        WindowMinimizeAction,
+        WindowMaximizeAction,
+        WindowRestoreAction,
+        WindowCloseAction,
+        WindowMoveAction,
+        WindowResizeAction,
+    })
+    _SAFE_LEGACY_MOCK_CAPABILITIES = frozenset({
+        "AppLaunch",
+        "FileOpen",
+        "WebOpen",
+        "CreateFilePrepare",
+    })
+
+    @staticmethod
+    def _safe_read_attr(obj: Any, attr: str, default: Any = None) -> Tuple[bool, Any, Optional[str]]:
+        """Safely read an attribute or property, trapping TypeError/AttributeError/RuntimeError/ValueError."""
+        try:
+            return True, getattr(obj, attr), None
+        except AttributeError:
+            return True, default, None
+        except (TypeError, RuntimeError, ValueError) as exc:
+            return False, None, f"Property access '{attr}' failed ({type(exc).__name__}: {exc})."
+
+    @staticmethod
+    def _is_engine_tab_target(target: Any) -> bool:
+        """ExecutionEngine-local independent tab-reference detector (defense-in-depth)."""
+        if not isinstance(target, str):
+            return False
+        s = re.sub(r"\s+", " ", target.strip()).rstrip(".,;!? \t").lower().replace("\u2019", "'")
+        if not s or " - " in s or not re.search(r"\btabs?\b", s):
+            return False
+        if is_tab_reference_text(s):
+            return True
+        owners = (
+            r"(?:google\s+chrome|chrome|microsoft\s+edge|ms\s+edge|edge|mozilla\s+firefox|firefox|"
+            r"brave\s+browser|brave|opera|safari|vivaldi|arc\s+browser|arc|comet\s+browser|browser|"
+            r"(?:(?:this|that|the|my|active|current|focused|foreground|same)\s+)?windows?)"
+        )
+        prev = None
+        while s != prev:
+            prev = s
+            s = re.sub(r"(?:,\s*|\s+)(?:right\s+now|now|please|immediately|quickly|already|pls|plz)$", "", s).strip(" ,.;!?\t")
+            s = re.sub(r"\s+(?:that|which)\s+(?:is|are|was|were)(?:\s+\w+){0,2}\s+(?:open|active|focused|selected|current|pinned|duplicated)\b", "", s).strip(" ,.;!?\t")
+            s = re.sub(rf"^(?:in|on|of|from|inside|for|within)\s+(?:the\s+|my\s+)?{owners},?\s+(.+)$", r"\1", s).strip()
+        owner_words = frozenset({
+            "chrome", "google", "edge", "microsoft", "ms", "firefox", "mozilla",
+            "brave", "opera", "safari", "vivaldi", "arc", "comet", "browser",
+            "window", "windows", "tab", "tabs", "one",
+        })
+        vocab = frozenset({
+            "tab", "tabs", "the", "a", "an", "this", "that", "my", "our", "your",
+            "all", "every", "each", "any", "another", "other", "both", "these",
+            "those", "one", "ones", "it", "me", "here", "there", "currently",
+            "presently", "still",
+            "chrome", "google", "edge", "microsoft", "ms", "firefox", "mozilla",
+            "brave", "opera", "safari", "vivaldi", "arc", "comet", "browser",
+            "window", "windows",
+            "current", "active", "present", "focused", "foreground", "previous", "prev",
+            "last", "open", "opened", "new", "next", "pinned", "unpinned", "duplicate",
+            "duplicated", "selected", "highlighted", "remaining", "corresponding",
+            "matching", "cloned", "main", "primary", "inactive", "background",
+            "incognito", "private", "blank", "empty", "recent", "muted", "audible",
+            "left", "right", "leftmost", "rightmost", "middle", "center", "centre",
+            "front", "back", "end", "far", "immediate", "immediately", "direct",
+            "directly", "just", "very", "hand", "side", "adjacent", "neighboring",
+            "neighbouring", "beside", "near", "by", "around", "to", "on", "at", "from",
+            "of", "in", "for", "within", "inside", "before", "after", "relative",
+            "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+            "eighth", "ninth", "tenth", "penultimate",
+        })
+        s = re.sub(r"\b([a-z0-9]+)(?:'s|s')\b", lambda m: m.group(1) if m.group(1) in owner_words else m.group(0), s)
+        s = re.sub(r"[,.;!?-]", " ", s)
+        tokens = [t for t in s.split() if t]
+        if not tokens or ("tab" not in tokens and "tabs" not in tokens):
+            return False
+        return all(t in vocab or bool(re.match(r"^(?:#?\d+|\d+(?:st|nd|rd|th))$", t)) for t in tokens)
+
+    @classmethod
+    def _validate_intent_action_compatibility(cls, intent: Intent, actions: Collection[Action]) -> Tuple[bool, str]:
+        """Verify semantic compatibility between plan.intent and every action in plan.actions."""
+        goal_upper = intent.goal.strip().upper()
+        actions_list = list(actions)
+        if goal_upper in cls._ENGINE_NON_ACTION_GOALS:
+            return False, f"Intent goal '{goal_upper}' cannot contain executable actions."
+
+        if (
+            goal_upper == "CHAIN"
+            or goal_upper.startswith("CHAIN_")
+            or "_AND_" in goal_upper
+            or "_THEN_" in goal_upper
+        ):
+            return True, ""
+
+        compact_win_goals = {
+            "WINDOWFOCUS": (WindowFocusAction,),
+            "WINDOWMINIMIZE": (WindowMinimizeAction,),
+            "WINDOWMAXIMIZE": (WindowMaximizeAction,),
+            "WINDOWRESTORE": (WindowRestoreAction,),
+            "WINDOWCLOSE": (WindowCloseAction,),
+            "WINDOWMOVE": (WindowMoveAction,),
+            "WINDOWRESIZE": (WindowResizeAction,),
+        }
+
+        is_descriptive_win_goal = goal_upper.startswith((
+            "RESTORE ", "MAXIMIZE ", "MINIMIZE ", "FOCUS ", "MOVE ", "RESIZE "
+        ))
+
+        if goal_upper in cls._ENGINE_OPEN_GOALS:
+            open_names = {"AppLaunch", "FileOpen", "WebOpen", "CreateFilePrepare"}
+            for act in actions_list:
+                if isinstance(act, Action):
+                    if not isinstance(act, (AppLaunchAction, FileOpenAction, WebOpenAction, CreateFilePrepareAction)):
+                        return False, f"Incompatible action '{type(act).__name__}' for open intent goal '{goal_upper}'."
+                elif getattr(act, "name", None) not in open_names:
+                    return False, f"Incompatible action '{getattr(act, 'name', type(act).__name__)}' for open intent goal '{goal_upper}'."
+        elif goal_upper == "CLOSE":
+            for act in actions_list:
+                if not isinstance(act, (AppCloseAction, WindowCloseAction)):
+                    return False, f"Incompatible action '{type(act).__name__}' for close intent goal '{goal_upper}'."
+        elif goal_upper == "CLOSE_APP":
+            for act in actions_list:
+                if not isinstance(act, AppCloseAction):
+                    return False, f"Incompatible action '{type(act).__name__}' for app-close intent goal '{goal_upper}'."
+        elif goal_upper in {"CLOSE_WINDOW", "WINDOW_CLOSE", "WINDOWCLOSE"}:
+            for act in actions_list:
+                if not isinstance(act, BaseWindowAction):
+                    return False, f"Incompatible action '{type(act).__name__}' for window-close intent goal '{goal_upper}'."
+        elif goal_upper in cls._ENGINE_WINDOW_GOALS or goal_upper in compact_win_goals or is_descriptive_win_goal:
+            for act in actions_list:
+                if not isinstance(act, BaseWindowAction):
+                    return False, f"Incompatible action '{type(act).__name__}' for window intent goal '{goal_upper}'."
+        else:
+            # Custom/test goals must never smuggle launch/open/close/window actions without a matching intent
+            restricted = (
+                AppLaunchAction, FileOpenAction, WebOpenAction, CreateFilePrepareAction,
+                AppCloseAction, BaseWindowAction,
+            )
+            for act in actions_list:
+                if isinstance(act, restricted):
+                    return False, f"Incompatible action '{type(act).__name__}' for intent goal '{goal_upper}'."
+
+        if len(actions_list) == 1 and isinstance(actions_list[0], Action):
+            if goal_upper in cls._SINGLE_ACTION_CLASS_BY_GOAL:
+                expected_cls = cls._SINGLE_ACTION_CLASS_BY_GOAL[goal_upper]
+                if not isinstance(actions_list[0], expected_cls):
+                    return False, f"Action '{type(actions_list[0]).__name__}' is incompatible with single-step intent goal '{goal_upper}'."
+            elif goal_upper in compact_win_goals:
+                if not isinstance(actions_list[0], compact_win_goals[goal_upper]):
+                    return False, f"Action '{type(actions_list[0]).__name__}' is incompatible with single-step intent goal '{goal_upper}'."
+
+        return True, ""
+
+    _CANONICAL_MOCK_MRO = frozenset({
+        Mock.__mro__,
+        MagicMock.__mro__,
+    })
+
+    @staticmethod
+    def _contains_mock_value(value: Any, _depth: int = 0) -> bool:
+        if _depth > 16:
+            return True
+        if isinstance(value, _MockBase):
+            return True
+        if isinstance(value, Mapping):
+            return any(
+                ExecutionEngine._contains_mock_value(k, _depth + 1)
+                or ExecutionEngine._contains_mock_value(v, _depth + 1)
+                for k, v in value.items()
+            )
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return any(ExecutionEngine._contains_mock_value(x, _depth + 1) for x in value)
+        return False
+
+    def _is_duck_typed_test_action(self, action: Any) -> bool:
+        """
+        Permit ONLY exact unittest.mock Mock/MagicMock instances when callers
+        explicitly opt in via `ExecutionEngine(allow_test_doubles=True)` AND ONLY
+        for non-destructive launch/open specs; rejects all Mock subclasses (even
+        when Mock.__module__ == 'unittest.mock'), non-Mock test doubles, and
+        close/window capabilities.
+        """
+        if not self._allow_test_doubles:
+            return False
+        act_cls = type(action)
+        is_exact_mock = (
+            (act_cls in (Mock, MagicMock) and act_cls.__mro__ in self._CANONICAL_MOCK_MRO)
+            or (
+                act_cls.__module__ == "unittest.mock"
+                and act_cls.__name__ in ("Mock", "MagicMock")
+                and act_cls.__bases__ in ((Mock,), (MagicMock,))
+                and act_cls.__mro__[1:] in self._CANONICAL_MOCK_MRO
+            )
+        )
+        if not is_exact_mock:
+            return False
+        if not isinstance(action, _MockBase):
+            return False
+        ok_name, act_name, _ = self._safe_read_attr(action, "name", None)
+        if not ok_name or not isinstance(act_name, str) or not act_name.strip():
+            return False
+        spec = self._lookup_capability_spec(act_name)
+        if spec is None or spec.name not in self._SAFE_LEGACY_MOCK_CAPABILITIES:
+            return False
+        if spec.is_destructive or spec.is_protected or spec.required_permission is not None:
+            return False
+        ok_risk, risk, _ = self._safe_read_attr(action, "risk_level", None)
+        ok_dest, raw_dest, _ = self._safe_read_attr(action, "is_destructive", False)
+        if not ok_risk or not ok_dest:
+            return False
+        if risk == RiskLevel.HIGH or (isinstance(raw_dest, bool) and raw_dest):
+            return False
+        ok_params, params, _ = self._safe_read_attr(action, "parameters", None)
+        if not ok_params or self._contains_mock_value(params):
+            return False
+        return (
+            callable(getattr(action, "validate", None))
+            and callable(getattr(action, "execute", None))
+            and callable(getattr(action, "get_expected_state", None))
+        )
+
+    def _validate_action_trust(self, action: Any) -> Tuple[bool, str]:
+        """
+        Enforce closed built-in Action allowlist and strict ActionSpec type matching
+        BEFORE invoking action.validate() or action.execute().
+
+        Note: In-process Python callers with arbitrary interpreter memory access are
+        outside the in-process boundary (per close_authorization threat model), so
+        untrusted custom Action subclasses and Mock close/window impostors are rejected
+        by exact class identity before validation callbacks execute.
+        """
+        if self._is_duck_typed_test_action(action):
+            return True, "Trusted non-destructive Mock test double accepted."
+
+        if isinstance(action, Mock):
+            ok_name, act_name, name_err = self._safe_read_attr(action, "name", "")
+            if not ok_name:
+                return False, name_err or "Malformed Mock action."
+            return False, (
+                f"Mock/duck-typed test double '{act_name}' (type {type(action).__name__}) is not permitted "
+                "for close, window, custom, or subclassed execution."
+            )
+
+        if not isinstance(action, Action):
+            return False, f"Untrusted action object: expected concrete built-in Action, got {type(action).__name__}."
+
+        ok_name, act_name, name_err = self._safe_read_attr(action, "name", None)
+        if not ok_name or not isinstance(act_name, str) or not act_name.strip():
+            return False, name_err or "Malformed action object: missing valid action name."
+
+        spec = self._lookup_capability_spec(act_name)
+        if spec is None:
+            return False, f"Untrusted or unmapped action '{act_name}' rejected before validation."
+
+        # Enforce exact built-in type for built-in capabilities (rejects subclasses overriding validate()/execute())
+        if spec.action_class in self.BUILTIN_ACTION_TYPES:
+            if type(action) is not spec.action_class:
+                return False, (
+                    f"Custom subclass '{type(action).__name__}' is not permitted for built-in capability '{spec.name}'."
+                )
+            return True, "Built-in allowlisted action verified."
+
+        # Custom capabilities explicitly registered via injected ActionRegistry:
+        # must match the exact registered action_class and never be protected/destructive.
+        if (
+            type(action) is not spec.action_class
+            or spec.is_destructive
+            or spec.is_protected
+            or spec.required_permission is not None
+            or spec.risk_level != RiskLevel.LOW
+        ):
+            return False, (
+                f"Untrusted custom action '{type(action).__name__}' rejected by closed allowlist policy."
+            )
+        return True, "Explicitly registered safe custom action verified."
+
+    def _validate_action_boundary(self, action: Action) -> Tuple[bool, str]:
+        """Independent ExecutionEngine validation of action structure, schemas, targets, and identity bindings."""
+        is_allowed_double = self._is_duck_typed_test_action(action)
+        if not is_allowed_double and not isinstance(action, Action):
+            return False, f"Malformed action object: expected Action, got {type(action).__name__}."
+        ok_name, act_name, name_err = self._safe_read_attr(action, "name", None)
+        if not ok_name or not isinstance(act_name, str) or not act_name.strip():
+            return False, name_err or "Malformed action object: missing valid action name."
+        ok_p, params, params_err = self._safe_read_attr(action, "parameters", None)
+        if not ok_p:
+            return False, params_err or f"Malformed parameters property for action '{act_name}'."
+        if not isinstance(params, dict):
+            return False, f"Invalid parameters for action '{act_name}': expected dict."
+
+        spec = self._lookup_capability_spec(act_name)
+        if spec is not None and isinstance(spec.param_schema, Mapping):
+            for req_key, req_type in spec.param_schema.items():
+                if req_key not in params or params[req_key] is None:
+                    return False, f"Missing required schema parameter '{req_key}' for action '{act_name}'."
+                val = params[req_key]
+                if req_type is str:
+                    if not isinstance(val, str) or not val.strip():
+                        return False, f"Invalid string parameter '{req_key}' for action '{act_name}'."
+                elif req_type is int:
+                    if isinstance(val, bool) or not isinstance(val, int):
+                        return False, f"Invalid integer parameter '{req_key}' for action '{act_name}'."
+
+        if is_allowed_double:
+            return True, "Trusted non-destructive Mock test double schema validated."
+
+        if isinstance(action, AppCloseAction):
+            app_name = params.get("app_name")
+            if hasattr(action, "_constructed_app_name") and app_name != action._constructed_app_name:
+                return False, "Application close target was modified after construction."
+            if self._is_engine_tab_target(app_name):
+                return False, f"Unsupported tab close target '{app_name}'. ARC cannot address or close individual browser tabs."
+            ok_app_tgt, app_tgt_msg = validate_app_close_target(app_name)
+            if not ok_app_tgt:
+                return False, app_tgt_msg
+
+        if isinstance(action, BaseWindowAction):
+            target = params.get("target")
+            if not isinstance(target, str) or not target.strip():
+                return False, f"Missing required target for window action '{act_name}'."
+            if hasattr(action, "_constructed_target") and target != action._constructed_target:
+                return False, f"Window target for '{act_name}' was modified after construction."
+            if self._is_engine_tab_target(target):
+                return False, f"Unsupported tab target '{target}' for window action '{act_name}'."
+
+            ok_fg_prop, fg_id, fg_prop_err = self._safe_read_attr(action, "foreground_identity", None)
+            if not ok_fg_prop:
+                return False, fg_prop_err or "Malformed foreground_identity property."
+            init_fg_id = getattr(action, "_initial_foreground_identity", fg_id)
+            if fg_id is not init_fg_id:
+                return False, f"Foreground identity binding for '{act_name}' was replaced after construction."
+            if fg_id is not None:
+                ok_fg, fg_msg = validate_foreground_identity_object(fg_id)
+                if not ok_fg:
+                    return False, f"Invalid foreground identity binding: {fg_msg}"
+                if is_raw_numeric_window_target(target):
+                    t_norm = re.sub(r"\s+", " ", target.strip())
+                    if not t_norm.isdigit() or int(t_norm) != fg_id.hwnd:
+                        return False, f"Target '{t_norm}' does not match bound foreground HWND {fg_id.hwnd}."
+            elif is_raw_numeric_window_target(target) and isinstance(action, WindowCloseAction):
+                return False, (
+                    f"Invalid window close target '{target}': raw numeric HWNDs/PIDs require a validated resolved window binding."
+                )
+
+            if isinstance(action, WindowCloseAction):
+                ok_win_tgt, win_tgt_msg = validate_window_close_target(target, fg_id)
+                if not ok_win_tgt:
+                    return False, win_tgt_msg
+            elif isinstance(action, WindowMoveAction):
+                x, y = params.get("x"), params.get("y")
+                if x is None or isinstance(x, bool) or not isinstance(x, int):
+                    return False, "Missing or invalid integer coordinate 'x' for WindowMove."
+                if y is None or isinstance(y, bool) or not isinstance(y, int):
+                    return False, "Missing or invalid integer coordinate 'y' for WindowMove."
+                if abs(x) > 100_000 or abs(y) > 100_000:
+                    return False, "WindowMove coordinates exceed virtual desktop bounds."
+                if hasattr(action, "_constructed_x") and (x != action._constructed_x or y != action._constructed_y):
+                    return False, "WindowMove coordinates were modified after construction."
+            elif isinstance(action, WindowResizeAction):
+                w, h = params.get("width"), params.get("height")
+                if w is None or isinstance(w, bool) or not isinstance(w, int) or w <= 0 or w > 50_000:
+                    return False, "Missing or invalid positive integer dimension 'width' for WindowResize."
+                if h is None or isinstance(h, bool) or not isinstance(h, int) or h <= 0 or h > 50_000:
+                    return False, "Missing or invalid positive integer dimension 'height' for WindowResize."
+                if hasattr(action, "_constructed_width") and (w != action._constructed_width or h != action._constructed_height):
+                    return False, "WindowResize dimensions were modified after construction."
+
+        if isinstance(action, AppLaunchAction):
+            app_name = params.get("app_name")
+            if not isinstance(app_name, str) or not app_name.strip():
+                return False, "Missing required 'app_name' for AppLaunch."
+            if hasattr(action, "_constructed_app_name") and app_name != action._constructed_app_name:
+                return False, "Application launch target was modified after construction."
+            c_path = getattr(action, "_constructed_resolved_path", None)
+            if c_path is not None and action.resolved_path != c_path:
+                return False, "Application resolved path was modified after validation."
+            if action.executor is not None and not callable(getattr(action.executor, "execute_app", None)):
+                return False, "Invalid Executor dependency on AppLaunchAction."
+            if not callable(getattr(action.app_resolver, "resolve", None)):
+                return False, "Invalid AppResolver dependency on AppLaunchAction."
+        elif isinstance(action, FileOpenAction):
+            path_ref = params.get("path_ref")
+            if not isinstance(path_ref, str) or not path_ref.strip():
+                return False, "Missing required 'path_ref' for FileOpen."
+            if hasattr(action, "_constructed_path_ref") and path_ref != action._constructed_path_ref:
+                return False, "File open path reference was modified after construction."
+            c_path = getattr(action, "_constructed_resolved_path", None)
+            if c_path is not None and action.resolved_path != c_path:
+                return False, "File resolved path was modified after validation."
+            if action.executor is not None and not callable(getattr(action.executor, "execute_file", None)):
+                return False, "Invalid Executor dependency on FileOpenAction."
+            if not callable(getattr(action.file_resolver, "resolve", None)):
+                return False, "Invalid FileResolver dependency on FileOpenAction."
+        elif isinstance(action, WebOpenAction):
+            web_ref = params.get("website_ref")
+            if not isinstance(web_ref, str) or not web_ref.strip():
+                return False, "Missing required 'website_ref' for WebOpen."
+            if hasattr(action, "_constructed_website_ref") and (
+                web_ref != action._constructed_website_ref
+                or params.get("browser_name") != getattr(action, "_constructed_browser_name", None)
+            ):
+                return False, "Website open destination or browser was modified after construction."
+            c_url = getattr(action, "_constructed_url", None)
+            c_bp = getattr(action, "_constructed_browser_path", None)
+            if c_url is not None and action.url != c_url:
+                return False, "Resolved URL was modified after validation."
+            if c_bp is not None and action.browser_path != c_bp:
+                return False, "Resolved browser path was modified after validation."
+            if action.executor is not None and not callable(getattr(action.executor, "execute_website", None)):
+                return False, "Invalid Executor dependency on WebOpenAction."
+            if not callable(getattr(action.web_resolver, "resolve", None)):
+                return False, "Invalid WebResolver dependency on WebOpenAction."
+        elif isinstance(action, CreateFilePrepareAction):
+            tgt_app = params.get("target_app")
+            if not isinstance(tgt_app, str) or not tgt_app.strip():
+                return False, "Missing required 'target_app' for CreateFilePrepare."
+            if hasattr(action, "_constructed_target_app") and tgt_app != action._constructed_target_app:
+                return False, "CreateFilePrepare target application was modified after construction."
+            c_path = getattr(action, "_constructed_resolved_path", None)
+            if c_path is not None and action.resolved_path != c_path:
+                return False, "CreateFilePrepare resolved path was modified after validation."
+            if action.executor is not None and not callable(getattr(action.executor, "execute_app", None)):
+                return False, "Invalid Executor dependency on CreateFilePrepareAction."
+            if not callable(getattr(action.app_resolver, "resolve", None)):
+                return False, "Invalid AppResolver dependency on CreateFilePrepareAction."
+        elif isinstance(action, AppCloseAction):
+            if action.app_closer is not None and not callable(getattr(action.app_closer, "close_app", None)):
+                return False, "Invalid AppCloser dependency on AppCloseAction."
+
+        return True, "Boundary validation passed."
+
+    def _is_close_operation(self, action: Any) -> bool:
+        """Return True if action represents a close or destructive operation."""
+        ok_name, raw_name, _ = self._safe_read_attr(action, "name", "")
+        action_name = raw_name if ok_name and isinstance(raw_name, str) else ""
+        spec = self._lookup_capability_spec(action_name)
+        perm_key = spec.required_permission if spec is not None else self.action_registry.get_permission_key_for_action(action_name)
+        ok_risk, action_risk, _ = self._safe_read_attr(action, "risk_level", None)
+        return (
+            perm_key == "close"
+            or isinstance(action, (AppCloseAction, WindowCloseAction))
+            or self.action_registry.is_close_action(action_name)
+            or self.action_registry.is_destructive_action(action_name)
+            or (spec is not None and (spec.is_destructive or spec.risk_level == RiskLevel.HIGH))
+            or (ok_risk and action_risk == RiskLevel.HIGH)
+        )
+
+    _PRE_PHASE1D_IMMUTABLE_ATTRS = frozenset({
+        "foreground_identity",
+        "_initial_foreground_identity",
+        "_constructed_app_name",
+        "_constructed_target_app",
+        "_constructed_target",
+        "_constructed_path_ref",
+        "_constructed_website_ref",
+        "_constructed_browser_name",
+        "_constructed_x",
+        "_constructed_y",
+        "_constructed_width",
+        "_constructed_height",
+    })
+    _PERMITTED_VALIDATION_FIELDS = frozenset({
+        "resolved_path",
+        "_constructed_resolved_path",
+        "_constructed_exec_identity",
+        "url",
+        "_constructed_url",
+        "browser_path",
+        "_constructed_browser_path",
+        "resolved_hwnd",
+        "validated_pid",
+        "validated_title",
+        "validated_process_name",
+        "_validation_seal",
+    })
+
+    def _check_plan_snapshot_and_invariants(
+        self,
+        plan: Plan,
+        intent_snapshot: Intent,
+        semantic_intent_snapshot: SemanticIntentSnapshot,
+        actions_snapshot: Tuple[Any, ...],
+        pre_action_snapshots: Tuple[SemanticActionSnapshot, ...],
+        locked_action_snapshots: Optional[Sequence[Optional[SemanticActionSnapshot]]] = None,
+        validating_index: Optional[int] = None,
+    ) -> Tuple[bool, ExecutionStatus, FailureCategory, str]:
+        """Verify immutable semantic plan/action snapshots, dependencies, freeze, authorization, compatibility, trust, and boundary invariants."""
+        ok_i, cur_intent, i_err = self._safe_read_attr(plan, "intent", None)
+        if not ok_i or cur_intent is not intent_snapshot:
+            return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                i_err or "Plan intent object was replaced or mutated during execution lifecycle."
+            )
+        try:
+            cur_intent_snap = SemanticIntentSnapshot.from_intent(cur_intent)
+        except Exception as exc:
+            return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                f"Plan intent snapshot inspection failed ({type(exc).__name__}: {exc})."
+            )
+        if cur_intent_snap != semantic_intent_snapshot:
+            return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                "Plan intent semantic fields (goal, entities, constraints, context, or bindings) were modified during execution lifecycle."
+            )
+
+        ok_a, cur_actions, a_err = self._safe_read_attr(plan, "actions", None)
+        if not ok_a or not isinstance(cur_actions, (list, tuple)) or tuple(cur_actions) != actions_snapshot:
+            return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                a_err or "Plan actions collection was replaced, reordered, or mutated during execution lifecycle."
+            )
+
+        for idx, act in enumerate(actions_snapshot):
+            try:
+                cur_act_snap = SemanticActionSnapshot.from_action(act)
+            except Exception as exc:
+                return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                    f"Action snapshot inspection failed ({type(exc).__name__}: {exc})."
+                )
+            locked_snap = locked_action_snapshots[idx] if locked_action_snapshots is not None else None
+            if locked_snap is not None:
+                if cur_act_snap != locked_snap:
+                    return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                        f"Locked semantic snapshot or dependency mismatch for action '{cur_act_snap.action_name}'."
+                    )
+            else:
+                pre_snap = pre_action_snapshots[idx]
+                if (
+                    cur_act_snap.action_id != pre_snap.action_id
+                    or cur_act_snap.action_type != pre_snap.action_type
+                    or cur_act_snap.action_name != pre_snap.action_name
+                    or cur_act_snap.risk_level != pre_snap.risk_level
+                    or cur_act_snap.parameters != pre_snap.parameters
+                    or cur_act_snap.dependency_bindings != pre_snap.dependency_bindings
+                ):
+                    return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                        f"Action identity, parameters, risk level, or dependencies modified during validation for '{pre_snap.action_name}'."
+                    )
+                pre_map = dict(pre_snap.semantic_fields)
+                cur_map = dict(cur_act_snap.semantic_fields)
+                none_frozen = ("NoneType", None)
+                if validating_index is None or idx != validating_index:
+                    # Actions not currently being validated must remain completely unchanged
+                    if cur_map != pre_map:
+                        return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                            f"Cross-step state mutation detected on action '{pre_snap.action_name}' during validation."
+                        )
+                else:
+                    for key in self._PRE_PHASE1D_IMMUTABLE_ATTRS:
+                        if key in pre_map and cur_map.get(key) != pre_map.get(key):
+                            return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                                f"Protected semantic attribute '{key}' was modified during validation."
+                            )
+                    for key in cur_map:
+                        if cur_map.get(key) != pre_map.get(key) and key not in self._PERMITTED_VALIDATION_FIELDS:
+                            return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                                f"Disallowed attribute '{key}' mutated during validation."
+                            )
+                    for key, pre_val in pre_map.items():
+                        if pre_val != none_frozen and cur_map.get(key) != pre_val:
+                            return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                                f"Pre-bound semantic attribute '{key}' was modified during validation."
+                            )
+
+        freeze_active = (os.environ.get("ANTIGRAVITY_AGENT") is not None) or bool(self.controller_mode)
+        if freeze_active:
+            for act in actions_snapshot:
+                if self._is_close_operation(act):
+                    return False, ExecutionStatus.BLOCKED, FailureCategory.SAFETY_BLOCKED, "Close actions are disabled in development mode."
+
+        for act in actions_snapshot:
+            auth_ok, auth_msg = self.is_action_authorized(act)
+            if not auth_ok:
+                return False, ExecutionStatus.FAILED, FailureCategory.EXECUTION_FAILED, auth_msg
+
+        compat_ok, compat_msg = self._validate_intent_action_compatibility(intent_snapshot, actions_snapshot)
+        if not compat_ok:
+            return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, compat_msg
+
+        for act in actions_snapshot:
+            trust_ok, trust_msg = self._validate_action_trust(act)
+            if not trust_ok:
+                return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, trust_msg
+            bound_ok, bound_msg = self._validate_action_boundary(act)
+            if not bound_ok:
+                return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, bound_msg
+
+        return True, ExecutionStatus.SUCCESS, FailureCategory.UNKNOWN, ""
+
     def execute_plan(self, plan: Plan) -> ExecutionResult:
         """
-        Execute an Action Plan, verify expected states, capture traces, and return ExecutionResult.
-        
-        Args:
-            plan: Validated Plan object
-            
-        Returns:
-            ExecutionResult containing execution status, verification outcomes, and trace_id
+        Execute an Action Plan using strict two-phase execution:
+        Phase 1 validates the entire plan, all targets, authorization, compatibility,
+        and action preconditions BEFORE any action executes in Phase 2.
         """
-        raw_cmd = plan.intent.raw_command if plan and plan.intent else ""
-        intent_goal = plan.intent.goal if plan and plan.intent else None
-        action_names = [a.name for a in plan.actions] if plan and plan.actions else []
-        
-        # Start lifecycle trace
-        trace = self.trace_logger.start_trace(raw_cmd, intent_goal, action_names)
-
-        if not plan:
+        if plan is None:
+            trace = self.trace_logger.start_trace("", None, [])
             self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.UNKNOWN)
             return ExecutionResult(
                 status=ExecutionStatus.FAILED,
                 message="No plan provided to ExecutionEngine.",
                 failure_category=FailureCategory.UNKNOWN,
                 error="NullPlan",
-                trace_id=trace.execution_id
+                trace_id=trace.execution_id,
             )
 
-        if not plan.is_valid:
+        if not isinstance(plan, Plan):
+            trace = self.trace_logger.start_trace("", None, [])
+            err = f"Invalid plan object: expected Plan, got {type(plan).__name__}."
+            self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                message=err,
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                error=err,
+                trace_id=trace.execution_id,
+            )
+
+        ok_int, intent_obj, int_err = self._safe_read_attr(plan, "intent", None)
+        if not ok_int:
+            trace = self.trace_logger.start_trace("", None, [])
+            self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                message=int_err or "Malformed plan intent.",
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                error=int_err or "MalformedIntent",
+                trace_id=trace.execution_id,
+            )
+
+        ok_rc, raw_cmd_val, _ = self._safe_read_attr(intent_obj, "raw_command", "") if isinstance(intent_obj, Intent) else (True, "", None)
+        ok_ig, ig_val, _ = self._safe_read_attr(intent_obj, "goal", None) if isinstance(intent_obj, Intent) else (True, None, None)
+        raw_cmd = raw_cmd_val if ok_rc and isinstance(raw_cmd_val, str) else ""
+        intent_goal = ig_val if ok_ig and isinstance(ig_val, str) else None
+
+        ok_acts, raw_actions, acts_err = self._safe_read_attr(plan, "actions", None)
+        if not ok_acts:
+            trace = self.trace_logger.start_trace(raw_cmd, intent_goal, [])
+            self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                message=acts_err or "Malformed plan actions collection.",
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                error=acts_err or "MalformedActions",
+                trace_id=trace.execution_id,
+            )
+
+        if isinstance(raw_actions, (list, tuple)):
+            action_names = []
+            for a in raw_actions:
+                ok_n, n_val, _ = self._safe_read_attr(a, "name", None)
+                if ok_n and isinstance(n_val, str) and (isinstance(a, Action) or self._is_duck_typed_test_action(a)):
+                    action_names.append(n_val)
+                else:
+                    action_names.append(type(a).__name__)
+        else:
+            action_names = []
+
+        # Start lifecycle trace
+        trace = self.trace_logger.start_trace(raw_cmd, intent_goal, action_names)
+
+        ok_valid, plan_is_valid, valid_err = self._safe_read_attr(plan, "is_valid", False)
+        if not ok_valid or not plan_is_valid:
             # Determine if plan validation failed due to safety or parameters
-            val_err = plan.validation_error or "Plan validation failed."
-            if "disabled in development mode" in val_err.lower() or "safety" in val_err.lower():
+            val_err = valid_err or (getattr(plan, "validation_error", None) if ok_valid else None) or "Plan validation failed."
+            if "disabled in development mode" in str(val_err).lower() or "safety" in str(val_err).lower():
                 status = ExecutionStatus.BLOCKED
                 category = FailureCategory.SAFETY_BLOCKED
             else:
@@ -61,13 +1003,35 @@ class ExecutionEngine:
             self.trace_logger.end_trace(trace.execution_id, status, category)
             return ExecutionResult(
                 status=status,
-                message=val_err,
+                message=str(val_err),
                 failure_category=category,
-                error=val_err,
+                error=str(val_err),
                 trace_id=trace.execution_id
             )
 
-        if not plan.actions:
+        if not isinstance(intent_obj, Intent) or not isinstance(intent_goal, str) or not intent_goal.strip():
+            err = "Malformed plan intent: expected Intent with non-empty goal."
+            self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                message=err,
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                error=err,
+                trace_id=trace.execution_id,
+            )
+
+        if not isinstance(raw_actions, (list, tuple)):
+            err = f"Malformed plan actions collection: expected list or tuple, got {type(raw_actions).__name__}."
+            self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                message=err,
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                error=err,
+                trace_id=trace.execution_id,
+            )
+
+        if not raw_actions:
             # Special system intents like ACTIVATE or EXIT with no actions
             if intent_goal == "ACTIVATE":
                 self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.SUCCESS, None)
@@ -93,13 +1057,93 @@ class ExecutionEngine:
                     trace_id=trace.execution_id
                 )
 
+        # Capture immutable plan & action semantic snapshots before ANY validation runs
+        intent_snapshot = intent_obj
+        actions_snapshot: Tuple[Any, ...] = tuple(raw_actions)
+        try:
+            semantic_intent_snapshot = SemanticIntentSnapshot.from_intent(intent_snapshot)
+            pre_action_snapshots = tuple(SemanticActionSnapshot.from_action(a) for a in actions_snapshot)
+        except Exception as exc:
+            snap_err = f"Malformed plan state during snapshot capture ({type(exc).__name__}: {exc})."
+            self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                message=snap_err,
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                error=f"{type(exc).__name__}: {exc}",
+                trace_id=trace.execution_id,
+            )
+
         action_results: List[Dict[str, Any]] = []
         observations: List[Dict[str, Any]] = []
         verification_results: List[VerificationResult] = []
 
-        for action in plan.actions:
-            # Pre-execution validation check
-            valid, val_msg = action.validate()
+        # ======================================================================
+        # PHASE 1 — WHOLE-PLAN VALIDATION BEFORE ANY EXECUTION OR MUTATION
+        # ======================================================================
+
+        # Phase 1.0: Initial snapshot, property safety, freeze, authorization, compatibility, trust & schemas
+        inv_ok, inv_status, inv_cat, inv_msg = self._check_plan_snapshot_and_invariants(
+            plan,
+            intent_snapshot,
+            semantic_intent_snapshot,
+            actions_snapshot,
+            pre_action_snapshots,
+        )
+        if not inv_ok:
+            self.trace_logger.end_trace(trace.execution_id, inv_status, inv_cat)
+            return ExecutionResult(
+                status=inv_status,
+                message=inv_msg,
+                failure_category=inv_cat,
+                action_results=action_results,
+                observations=observations,
+                verification_results=verification_results,
+                error=inv_msg,
+                trace_id=trace.execution_id,
+            )
+
+        # Phase 1D: Incremental per-action validation and locking across the snapshot.
+        locked_action_snapshots: List[Optional[SemanticActionSnapshot]] = [None] * len(actions_snapshot)
+        for step_idx, action in enumerate(actions_snapshot):
+            # Confirm previously locked steps and upcoming unvalidated steps are clean before running validate()
+            pre_step_ok, pre_step_status, pre_step_cat, pre_step_msg = self._check_plan_snapshot_and_invariants(
+                plan,
+                intent_snapshot,
+                semantic_intent_snapshot,
+                actions_snapshot,
+                pre_action_snapshots,
+                locked_action_snapshots=locked_action_snapshots,
+            )
+            if not pre_step_ok:
+                self.trace_logger.end_trace(trace.execution_id, pre_step_status, pre_step_cat)
+                return ExecutionResult(
+                    status=pre_step_status,
+                    message=pre_step_msg,
+                    failure_category=pre_step_cat,
+                    action_results=action_results,
+                    observations=observations,
+                    verification_results=verification_results,
+                    error=pre_step_msg,
+                    trace_id=trace.execution_id,
+                )
+
+            try:
+                valid, val_msg = action.validate()
+            except Exception as exc:
+                val_msg = f"Validation failed due to unexpected error ({type(exc).__name__}: {exc})."
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+                return ExecutionResult(
+                    status=ExecutionStatus.FAILED,
+                    message=val_msg,
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    action_results=action_results,
+                    observations=observations,
+                    verification_results=verification_results,
+                    error=f"{type(exc).__name__}: {exc}",
+                    trace_id=trace.execution_id,
+                )
+
             if not valid:
                 if "disabled in development mode" in val_msg.lower() or "safety" in val_msg.lower():
                     status = ExecutionStatus.BLOCKED
@@ -120,8 +1164,7 @@ class ExecutionEngine:
                     trace_id=trace.execution_id
                 )
 
-            # Safety Risk Level Policy Check
-            if action.risk_level == RiskLevel.HIGH and "disabled in development mode" in val_msg.lower():
+            if getattr(action, "risk_level", None) == RiskLevel.HIGH and "disabled in development mode" in val_msg.lower():
                 self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.BLOCKED, FailureCategory.SAFETY_BLOCKED)
                 return ExecutionResult(
                     status=ExecutionStatus.BLOCKED,
@@ -133,8 +1176,193 @@ class ExecutionEngine:
                     trace_id=trace.execution_id
                 )
 
-            # Execute action
-            exec_success, exec_msg, exec_data = action.execute()
+            # Verify only permitted validation fields on step_idx changed and earlier locked/future steps were untouched
+            post_ok, post_status, post_cat, post_msg = self._check_plan_snapshot_and_invariants(
+                plan,
+                intent_snapshot,
+                semantic_intent_snapshot,
+                actions_snapshot,
+                pre_action_snapshots,
+                locked_action_snapshots=locked_action_snapshots,
+                validating_index=step_idx,
+            )
+            if not post_ok:
+                self.trace_logger.end_trace(trace.execution_id, post_status, post_cat)
+                return ExecutionResult(
+                    status=post_status,
+                    message=post_msg,
+                    failure_category=post_cat,
+                    action_results=action_results,
+                    observations=observations,
+                    verification_results=verification_results,
+                    error=post_msg,
+                    trace_id=trace.execution_id,
+                )
+
+            try:
+                locked_action_snapshots[step_idx] = SemanticActionSnapshot.from_action(action)
+            except Exception as exc:
+                snap_err = f"Failed to lock validated action state ({type(exc).__name__}: {exc})."
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+                return ExecutionResult(
+                    status=ExecutionStatus.FAILED,
+                    message=snap_err,
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    action_results=action_results,
+                    observations=observations,
+                    verification_results=verification_results,
+                    error=f"{type(exc).__name__}: {exc}",
+                    trace_id=trace.execution_id,
+                )
+
+        # Every action in the plan is now permanently locked before Phase 2 starts
+        validated_action_snapshots: Tuple[SemanticActionSnapshot, ...] = tuple(
+            s for s in locked_action_snapshots if s is not None
+        )
+        if len(validated_action_snapshots) != len(actions_snapshot):
+            snap_err = "Incomplete Phase 1D action validation locking."
+            self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+            return ExecutionResult(
+                status=ExecutionStatus.FAILED,
+                message=snap_err,
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                error=snap_err,
+                trace_id=trace.execution_id,
+            )
+
+        # ======================================================================
+        # PHASE 2 — EXECUTION (only after 100% of Phase 1 & snapshot checks pass)
+        # ======================================================================
+        for action in actions_snapshot:
+            # Re-verify full semantic snapshot, dependencies, freeze, authorization, trust, and boundary invariants before each step.
+            step_inv_ok, step_inv_status, step_inv_cat, step_inv_msg = self._check_plan_snapshot_and_invariants(
+                plan,
+                intent_snapshot,
+                semantic_intent_snapshot,
+                actions_snapshot,
+                pre_action_snapshots,
+                locked_action_snapshots=validated_action_snapshots,
+            )
+            if not step_inv_ok:
+                self.trace_logger.end_trace(trace.execution_id, step_inv_status, step_inv_cat)
+                return ExecutionResult(
+                    status=step_inv_status,
+                    message=step_inv_msg,
+                    failure_category=step_inv_cat,
+                    action_results=action_results,
+                    observations=observations,
+                    verification_results=verification_results,
+                    error=step_inv_msg,
+                    trace_id=trace.execution_id,
+                )
+
+            # For subsequent steps in a multi-action plan, verify target still exists/matches Phase 1's
+            # immutable identity using NON-MUTATING _revalidate_target_before_execute()
+            if action_results and isinstance(action, BaseWindowAction):
+                try:
+                    ok_t, _, safe_tgt = action._safe_target_param()
+                    if not ok_t:
+                        reval_ok, reval_msg = False, "Window target is invalid prior to step execution."
+                    else:
+                        reval_ok, reval_msg, _, _, _ = action._revalidate_target_before_execute(safe_tgt)
+                except Exception as exc:
+                    reval_ok = False
+                    reval_msg = f"Target revalidation failed unexpectedly ({type(exc).__name__}: {exc})."
+                if not reval_ok:
+                    self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=reval_msg,
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                        action_results=action_results,
+                        observations=observations,
+                        verification_results=verification_results,
+                        error=reval_msg,
+                        trace_id=trace.execution_id,
+                    )
+
+            # Capture pre-execution baseline for actions requiring before/after delta verification
+            pre_snapshot: Optional[Dict[str, Any]] = None
+            capture_fn = getattr(self.observer, "capture_pre_execution_snapshot", None)
+            if callable(capture_fn):
+                try:
+                    pre_expected = action.get_expected_state()
+                    if pre_expected is not None and getattr(pre_expected, "action_kind", None) in (
+                        "uwp_launch", "file_open", "web_open"
+                    ):
+                        snap = capture_fn(pre_expected)
+                        if isinstance(snap, dict):
+                            pre_snapshot = snap
+                except Exception as exc:
+                    pre_err_msg = f"Pre-execution baseline observation failed ({type(exc).__name__}: {exc})."
+                    self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.OBSERVATION_FAILED)
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=pre_err_msg,
+                        failure_category=FailureCategory.OBSERVATION_FAILED,
+                        action_results=action_results,
+                        observations=observations,
+                        verification_results=verification_results,
+                        error=f"{type(exc).__name__}: {exc}",
+                        trace_id=trace.execution_id,
+                    )
+
+            # Execute action (issue pipeline-bound close authorization grant ONLY for allowlisted close actions)
+            spec = self._lookup_capability_spec(action.name)
+            perm_key = spec.required_permission if spec is not None else self.action_registry.get_permission_key_for_action(action.name)
+            requires_close_grant = (
+                isinstance(action, (AppCloseAction, WindowCloseAction))
+                and not isinstance(action, Mock)
+                and (
+                    perm_key == "close"
+                    or self.action_registry.is_close_action(action.name)
+                    or self.action_registry.is_destructive_action(action.name)
+                )
+            )
+            try:
+                if requires_close_grant:
+                    proof_token = _ACTIVE_ISSUANCE_PROOF.set((id(self), id(action), str(action.name)))
+                    try:
+                        with authorize_close_execution(
+                            engine=self,
+                            action=action,
+                            plan=plan,
+                            _engine_secret=self.__issuer_secret,
+                            _action_validated=True,
+                        ):
+                            exec_success, exec_msg, exec_data = action.execute()
+                    except PermissionError as exc:
+                        p_msg = str(exc) or "Close authorization denied."
+                        is_freeze_err = "development" in p_msg.lower() or "freeze" in p_msg.lower()
+                        status = ExecutionStatus.BLOCKED if is_freeze_err else ExecutionStatus.FAILED
+                        cat = FailureCategory.SAFETY_BLOCKED if is_freeze_err else FailureCategory.EXECUTION_FAILED
+                        self.trace_logger.end_trace(trace.execution_id, status, cat)
+                        return ExecutionResult(
+                            status=status,
+                            message=p_msg,
+                            failure_category=cat,
+                            action_results=action_results,
+                            observations=observations,
+                            verification_results=verification_results,
+                            error=p_msg,
+                            trace_id=trace.execution_id,
+                        )
+                    finally:
+                        _ACTIVE_ISSUANCE_PROOF.reset(proof_token)
+                else:
+                    exec_success, exec_msg, exec_data = action.execute()
+            except Exception as exc:
+                diag = f"{type(exc).__name__}: {exc}"
+                is_expected = isinstance(exc, (WindowResolverError, OSError, RuntimeError))
+                exec_success = False
+                exec_msg = f"{action.name} failed during execution ({diag})."
+                exec_data = {
+                    "status": "RESOLVER_ERROR" if is_expected else "UNEXPECTED_EXECUTION_ERROR",
+                    "failure_stage": "execution_attempted",
+                    "execution_attempted": True,
+                    "exception_class": type(exc).__name__,
+                    "diagnostic": diag,
+                }
             action_results.append({
                 "action": action.name,
                 "success": exec_success,
@@ -155,27 +1383,99 @@ class ExecutionEngine:
                     trace_id=trace.execution_id
                 )
 
-            # Get ExpectedState, observe telemetry, and verify invariants
-            expected_state = action.get_expected_state()
-            obs_data = self.observer.observe_state(expected_state)
+            # Get ExpectedState, observe telemetry, and verify invariants without hiding post-mutation errors
+            try:
+                expected_state = action.get_expected_state()
+                if pre_snapshot is not None and expected_state is not None and hasattr(expected_state, "baseline_observation"):
+                    expected_state.baseline_observation = pre_snapshot
+                obs_data = self.observer.observe_state(expected_state)
+            except Exception as exc:
+                diag = f"{type(exc).__name__}: {exc}"
+                obs_err_msg = f"{exec_msg} Post-execution observation failed ({diag}); outcome cannot be verified."
+                ver_fail = VerificationResult(
+                    verified=False,
+                    status=ExecutionStatus.NOT_VERIFIED,
+                    category=FailureCategory.OBSERVATION_FAILED,
+                    details=obs_err_msg,
+                )
+                verification_results.append(ver_fail)
+                self.trace_logger.record_step(trace.execution_id, action.name, exec_data, ver_fail)
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.NOT_VERIFIED, FailureCategory.OBSERVATION_FAILED)
+                return ExecutionResult(
+                    status=ExecutionStatus.NOT_VERIFIED,
+                    message=obs_err_msg,
+                    failure_category=FailureCategory.OBSERVATION_FAILED,
+                    action_results=action_results,
+                    observations=observations,
+                    verification_results=verification_results,
+                    error=diag,
+                    trace_id=trace.execution_id,
+                )
             observations.append({
                 "action": action.name,
                 "telemetry": obs_data
             })
 
-            ver_result = self.verifier.verify(expected_state, obs_data, action.name)
+            try:
+                ver_result = self.verifier.verify(expected_state, obs_data, action.name)
+            except Exception as exc:
+                diag = f"{type(exc).__name__}: {exc}"
+                ver_err_msg = f"{exec_msg} Post-execution verification failed ({diag}); outcome cannot be verified."
+                ver_fail = VerificationResult(
+                    verified=False,
+                    status=ExecutionStatus.NOT_VERIFIED,
+                    category=FailureCategory.OBSERVATION_FAILED,
+                    details=ver_err_msg,
+                )
+                verification_results.append(ver_fail)
+                self.trace_logger.record_step(trace.execution_id, action.name, exec_data, ver_fail)
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.NOT_VERIFIED, FailureCategory.OBSERVATION_FAILED)
+                return ExecutionResult(
+                    status=ExecutionStatus.NOT_VERIFIED,
+                    message=ver_err_msg,
+                    failure_category=FailureCategory.OBSERVATION_FAILED,
+                    action_results=action_results,
+                    observations=observations,
+                    verification_results=verification_results,
+                    error=diag,
+                    trace_id=trace.execution_id,
+                )
             verification_results.append(ver_result)
 
             # Record step in execution trace
             self.trace_logger.record_step(trace.execution_id, action.name, exec_data, ver_result)
 
-            # Check if verification failed
+            # Check if verification failed or was not verified
             if ver_result.status == ExecutionStatus.FAILED:
                 self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, ver_result.category)
+                if exec_success and ver_result.category == FailureCategory.TIMEOUT:
+                    msg = f"{exec_msg} Launch initiated, but process confirmation timed out."
+                else:
+                    msg = ver_result.details
+
                 return ExecutionResult(
                     status=ExecutionStatus.FAILED,
-                    message=ver_result.details,
+                    message=msg,
                     failure_category=ver_result.category,
+                    action_results=action_results,
+                    observations=observations,
+                    verification_results=verification_results,
+                    error=ver_result.details,
+                    trace_id=trace.execution_id
+                )
+
+            if ver_result.status == ExecutionStatus.NOT_VERIFIED:
+                self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.NOT_VERIFIED, ver_result.category)
+                if exec_success:
+                    detail_text = (ver_result.details or "Verification could not reliably determine outcome state.").strip()
+                    msg = f"{exec_msg} {detail_text}".strip()
+                else:
+                    msg = ver_result.details
+
+                return ExecutionResult(
+                    status=ExecutionStatus.NOT_VERIFIED,
+                    message=msg,
+                    failure_category=ver_result.category or FailureCategory.OBSERVATION_FAILED,
                     action_results=action_results,
                     observations=observations,
                     verification_results=verification_results,

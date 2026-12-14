@@ -5,15 +5,35 @@ Operates via abstract transport interface with zero direct network or execution 
 """
 
 import json
+import re
 from typing import Dict, Any, List, Optional, Set
 from models import Intent, ReasoningProposal, ProposalStatus, ReasoningRequest, Context
 from reasoner import BaseReasoner
 from action_registry import ActionRegistry
-from reasoning_transport import ReasoningTransport, MockTransport
+from actions import (
+    is_raw_numeric_window_target,
+    is_tab_reference_text,
+    validate_app_close_target,
+    validate_window_close_target,
+)
+from reasoning_transport import (
+    ReasoningTransport,
+    MockTransport,
+    GeminiHttpTransport,
+    TransportError,
+    TransportTimeoutError,
+    TransportAuthError,
+    TransportRateLimitError,
+    TransportPayloadLimitError,
+    TransportConnectionError
+)
 
 
 # Maximum plan length for MVP (1 to 5 sequential actions)
 MAX_PLAN_LENGTH = 5
+
+# Maximum raw response payload size (64 KB UTF-8)
+MAX_RAW_RESPONSE_BYTES = 64 * 1024  # 65536 bytes
 
 # String length limits
 MAX_ENTITY_LENGTH = 255
@@ -27,27 +47,70 @@ SUPPORTED_GOALS: Set[str] = {
     "OPEN_IN_BROWSER",
     "CREATE_NEW_FILE",
     "CLOSE_APP",
+    "FOCUS_WINDOW",
+    "MINIMIZE_WINDOW",
+    "MAXIMIZE_WINDOW",
+    "RESTORE_WINDOW",
+    "CLOSE_WINDOW",
+    "MOVE_WINDOW",
+    "RESIZE_WINDOW",
 }
 
-# Strict capability-specific entity requirements per goal
-GOAL_ENTITY_RULES: Dict[str, Dict[str, Set[str]]] = {
+# Strict capability-specific entity requirements, types, and bounds per goal
+GOAL_ENTITY_RULES: Dict[str, Dict[str, Any]] = {
     "OPEN_APP": {
         "required": {"target_app"},
+        "types": {"target_app": str},
     },
     "OPEN_FILE": {
         "required": {"path_ref"},
+        "types": {"path_ref": str},
     },
     "OPEN_WEBSITE": {
         "required": {"website"},
+        "types": {"website": str},
     },
     "OPEN_IN_BROWSER": {
         "required": {"website", "browser"},
+        "types": {"website": str, "browser": str},
     },
     "CREATE_NEW_FILE": {
         "required": {"target_app"},
+        "types": {"target_app": str},
     },
     "CLOSE_APP": {
         "required": {"target_app"},
+        "types": {"target_app": str},
+    },
+    "FOCUS_WINDOW": {
+        "required": {"target"},
+        "types": {"target": str},
+    },
+    "MINIMIZE_WINDOW": {
+        "required": {"target"},
+        "types": {"target": str},
+    },
+    "MAXIMIZE_WINDOW": {
+        "required": {"target"},
+        "types": {"target": str},
+    },
+    "RESTORE_WINDOW": {
+        "required": {"target"},
+        "types": {"target": str},
+    },
+    "CLOSE_WINDOW": {
+        "required": {"target"},
+        "types": {"target": str},
+    },
+    "MOVE_WINDOW": {
+        "required": {"target", "x", "y"},
+        "types": {"target": str, "x": int, "y": int},
+        "int_bounds": {"x": (-100_000, 100_000), "y": (-100_000, 100_000)},
+    },
+    "RESIZE_WINDOW": {
+        "required": {"target", "width", "height"},
+        "types": {"target": str, "width": int, "height": int},
+        "int_bounds": {"width": (1, 50_000), "height": (1, 50_000)},
     },
 }
 
@@ -109,7 +172,21 @@ def parse_and_validate_proposal(raw_response: str, raw_command: str = "") -> Rea
         ReasoningProposal instance with status PROPOSED, CLARIFICATION_REQUIRED,
         UNSUPPORTED, or INVALID.
     """
-    if not isinstance(raw_response, str) or not raw_response.strip():
+    if not isinstance(raw_response, str):
+        return ReasoningProposal(
+            status=ProposalStatus.INVALID,
+            clarification_message="Empty or non-string reasoning response."
+        )
+
+    # Check raw byte length (UTF-8) before any processing or parsing
+    raw_bytes = raw_response.encode("utf-8", errors="replace")
+    if len(raw_bytes) > MAX_RAW_RESPONSE_BYTES:
+        return ReasoningProposal(
+            status=ProposalStatus.INVALID,
+            clarification_message=f"Reasoning response exceeds maximum payload size of {MAX_RAW_RESPONSE_BYTES} bytes."
+        )
+
+    if not raw_response.strip():
         return ReasoningProposal(
             status=ProposalStatus.INVALID,
             clarification_message="Empty or non-string reasoning response."
@@ -303,6 +380,8 @@ def parse_and_validate_proposal(raw_response: str, raw_command: str = "") -> Rea
         # Capability-specific entity validation
         rules = GOAL_ENTITY_RULES[goal]
         required_keys = rules["required"]
+        types_map = rules.get("types", {})
+        int_bounds = rules.get("int_bounds", {})
         actual_keys = set(entities.keys())
 
         missing_keys = required_keys - actual_keys
@@ -325,10 +404,32 @@ def parse_and_validate_proposal(raw_response: str, raw_command: str = "") -> Rea
                 )
             )
 
-        # Validate entity values: string, non-empty, length <= 255, no control characters
+        # Validate entity values according to exact parameter schema (str or bounded int)
         clean_entities: Dict[str, Any] = {}
         for entity_key in required_keys:
             val = entities[entity_key]
+            expected_type = types_map.get(entity_key, str)
+
+            if expected_type is int:
+                if not isinstance(val, int) or isinstance(val, bool):
+                    return ReasoningProposal(
+                        status=ProposalStatus.INVALID,
+                        clarification_message=(
+                            f"Intent #{idx} entity '{entity_key}' must be an integer, got {type(val).__name__}."
+                        )
+                    )
+                if entity_key in int_bounds:
+                    min_v, max_v = int_bounds[entity_key]
+                    if val < min_v or val > max_v:
+                        return ReasoningProposal(
+                            status=ProposalStatus.INVALID,
+                            clarification_message=(
+                                f"Intent #{idx} entity '{entity_key}' value {val} out of bounds [{min_v}, {max_v}]."
+                            )
+                        )
+                clean_entities[entity_key] = val
+                continue
+
             if not isinstance(val, str):
                 return ReasoningProposal(
                     status=ProposalStatus.INVALID,
@@ -362,6 +463,36 @@ def parse_and_validate_proposal(raw_response: str, raw_command: str = "") -> Rea
                     )
                 )
 
+            if (
+                entity_key in ("target", "target_app")
+                and goal in {
+                    "FOCUS_WINDOW", "MINIMIZE_WINDOW", "MAXIMIZE_WINDOW",
+                    "RESTORE_WINDOW", "CLOSE_WINDOW", "MOVE_WINDOW", "RESIZE_WINDOW",
+                    "CLOSE_APP",
+                }
+            ):
+                if is_raw_numeric_window_target(stripped_val):
+                    return ReasoningProposal(
+                        status=ProposalStatus.INVALID,
+                        clarification_message=(
+                            f"Intent #{idx} entity '{entity_key}' cannot be an unverified raw numeric HWND ('{stripped_val}')."
+                        )
+                    )
+                if is_tab_reference_text(stripped_val):
+                    return ReasoningProposal(
+                        status=ProposalStatus.INVALID,
+                        clarification_message=(
+                            f"Intent #{idx} ('{goal}') cannot target unsupported browser tab reference '{stripped_val}'."
+                        )
+                    )
+                if goal == "CLOSE_APP":
+                    ok_app, app_msg = validate_app_close_target(stripped_val)
+                    if not ok_app:
+                        return ReasoningProposal(
+                            status=ProposalStatus.INVALID,
+                            clarification_message=f"Intent #{idx} ('CLOSE_APP'): {app_msg}",
+                        )
+
             clean_entities[entity_key] = stripped_val
 
         # Construct typed Intent
@@ -379,10 +510,12 @@ def parse_and_validate_proposal(raw_response: str, raw_command: str = "") -> Rea
     )
 
 
-def extract_verified_context(context: Optional[Context]) -> Dict[str, str]:
+def extract_verified_context(context: Optional[Context], raw_command: Optional[str] = None) -> Dict[str, str]:
     """
-    Extract confirmed, non-None Category A verified facts from Context.
-    Strictly excludes Category B metadata (traces, status, goals) and Category C history (recent_commands).
+    Extract confirmed, non-None Category A verified facts from Context,
+    applying strict minimization based on the command when provided.
+    Strictly excludes Category B metadata (traces, status, goals), Category C history
+    (recent_commands), environment variables, file contents, and secrets.
     """
     if not context:
         return {}
@@ -398,7 +531,75 @@ def extract_verified_context(context: Optional[Context]) -> Dict[str, str]:
         verified["last_referenced_file"] = context.last_referenced_file
     if context.last_referenced_website:
         verified["last_referenced_website"] = context.last_referenced_website
-    return verified
+
+    # If raw_command is not supplied, preserve full verified Category A mapping
+    if raw_command is None:
+        return verified
+
+    cmd_lower = raw_command.lower().strip()
+    tokens = set(re.findall(r"\b\w+\b", cmd_lower))
+
+    # Check for anaphoric or contextual triggers
+    anaphoric_triggers = {
+        "it", "that", "this", "them", "earlier", "previous", "again", "last",
+        "file", "document", "folder", "website", "site", "url", "page", "browser",
+        "app", "application", "window", "close"
+    }
+
+    # If the command has zero anaphoric triggers, and is a simple direct command,
+    # transmit empty context (strict minimization)
+    has_anaphora = bool(tokens.intersection(anaphoric_triggers))
+    if not has_anaphora:
+        # Check if command is an abstract goal (e.g. "organize my workspace", "prepare dev environment")
+        abstract_triggers = {"workspace", "project", "environment", "dev", "demonstration", "setup", "prepare", "organize"}
+        if not tokens.intersection(abstract_triggers):
+            # Completely self-contained direct command (e.g., "open chrome", "open vs code") -> transmit no context
+            return {}
+
+    # Domain-specific noun precedence
+    has_file_noun = bool(tokens.intersection({"file", "document", "folder"}))
+    has_web_noun = bool(tokens.intersection({"website", "site", "url", "page", "link"}))
+    has_browser_noun = bool(tokens.intersection({"browser"}))
+    has_app_noun = bool(tokens.intersection({"app", "application"}))
+
+    filtered: Dict[str, str] = {}
+
+    if has_file_noun and not has_web_noun and not has_browser_noun:
+        if "last_referenced_file" in verified:
+            filtered["last_referenced_file"] = verified["last_referenced_file"]
+        return filtered
+
+    if has_web_noun and not has_file_noun and not has_browser_noun:
+        if "last_referenced_website" in verified:
+            filtered["last_referenced_website"] = verified["last_referenced_website"]
+        return filtered
+
+    if has_browser_noun and not has_file_noun and not has_web_noun:
+        if "last_opened_browser" in verified:
+            filtered["last_opened_browser"] = verified["last_opened_browser"]
+        return filtered
+
+    # Generic or multi-domain relevance fallback
+    file_triggers = {"file", "document", "folder", "earlier", "it", "that", "again"}
+    if tokens.intersection(file_triggers) and "last_referenced_file" in verified:
+        filtered["last_referenced_file"] = verified["last_referenced_file"]
+
+    web_triggers = {"website", "site", "url", "page", "link", "earlier", "it", "that", "again"}
+    if tokens.intersection(web_triggers) and "last_referenced_website" in verified:
+        filtered["last_referenced_website"] = verified["last_referenced_website"]
+
+    browser_triggers = {"browser", "chrome", "edge", "firefox", "brave", "opera", "close", "it", "that"}
+    if tokens.intersection(browser_triggers) and "last_opened_browser" in verified:
+        filtered["last_opened_browser"] = verified["last_opened_browser"]
+
+    app_triggers = {"app", "application", "window", "close", "it", "that", "workspace", "environment", "dev", "organize", "setup", "prepare"}
+    if tokens.intersection(app_triggers):
+        if "active_app" in verified:
+            filtered["active_app"] = verified["active_app"]
+        if "last_opened_app" in verified:
+            filtered["last_opened_app"] = verified["last_opened_app"]
+
+    return filtered
 
 
 def build_reasoning_prompt(
@@ -410,26 +611,30 @@ def build_reasoning_prompt(
     Includes only user goal, minimal verified context facts, and authoritative capabilities.
     Does not transmit history, execution metadata, system environment, or unverified facts.
     """
-    verified_context = extract_verified_context(request.context if request else None)
     raw_command = request.raw_command if request else ""
+    context = request.context if request else None
+    verified_context = extract_verified_context(context, raw_command=raw_command)
 
     instructions = (
-        "You are ARC's reasoning module. Convert the user's high-level goal into a sequence "
-        "of 1 to 5 structured actions using ONLY the supported capabilities provided.\n"
+        "You are ARC's reasoning module, NOT an autonomous agent or execution authority. "
+        "You have no direct access to operating system resources and cannot execute actions or shell commands.\n"
+        "Your role is strictly to convert the user's high-level goal into a sequence of 1 to 5 structured actions "
+        "using ONLY the supported capabilities provided in 'supported_capabilities'.\n"
         "Rules:\n"
         "1. Return ONLY valid JSON matching the schema: "
         "{\"status\": \"PROPOSED\"|\"CLARIFICATION_REQUIRED\"|\"UNSUPPORTED\", "
         "\"reasoning_summary\": \"...\", \"clarification_message\": \"...\", "
         "\"intents\": [{\"goal\": \"...\", \"entities\": {...}}]}.\n"
         "2. Do not include markdown fences or text outside the JSON response.\n"
-        "3. Use only the capabilities listed in 'supported_capabilities'. Never invent actions.\n"
+        "3. Use only the capabilities listed in 'supported_capabilities'. Never invent actions or goals.\n"
         "4. Never invent missing context, assume applications are installed, or fabricate file paths/URLs.\n"
         "5. If the user's goal is ambiguous or missing required parameters, return status 'CLARIFICATION_REQUIRED' "
         "with a clear 'clarification_message'.\n"
         "6. If the requested task is outside the supported capabilities, return status 'UNSUPPORTED' "
         "with an explanation in 'clarification_message'.\n"
         "7. For 'PROPOSED', produce 1 to 5 sequential intents. For 'CLARIFICATION_REQUIRED' or 'UNSUPPORTED', "
-        "do not include 'intents'."
+        "do not include 'intents'.\n"
+        "8. Never output executable shell code, scripts, or commands as a substitute for structured intents."
     )
 
     return {
@@ -450,10 +655,34 @@ class GeminiReasoner(BaseReasoner):
     def __init__(
         self,
         transport: Optional[ReasoningTransport] = None,
-        action_registry: Optional[ActionRegistry] = None
+        action_registry: Optional[ActionRegistry] = None,
+        live: bool = False,
+        model: Optional[str] = None,
+        api_key: Optional[str] = None,
     ):
-        self.transport = transport or MockTransport()
+        """
+        Initialize GeminiReasoner with explicit mode selection and transport injection.
+
+        Args:
+            transport: Injected ReasoningTransport instance (e.g. MockTransport for testing).
+                       Takes precedence over all other mode flags.
+            action_registry: ActionRegistry defining supported ARC capabilities.
+            live: If True and transport is None, instantiates live GeminiHttpTransport.
+                  If False and transport is None, safely defaults to MockTransport.
+            model: Optional model identifier override for live transport.
+            api_key: Optional API key override for live transport.
+        """
         self.action_registry = action_registry or ActionRegistry()
+
+        if transport is not None:
+            # Explicitly injected transport takes precedence (offline tests, mocks, etc.)
+            self.transport = transport
+        elif live:
+            # Explicit live mode requested -> instantiate GeminiHttpTransport
+            self.transport = GeminiHttpTransport(api_key=api_key, model=model)
+        else:
+            # Safe default: deterministic, zero-network MockTransport
+            self.transport = MockTransport()
 
     def propose(self, request: ReasoningRequest) -> ReasoningProposal:
         """
@@ -484,5 +713,5 @@ class GeminiReasoner(BaseReasoner):
         # 3. Transmit payload via transport (TransportError / TransportTimeoutError propagate)
         raw_response = self.transport.send(payload)
 
-        # 4. Strictly validate and parse the response (reusing 2B.1 parser)
+        # 4. Strictly validate and parse the response (single authoritative validation path)
         return parse_and_validate_proposal(raw_response, raw_command=request.raw_command)
