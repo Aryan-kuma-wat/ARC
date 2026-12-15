@@ -17,6 +17,7 @@ Covers:
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 import warnings
 from unittest.mock import MagicMock, patch
@@ -164,6 +165,36 @@ class TestUwpDiscoveryEncoding(unittest.TestCase):
         self.assertEqual(res1, "uwp:UWP.MicroTorrent")
         self.assertEqual(res2, "uwp:UWP.MicroTorrent")
         mock_run.assert_called_once()
+
+    def test_10_failed_uwp_discovery_resolves_notepad_to_system32_builtin(self):
+        """10. M6.4 G1: When UWP discovery fails, 'notepad' resolves to trusted System32 builtin, never uwp:."""
+        with tempfile.TemporaryDirectory() as tmp_windir:
+            real_windir = os.path.realpath(tmp_windir)
+            sys32 = os.path.join(real_windir, "System32")
+            os.makedirs(sys32, exist_ok=True)
+            sys32_notepad = os.path.join(sys32, "notepad.exe")
+            with open(sys32_notepad, "wb") as f:
+                f.write(b"MZ")
+
+            resolver = AppResolver(
+                trusted_roots=(real_windir,),
+                app_index={},
+                start_menu_roots=[],
+                install_roots=[],
+                path_dirs=[],
+                enable_execution_alias=False,
+            )
+            self.assertNotIn("notepad", resolver._get_fallback_uwp_apps())
+
+            with patch.dict(os.environ, {"WINDIR": real_windir, "SystemRoot": real_windir}):
+                with patch("app_resolver.subprocess.run", return_value=MagicMock(returncode=1, stdout="")) as mock_run:
+                    with patch("app_resolver.shutil.which", return_value=None):
+                        resolved = resolver.resolve("notepad")
+
+            mock_run.assert_called_once()
+            self.assertIsNotNone(resolved)
+            self.assertFalse(resolved.lower().startswith("uwp:"))
+            self.assertEqual(os.path.normcase(resolved), os.path.normcase(sys32_notepad))
 
 
 if __name__ == "__main__":
