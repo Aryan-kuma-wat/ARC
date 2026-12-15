@@ -77,7 +77,8 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
         """Verify that an executor injected into ArcEngine is invoked during command execution"""
         with patch.dict(os.environ, self.clean_env, clear=True), \
              patch.object(AppCloser, "is_process_running", return_value=False), \
-             patch("observer.Observer.is_process_running", return_value=True):
+             patch("observer.Observer.is_process_running", return_value=True), \
+             patch("observer.Observer._get_running_processes", side_effect=[[], [(9001, "notepad.exe")]]):
             engine = ArcEngine(executor=self.mock_executor, app_closer=self.mock_app_closer, allow_close=True)
             engine.app_resolver = self.hermetic_app_resolver
             engine.planner.app_resolver = self.hermetic_app_resolver
@@ -194,7 +195,8 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
             engine.planner.app_resolver = self.hermetic_app_resolver
 
             # Execute launch command with Observer reporting process active
-            with patch("observer.Observer.is_process_running", return_value=True):
+            with patch("observer.Observer.is_process_running", return_value=True), \
+                 patch("observer.Observer._get_running_processes", side_effect=[[], [(9001, "notepad.exe")]]):
                 res_launch = engine.process_command_to_result("open notepad")
                 self.assertEqual(res_launch.status, ExecutionStatus.SUCCESS)
 
