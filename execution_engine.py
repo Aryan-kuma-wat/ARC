@@ -1298,8 +1298,8 @@ class ExecutionEngine:
                 try:
                     pre_expected = action.get_expected_state()
                     if pre_expected is not None and getattr(pre_expected, "action_kind", None) in (
-                        "uwp_launch", "file_open", "web_open"
-                    ):
+                        "uwp_launch", "file_open", "web_open", "app_launch"
+                    ) or getattr(pre_expected, "requires_launch_delta_for_success", False) is True:
                         snap = capture_fn(pre_expected)
                         if isinstance(snap, dict):
                             pre_snapshot = snap

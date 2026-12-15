@@ -179,6 +179,7 @@ def validate_trusted_executable_path(
     Canonicalize and validate an executable/shortcut path against trusted roots.
     Rejects traversal, UNC/device prefixes, relative paths, symlink/junction
     escapes outside trusted executable roots, and unresolved reparse points.
+    The target must exist: a path that cannot be lstat'ed is rejected (fail closed).
     Returns (is_valid, canonical_real_path, rejection_reason).
     """
     if not target_path or not isinstance(target_path, str) or not target_path.strip():

@@ -508,7 +508,7 @@ class TestReparsePointExecutionBoundary(unittest.TestCase):
             orig_lstat = os.lstat
 
             def _fake_lstat(path, *args, **kwargs):
-                if os.path.normcase(os.path.realpath(path)) == os.path.normcase(alias_path):
+                if os.path.normcase(os.fspath(path)) == os.path.normcase(alias_path):
                     return fake_reparse_stat
                 return orig_lstat(path, *args, **kwargs)
 
@@ -591,7 +591,7 @@ class TestReparsePointExecutionBoundary(unittest.TestCase):
             orig_lstat = os.lstat
 
             def _fake_lstat(path, *args, **kwargs):
-                if os.path.normcase(os.path.realpath(path)) == os.path.normcase(reparse_notepad):
+                if os.path.normcase(os.fspath(path)) == os.path.normcase(reparse_notepad):
                     return fake_reparse_stat
                 return orig_lstat(path, *args, **kwargs)
 
