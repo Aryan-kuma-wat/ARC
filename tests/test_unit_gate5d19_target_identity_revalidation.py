@@ -264,7 +264,7 @@ class TestGroupBHWNDReuseWithSameTitle(BaseM5D19TestSetup):
                 is_visible=True, is_responsive=True, display_state=initial_state,
                 is_foreground=False, x=100, y=100, width=800, height=600,
             ))
-            act = action_cls(target="Untitled - Notepad", window_resolver=self.resolver)
+            act = action_cls(target="Untitled - Notepad", window_resolver=self.resolver, match_mode="title")
             valid, msg = act.validate()
             self.assertTrue(valid, f"{act.name} validate failed: {msg}")
 

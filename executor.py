@@ -283,7 +283,7 @@ class Executor:
                     else:
                         launch_target = resolved
                 else:
-                    launch_target = target
+                    return False, f"Failed to launch application: unverified or missing bare executable '{target}'."
 
             launch_lower = launch_target.lower()
             if launch_lower.endswith((".bat", ".cmd")):

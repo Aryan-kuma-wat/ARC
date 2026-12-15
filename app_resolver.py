@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Optional, Dict, List, Sequence, Tuple
+from typing import Optional, Dict, List, Sequence, Set, Tuple
 
 from executor import (
     _has_control_chars,
@@ -53,14 +53,46 @@ class AppResolver:
         "word": "word",
     }
 
-    def __init__(self, trusted_roots: Optional[Sequence[str]] = None):
+    def __init__(
+        self,
+        trusted_roots: Optional[Sequence[str]] = None,
+        *,
+        app_index: Optional[Dict[str, str]] = None,
+        start_menu_roots: Optional[Sequence[str]] = None,
+        install_roots: Optional[Sequence[str]] = None,
+        path_dirs: Optional[Sequence[str]] = None,
+        uwp_index: Optional[Dict[str, str]] = None,
+        enable_execution_alias: bool = True,
+    ):
         self.app_cache: Dict[str, str] = {}
         self._trusted_roots: Optional[Tuple[str, ...]] = (
             tuple(trusted_roots) if trusted_roots is not None else None
         )
-        
+        self._injected_app_index: Optional[Dict[str, str]] = (
+            dict(app_index) if app_index is not None else None
+        )
+        self._start_menu_roots: Optional[Tuple[str, ...]] = (
+            tuple(start_menu_roots) if start_menu_roots is not None else None
+        )
+        self._install_roots: Optional[Tuple[str, ...]] = (
+            tuple(install_roots) if install_roots is not None else None
+        )
+        self._path_dirs: Optional[Tuple[str, ...]] = (
+            tuple(path_dirs) if path_dirs is not None else None
+        )
+        self._injected_uwp_index: Optional[Dict[str, str]] = (
+            dict(uwp_index) if uwp_index is not None else None
+        )
+        self._enable_execution_alias: bool = bool(enable_execution_alias)
+
         # App discovery index and caching
-        self._app_index: Optional[Dict[str, str]] = None
+        self._app_index: Optional[Dict[str, str]] = (
+            dict(app_index) if app_index is not None else None
+        )
+        self._ambiguous_index_keys: Set[str] = set()
+        self._ambiguous_start_menu_keys: Set[str] = set()
+        self._ambiguous_install_keys: Set[str] = set()
+        self._ambiguous_path_keys: Set[str] = set()
         self._index_timestamp: float = 0
         self._index_ttl: int = 300  # 5 minutes cache
 
@@ -189,33 +221,19 @@ class AppResolver:
                 return builtin
             return None
 
-        # PRIORITY 5: App Index (Start Menu + Install directories) with fuzzy matching
-        # This is where most user-installed apps are found
+        # PRIORITY 5: App Index (Start Menu + Install dirs [+ injected PATH]) with single matcher
+        # Every discovery source feeds candidates into _fuzzy_match; 0 or >1 matches fail closed.
         app_index = self._get_app_index()
-        
-        # Try fuzzy matching
+
         matched_name = self._fuzzy_match(app_name_lower, list(app_index.keys()))
         if matched_name:
+            if matched_name in self._ambiguous_index_keys:
+                return None
             result = self._finalize_resolved_path(app_index[matched_name])
             if result:
                 self.app_cache[app_name_lower] = result
                 return result
-        
-        # PRIORITY 6: Legacy strategies (for edge cases)
-        # These are the old Start Menu and Program Files scanners
-        # Kept as fallback but should rarely be hit now
-        legacy_strategies = [
-            self._resolve_start_menu,
-            self._resolve_program_files,
-            self._resolve_path_env,
-        ]
-        
-        for strategy in legacy_strategies:
-            result = self._finalize_resolved_path(strategy(app_name_lower))
-            if result:
-                self.app_cache[app_name_lower] = result
-                return result
-        
+
         return None
     
     def _check_execution_alias(self, app_name: str) -> Optional[str]:
@@ -223,7 +241,7 @@ class AppResolver:
         Check if app is accessible via Windows App Execution Alias
         Examples: python, code (VS Code), discord, spotify
         """
-        if self._is_unsafe_query(app_name):
+        if not self._enable_execution_alias or self._is_unsafe_query(app_name):
             return None
         try:
             result = subprocess.run(
@@ -249,57 +267,69 @@ class AppResolver:
     
     def _scan_start_menu(self) -> Dict[str, str]:
         """
-        Scan Start Menu shortcuts and collect app references
+        Scan Start Menu shortcuts and collect app references.
         Returns: {app_name_lower: lnk_file_path}
         """
-        apps = {}
-        start_menu_paths = [
-            os.path.join(os.environ.get("APPDATA", ""), "Microsoft\\Windows\\Start Menu\\Programs"),
-            os.path.join(os.environ.get("PROGRAMDATA", ""), "Microsoft\\Windows\\Start Menu\\Programs"),
-        ]
-        
+        apps: Dict[str, str] = {}
+        self._ambiguous_start_menu_keys = set()
+        if self._start_menu_roots is not None:
+            start_menu_paths = [p for p in self._start_menu_roots if p]
+        else:
+            start_menu_paths = [
+                os.path.join(os.environ.get("APPDATA", ""), "Microsoft\\Windows\\Start Menu\\Programs"),
+                os.path.join(os.environ.get("PROGRAMDATA", ""), "Microsoft\\Windows\\Start Menu\\Programs"),
+            ]
+
         for start_path in start_menu_paths:
-            if not os.path.exists(start_path):
+            if not start_path or not os.path.exists(start_path):
                 continue
-            
+
             try:
                 # Recursively find all .lnk files
                 for root, dirs, files in os.walk(start_path):
                     for file in files:
                         if file.lower().endswith('.lnk'):
                             lnk_path = os.path.join(root, file)
-                            # Use just the filename without extension as app name
                             app_name = os.path.splitext(file)[0].lower()
-                            # Store .lnk path (executor will launch it directly)
-                            apps[app_name] = lnk_path
+                            if app_name in apps:
+                                prev_real = os.path.normcase(os.path.realpath(apps[app_name]))
+                                cur_real = os.path.normcase(os.path.realpath(lnk_path))
+                                if prev_real != cur_real:
+                                    self._ambiguous_start_menu_keys.add(app_name)
+                            else:
+                                apps[app_name] = lnk_path
             except Exception:
                 continue
-        
+
         return apps
-    
+
     def _scan_install_dirs(self) -> Dict[str, str]:
         """
-        Scan common install directories for .exe files
+        Scan common install directories for .exe files.
         Returns: {exe_name_lower: exe_full_path}
         """
-        apps = {}
-        search_roots = [
-            os.environ.get("PROGRAMFILES", ""),
-            os.environ.get("PROGRAMFILES(X86)", ""),
-            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs"),
-        ]
-        
+        apps: Dict[str, str] = {}
+        self._ambiguous_install_keys = set()
+        if self._install_roots is not None:
+            search_roots = [p for p in self._install_roots if p]
+        else:
+            search_roots = [
+                os.environ.get("PROGRAMFILES", ""),
+                os.environ.get("PROGRAMFILES(X86)", ""),
+                os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs"),
+            ]
+
         skip_dirs = {
             'windows', 'windowsapps', 'common files', 'internet explorer',
             'windows defender', 'windows mail', 'windows media player',
             'windows photo viewer', 'windows security', 'windowspowershell',
             'uninstall information', '$recycle.bin', 'system volume information'
         }
-        
+
         for root_dir in search_roots:
             if not root_dir or not os.path.exists(root_dir):
                 continue
-            
+
             try:
                 # Scan with depth limit
                 for dirpath, dirnames, filenames in os.walk(root_dir):
@@ -308,44 +338,79 @@ class AppResolver:
                     if depth > 2:
                         dirnames.clear()  # Don't recurse deeper
                         continue
-                    
+
                     # Filter out system/unwanted directories
                     dirnames[:] = [d for d in dirnames if d.lower() not in skip_dirs]
-                    
+
                     # Find .exe files
                     for file in filenames:
                         if file.lower().endswith('.exe'):
                             exe_name = os.path.splitext(file)[0].lower()
                             exe_path = os.path.join(dirpath, file)
-                            # Only store if not already found (first match wins)
-                            if exe_name not in apps:
+                            if exe_name in apps:
+                                prev_real = os.path.normcase(os.path.realpath(apps[exe_name]))
+                                cur_real = os.path.normcase(os.path.realpath(exe_path))
+                                if prev_real != cur_real:
+                                    self._ambiguous_install_keys.add(exe_name)
+                            else:
                                 apps[exe_name] = exe_path
             except Exception:
                 continue
-        
+
         return apps
-    
+
+    def _scan_path_dirs(self) -> Dict[str, str]:
+        """Scan explicitly injected PATH directories for .exe candidates."""
+        apps: Dict[str, str] = {}
+        self._ambiguous_path_keys = set()
+        if not self._path_dirs:
+            return apps
+        for path_dir in self._path_dirs:
+            if not path_dir or not os.path.isdir(path_dir) or "windowsapps" in path_dir.lower():
+                continue
+            try:
+                for file in os.listdir(path_dir):
+                    if file.lower().endswith(".exe"):
+                        exe_path = os.path.join(path_dir, file)
+                        if os.path.isfile(exe_path):
+                            exe_name = os.path.splitext(file)[0].lower()
+                            if exe_name in apps:
+                                prev_real = os.path.normcase(os.path.realpath(apps[exe_name]))
+                                cur_real = os.path.normcase(os.path.realpath(exe_path))
+                                if prev_real != cur_real:
+                                    self._ambiguous_path_keys.add(exe_name)
+                            else:
+                                apps[exe_name] = exe_path
+            except Exception:
+                continue
+        return apps
+
     def _fuzzy_match(self, query: str, app_names: List[str]) -> Optional[str]:
         """
-        Safely match user query to an app name.
+        Single authoritative name-matching implementation for discovered apps.
         Enforces:
-        1. Exact match priority.
+        1. Exact match priority (requires unambiguous match).
         2. Exclusion of sensitive administrative tools from partial/fuzzy matching.
         3. Exclusion of generic ambiguous terms from matching compound names.
         4. Whole-word token matching requiring unique unambiguous resolution.
-        Returns: matched app name or None.
+        Returns: matched app name or None (0 or >1 matches fail closed).
         """
         query_lower = query.lower().strip()
         if not query_lower:
             return None
 
         # 1. Exact match (case-insensitive and stripping .lnk if present)
+        exact_matches = []
         for name in app_names:
             clean_name = name.lower().strip()
             if clean_name.endswith('.lnk'):
                 clean_name = clean_name[:-4].strip()
             if query_lower == clean_name or query_lower == name.lower().strip():
-                return name
+                exact_matches.append(name)
+        if len(exact_matches) == 1:
+            return exact_matches[0]
+        if len(exact_matches) > 1:
+            return None
 
         # 2. Block generic ambiguous terms from silently matching compound apps
         if query_lower in self.GENERIC_AMBIGUOUS_TERMS:
@@ -381,38 +446,59 @@ class AppResolver:
 
         # If 0 or >1 candidates match, return None (requires clarification or not found)
         return None
-    
+
     def _get_app_index(self) -> Dict[str, str]:
         """
-        Get cached app index or rebuild if stale
+        Get cached app index or rebuild if stale.
         Returns: {app_name_lower: path_or_lnk}
         """
+        if self._injected_app_index is not None:
+            return dict(self._injected_app_index)
+
         now = time.time()
-        
+
         # Check if index needs rebuild
         if self._app_index is None or (now - self._index_timestamp) > self._index_ttl:
             self._app_index = self._build_app_index()
             self._index_timestamp = now
-        
+
         return self._app_index
-    
+
     def _build_app_index(self) -> Dict[str, str]:
         """
-        Build complete app index from all discovery sources
+        Build complete app index from all discovery sources.
         Returns: {app_name_lower: path_or_lnk}
         """
-        index = {}
-        
+        if self._injected_app_index is not None:
+            return dict(self._injected_app_index)
+
+        index: Dict[str, str] = {}
+        ambiguous: Set[str] = set()
+
         # Scan Start Menu (higher priority - user-installed apps)
-        index.update(self._scan_start_menu())
-        
+        start_apps = self._scan_start_menu()
+        index.update(start_apps)
+        ambiguous.update(self._ambiguous_start_menu_keys)
+
         # Scan install directories (lower priority - may include system files)
         install_apps = self._scan_install_dirs()
         for name, path in install_apps.items():
             # Only add if not already in index (Start Menu takes precedence)
             if name not in index:
                 index[name] = path
-        
+                if name in self._ambiguous_install_keys:
+                    ambiguous.add(name)
+
+        # Scan explicitly injected PATH dirs if configured
+        if self._path_dirs is not None:
+            path_apps = self._scan_path_dirs()
+            for name, path in path_apps.items():
+                if name not in index:
+                    index[name] = path
+                    if name in self._ambiguous_path_keys:
+                        ambiguous.add(name)
+
+        self._ambiguous_index_keys = ambiguous
         return index
     
     _BUILTIN_APP_EXECUTABLES: Dict[str, str] = {
@@ -441,7 +527,7 @@ class AppResolver:
         if app_name in self._BUILTIN_APP_EXECUTABLES:
             exe_name = self._BUILTIN_APP_EXECUTABLES[app_name]
             resolved_exe = shutil.which(exe_name)
-            if resolved_exe:
+            if resolved_exe and "windowsapps" not in resolved_exe.lower():
                 final = self._finalize_resolved_path(resolved_exe)
                 if final:
                     return final
@@ -477,6 +563,9 @@ class AppResolver:
         Get cached UWP app index or build if not exists
         Returns: {app_name_lower: AppUserModelID}
         """
+        if self._injected_uwp_index is not None:
+            return dict(self._injected_uwp_index)
+
         # Check if UWP index exists (built once per session)
         if not hasattr(self, '_uwp_index') or self._uwp_index is None:
             self._uwp_index = self._discover_uwp_apps()
@@ -688,108 +777,3 @@ class AppResolver:
                 return True
         
         return False
-
-    def _resolve_start_menu(self, app_name: str) -> Optional[str]:
-        """Search Start Menu shortcuts"""
-        start_menu_paths = [
-            os.path.join(os.environ.get("APPDATA", ""), "Microsoft\\Windows\\Start Menu\\Programs"),
-            os.path.join(os.environ.get("PROGRAMDATA", ""), "Microsoft\\Windows\\Start Menu\\Programs"),
-        ]
-        
-        for start_path in start_menu_paths:
-            if not os.path.exists(start_path):
-                continue
-            
-            # Search for .lnk files matching the app name
-            for root, dirs, files in os.walk(start_path):
-                for file in files:
-                    if file.lower().endswith(".lnk"):
-                        file_name_no_ext = file[:-4].lower().strip()
-                        # Exclude sensitive admin tools from partial matching
-                        if file_name_no_ext in self.SENSITIVE_ADMIN_APPS and app_name != file_name_no_ext:
-                            continue
-                        if app_name == file_name_no_ext:
-                            return os.path.join(root, file)
-                        # Whole-word token match (only for non-generic multi-token queries)
-                        if app_name not in self.GENERIC_AMBIGUOUS_TERMS:
-                            q_tokens = app_name.split()
-                            f_tokens = file_name_no_ext.split()
-                            if len(q_tokens) > 1 and all(qt in f_tokens for qt in q_tokens):
-                                return os.path.join(root, file)
-        
-        return None
-    
-    def _resolve_program_files(self, app_name: str) -> Optional[str]:
-        """Search Program Files directories"""
-        if app_name in self.GENERIC_AMBIGUOUS_TERMS:
-            return None
-
-        program_paths = [
-            os.environ.get("PROGRAMFILES", "C:\\Program Files"),
-            os.environ.get("PROGRAMFILES(X86)", "C:\\Program Files (x86)"),
-        ]
-        
-        # Common executable names based on app name
-        possible_exes = [
-            f"{app_name}.exe",
-            f"{app_name.replace(' ', '')}.exe",
-        ]
-        
-        for program_path in program_paths:
-            if not os.path.exists(program_path):
-                continue
-            
-            # Search for matching directories
-            for item in os.listdir(program_path):
-                item_lower = item.lower().strip()
-                if app_name == item_lower:
-                    app_dir = os.path.join(program_path, item)
-                    if os.path.isdir(app_dir):
-                        # Look for executable in this directory
-                        exe_path = self._find_exe_in_dir(app_dir, possible_exes)
-                        if exe_path:
-                            return exe_path
-        
-        return None
-    
-    def _find_exe_in_dir(self, directory: str, possible_names: list) -> Optional[str]:
-        """Search for executable in a directory"""
-        # First check root of directory
-        for exe_name in possible_names:
-            exe_path = os.path.join(directory, exe_name)
-            if os.path.isfile(exe_path):
-                return exe_path
-        
-        # Then check subdirectories (limit depth to avoid slowness)
-        for root, dirs, files in os.walk(directory):
-            # Limit depth
-            depth = root[len(directory):].count(os.sep)
-            if depth > 2:
-                continue
-            
-            for file in files:
-                if file.lower().endswith(".exe"):
-                    for name in possible_names:
-                        if file.lower() == name.lower():
-                            return os.path.join(root, file)
-        
-        return None
-    
-    def _resolve_path_env(self, app_name: str) -> Optional[str]:
-        """Check if app is in system PATH"""
-        possible_exes = [
-            f"{app_name}.exe",
-            f"{app_name}",
-        ]
-        
-        path_env = os.environ.get("PATH", "")
-        for path_dir in path_env.split(os.pathsep):
-            if not os.path.exists(path_dir):
-                continue
-            
-            for exe_name in possible_exes:
-                exe_path = os.path.join(path_dir, exe_name)
-                if os.path.isfile(exe_path):
-                    return exe_path
-        
-        return None

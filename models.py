@@ -182,6 +182,7 @@ class Intent:
     confidence: float = 1.0                                 # Confidence score (0.0 to 1.0)
     required_actions: List[str] = field(default_factory=list)# List of required action type strings
     raw_command: str = ""                                   # Raw original user command
+    match_mode: str = "process"                             # Window target matching mode ('process' or explicit 'title')
     _foreground_binding: InitVar[Optional["EphemeralForegroundIdentity"]] = None
 
     def __post_init__(self, _foreground_binding: Optional["EphemeralForegroundIdentity"] = None):
@@ -821,6 +822,7 @@ class SemanticIntentSnapshot:
     required_actions: Tuple[str, ...]
     raw_command: str
     foreground_binding_snapshot: Any
+    match_mode: str = "process"
 
     @classmethod
     def from_intent(cls, intent: "Intent") -> "SemanticIntentSnapshot":
@@ -835,6 +837,7 @@ class SemanticIntentSnapshot:
             required_actions=tuple(str(x) for x in (getattr(intent, "required_actions", None) or ())),
             raw_command=str(getattr(intent, "raw_command", "") or ""),
             foreground_binding_snapshot=freeze_semantic_value(fg_binding),
+            match_mode=str(getattr(intent, "match_mode", "process") or "process"),
         )
 
 
@@ -858,6 +861,8 @@ _ACTION_SEMANTIC_FIELDS: Tuple[str, ...] = (
     "validated_process_name",
     "foreground_identity",
     "_initial_foreground_identity",
+    "_match_mode",
+    "_constructed_match_mode",
     "_constructed_app_name",
     "_constructed_resolved_path",
     "_constructed_exec_identity",

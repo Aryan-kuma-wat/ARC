@@ -304,8 +304,8 @@ class TestHigh1SemanticIntegritySnapshots(unittest.TestCase):
         ee = _make_all_perm_engine(wr)
 
         # Wrap AppLaunch resolve/execute? Better: trigger Phase 2 tampering via observer of step 1!
-        focus = WindowFocusAction("Untitled - Notepad", window_resolver=wr)
-        move = WindowMoveAction("Untitled - Notepad", x=100, y=150, window_resolver=wr)
+        focus = WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wr)
+        move = WindowMoveAction("Untitled - Notepad", match_mode="title", x=100, y=150, window_resolver=wr)
         plan = Plan(intent=Intent(goal="CHAIN_WINDOW", raw_command="focus notepad then move notepad to 100 150"), actions=[focus, move])
 
         orig_observe = ee.observer.observe_state
@@ -326,8 +326,8 @@ class TestHigh1SemanticIntegritySnapshots(unittest.TestCase):
     def test_resize_dimensions_tampered_before_step2_blocked(self):
         wr = _make_desktop()
         ee = _make_all_perm_engine(wr)
-        focus = WindowFocusAction("Untitled - Notepad", window_resolver=wr)
-        resize = WindowResizeAction("Untitled - Notepad", width=800, height=600, window_resolver=wr)
+        focus = WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wr)
+        resize = WindowResizeAction("Untitled - Notepad", match_mode="title", width=800, height=600, window_resolver=wr)
         plan = Plan(intent=Intent(goal="CHAIN_WINDOW"), actions=[focus, resize])
 
         orig_observe = ee.observer.observe_state
@@ -345,7 +345,7 @@ class TestHigh1SemanticIntegritySnapshots(unittest.TestCase):
 
     def test_direct_window_move_and_resize_reject_mutated_coords_and_dims(self):
         wr = _make_desktop()
-        mv = WindowMoveAction("Untitled - Notepad", x=10, y=20, window_resolver=wr)
+        mv = WindowMoveAction("Untitled - Notepad", match_mode="title", x=10, y=20, window_resolver=wr)
         self.assertTrue(mv.validate()[0])
         mv.parameters["x"] = 500
         ok, msg, _ = mv.execute()
@@ -353,7 +353,7 @@ class TestHigh1SemanticIntegritySnapshots(unittest.TestCase):
         self.assertIn("modified", msg.lower())
         self.assertEqual(wr.mutating_calls, [])
 
-        rsz = WindowResizeAction("Untitled - Notepad", width=800, height=600, window_resolver=wr)
+        rsz = WindowResizeAction("Untitled - Notepad", match_mode="title", width=800, height=600, window_resolver=wr)
         self.assertTrue(rsz.validate()[0])
         rsz.parameters["height"] = 1200
         ok_r, msg_r, _ = rsz.execute()
@@ -417,7 +417,7 @@ class TestHigh1SemanticIntegritySnapshots(unittest.TestCase):
             ee = _make_all_perm_engine(wr)
 
             # Mutate FileOpenAction resolved_path during step 1 observation
-            focus = WindowFocusAction("Untitled - Notepad", window_resolver=wr)
+            focus = WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wr)
             f_act = FileOpenAction("notes.txt", file_resolver=f_res, executor=exec_mock)
             plan_file = Plan(intent=Intent(goal="CHAIN_TEST"), actions=[focus, f_act])
 
@@ -465,8 +465,8 @@ class TestHigh1SemanticIntegritySnapshots(unittest.TestCase):
             required_actions=["window_focus"],
             raw_command="focus notepad",
         )
-        focus = WindowFocusAction("Untitled - Notepad", window_resolver=wr)
-        mini = WindowMinimizeAction("Untitled - Notepad", window_resolver=wr)
+        focus = WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wr)
+        mini = WindowMinimizeAction("Untitled - Notepad", match_mode="title", window_resolver=wr)
         plan = Plan(intent=intent, actions=[focus, mini])
 
         orig_obs = ee.observer.observe_state
@@ -491,13 +491,13 @@ class TestHigh1SemanticIntegritySnapshots(unittest.TestCase):
             WebOpenAction("https://example.org", web_resolver=MagicMock(), executor=MagicMock()),
             CreateFilePrepareAction("notepad", app_resolver=MagicMock(), executor=MagicMock()),
             AppCloseAction("notepad", app_closer=MagicMock(spec=AppCloser)),
-            WindowFocusAction("Untitled - Notepad", window_resolver=wr),
-            WindowMinimizeAction("Untitled - Notepad", window_resolver=wr),
-            WindowMaximizeAction("Untitled - Notepad", window_resolver=wr),
-            WindowRestoreAction("Minimized Doc - WordPad", window_resolver=wr),
-            WindowCloseAction("Untitled - Notepad", window_resolver=wr),
-            WindowMoveAction("Untitled - Notepad", x=10, y=20, window_resolver=wr),
-            WindowResizeAction("Untitled - Notepad", width=800, height=600, window_resolver=wr),
+            WindowFocusAction("Untitled - Notepad", match_mode="title", window_resolver=wr),
+            WindowMinimizeAction("Untitled - Notepad", match_mode="title", window_resolver=wr),
+            WindowMaximizeAction("Untitled - Notepad", match_mode="title", window_resolver=wr),
+            WindowRestoreAction("Minimized Doc - WordPad", match_mode="title", window_resolver=wr),
+            WindowCloseAction("Untitled - Notepad", match_mode="title", window_resolver=wr),
+            WindowMoveAction("Untitled - Notepad", match_mode="title", x=10, y=20, window_resolver=wr),
+            WindowResizeAction("Untitled - Notepad", match_mode="title", width=800, height=600, window_resolver=wr),
         ]
         self.assertEqual(len(actions), 12)
         for act in actions:
@@ -617,7 +617,7 @@ class TestHigh2PositionalTabCloseContainment(unittest.TestCase):
         with patch.dict(os.environ, _clean_env(), clear=True):
             res = ee.execute_plan(Plan(
                 intent=Intent(goal="MINIMIZE_WINDOW", entities={"target": "New Tab - Google Chrome"}),
-                actions=[WindowMinimizeAction("New Tab - Google Chrome", window_resolver=wr, foreground_identity=fg)],
+                actions=[WindowMinimizeAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr, foreground_identity=fg)],
             ))
         self.assertEqual(res.status, ExecutionStatus.SUCCESS)
 
@@ -628,13 +628,13 @@ class TestHigh3WindowResolverExceptionNormalization(unittest.TestCase):
     @staticmethod
     def _build_all_seven_actions(wr):
         return [
-            ("set_foreground_window", WindowFocusAction("New Tab - Google Chrome", window_resolver=wr)),
-            ("minimize_window", WindowMinimizeAction("Untitled - Notepad", window_resolver=wr)),
-            ("maximize_window", WindowMaximizeAction("Untitled - Notepad", window_resolver=wr)),
-            ("restore_window", WindowRestoreAction("Minimized Doc - WordPad", window_resolver=wr)),
-            ("close_window", WindowCloseAction("Untitled - Notepad", window_resolver=wr)),
-            ("move_window", WindowMoveAction("Untitled - Notepad", x=100, y=100, window_resolver=wr)),
-            ("resize_window", WindowResizeAction("Untitled - Notepad", width=900, height=700, window_resolver=wr)),
+            ("set_foreground_window", WindowFocusAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr)),
+            ("minimize_window", WindowMinimizeAction("Untitled - Notepad", match_mode="title", window_resolver=wr)),
+            ("maximize_window", WindowMaximizeAction("Untitled - Notepad", match_mode="title", window_resolver=wr)),
+            ("restore_window", WindowRestoreAction("Minimized Doc - WordPad", match_mode="title", window_resolver=wr)),
+            ("close_window", WindowCloseAction("Untitled - Notepad", match_mode="title", window_resolver=wr)),
+            ("move_window", WindowMoveAction("Untitled - Notepad", match_mode="title", x=100, y=100, window_resolver=wr)),
+            ("resize_window", WindowResizeAction("Untitled - Notepad", match_mode="title", width=900, height=700, window_resolver=wr)),
         ]
 
     def test_all_seven_mutating_resolver_exceptions_return_structured_failures(self):
@@ -670,8 +670,8 @@ class TestHigh3WindowResolverExceptionNormalization(unittest.TestCase):
         wr = _make_desktop()
         ee = _make_all_perm_engine(wr)
 
-        step1 = WindowFocusAction("New Tab - Google Chrome", window_resolver=wr)
-        step2 = WindowMinimizeAction("Untitled - Notepad", window_resolver=wr)
+        step1 = WindowFocusAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr)
+        step2 = WindowMinimizeAction("Untitled - Notepad", match_mode="title", window_resolver=wr)
         plan = Plan(intent=Intent(goal="CHAIN_WINDOW"), actions=[step1, step2])
 
         call_count = {"obs": 0}
@@ -701,7 +701,7 @@ class TestHigh3WindowResolverExceptionNormalization(unittest.TestCase):
     def test_focus_and_restore_post_mutation_resolver_errors_report_unverified_observation_stage(self):
         # Simulate Focus where set_foreground_window succeeds, then internal get_foreground_window raises
         wr = _make_desktop()
-        focus = WindowFocusAction("New Tab - Google Chrome", window_resolver=wr)
+        focus = WindowFocusAction("New Tab - Google Chrome", match_mode="title", window_resolver=wr)
         self.assertTrue(focus.validate()[0])
 
         wr.injected_errors["get_foreground_window"] = OSError("desktop switch during readback")
@@ -785,7 +785,15 @@ class TestMedium2PathTraversalAndExecutableIdentity(unittest.TestCase):
     """MEDIUM 2: Path canonicalization, traversal/UNC/symlink rejection, and ExecutableIdentity pinning."""
 
     def test_app_resolver_rejects_traversal_unc_and_untrusted_cache_entries(self):
-        resolver = AppResolver()
+        resolver = AppResolver(
+            trusted_roots=(),
+            app_index={},
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         for unsafe in (
             r"..\..\cmd.exe",
             r"..\Windows\System32\cmd.exe",
@@ -845,7 +853,15 @@ class TestMedium2PathTraversalAndExecutableIdentity(unittest.TestCase):
             exe_file = os.path.join(trusted_dir, "safe_app.exe")
             Path(exe_file).write_bytes(b"MZ-TRUSTED-BINARY-V1")
 
-            resolver = AppResolver(trusted_roots=(trusted_dir,))
+            resolver = AppResolver(
+                trusted_roots=(trusted_dir,),
+                app_index={},
+                start_menu_roots=[],
+                install_roots=[],
+                path_dirs=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
             resolver.app_cache["safeapp"] = exe_file
             executor = Executor(trusted_roots=(trusted_dir,))
 

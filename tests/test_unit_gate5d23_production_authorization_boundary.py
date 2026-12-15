@@ -17,7 +17,9 @@ COVERS:
 
 import inspect
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 from typing import Dict, Any
@@ -26,6 +28,8 @@ import arc
 import arc_engine
 import execution_engine as execution_engine_mod
 from action_registry import ActionRegistry
+from app_resolver import AppResolver
+from executor import get_default_trusted_executable_roots
 from actions import (
     Action,
     WindowFocusAction,
@@ -147,7 +151,19 @@ class BaseGate5D23Fixture(unittest.TestCase):
         mock_user32.PostMessageW.return_value = 1
         mock_user32.SetWindowPos.return_value = 1
 
-        resolver = WindowsApiResolver(user32=mock_user32, **kwargs)
+        mock_kernel32 = MagicMock()
+        mock_kernel32.OpenProcess.side_effect = lambda _acc, _inh, pid: 100 if pid == 2001 else 0
+
+        def _fake_query_img(handle, _flags, buf, _plen):
+            if handle == 100 and buf is not None:
+                buf.value = r"C:\Windows\System32\notepad.exe"
+                return 1
+            return 0
+
+        mock_kernel32.QueryFullProcessImageNameW.side_effect = _fake_query_img
+        mock_kernel32.CloseHandle.return_value = 1
+
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=mock_kernel32, **kwargs)
         resolver._spy_user32 = mock_user32
         return resolver
 
@@ -416,10 +432,25 @@ class TestGroupE_UserFacingEntryPointAudit(BaseGate5D23Fixture):
 
         native_spy = self._create_native_spy_resolver(allow_focus=True)
         with patch.dict(os.environ, {"ARC_TEST_LEGACY_MOCK_COMPAT": "1"}):
+            tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5d23_")
+            self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+            with open(os.path.join(tmp_dir, "notepad.exe"), "wb") as f:
+                f.write(b"MZ")
+            herm_res = AppResolver(
+                trusted_roots=(tmp_dir, *get_default_trusted_executable_roots()),
+                app_index={"notepad": os.path.join(tmp_dir, "notepad.exe")},
+                start_menu_roots=[],
+                install_roots=[],
+                path_dirs=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
             engine = ArcEngine(
                 reasoner=WindowProposingReasoner(),
                 window_resolver=native_spy,
             )
+            engine.app_resolver = herm_res
+            engine.planner.app_resolver = herm_res
             engine.state = ArcEngine.STATE_ACTIVE
 
             res_str = engine.process_command("focus Notepad")

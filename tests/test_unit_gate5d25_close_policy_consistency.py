@@ -125,7 +125,19 @@ class BaseGate5D25Fixture(unittest.TestCase):
 
         mock_user32.PostMessageW.side_effect = _fake_post_message
 
-        resolver = WindowsApiResolver(user32=mock_user32, allow_close=allow_close)
+        mock_kernel32 = MagicMock()
+        mock_kernel32.OpenProcess.side_effect = lambda _acc, _inh, pid: 100 if pid == 2001 else 0
+
+        def _fake_query_img(handle, _flags, buf, _plen):
+            if handle == 100 and buf is not None:
+                buf.value = r"C:\Windows\System32\notepad.exe"
+                return 1
+            return 0
+
+        mock_kernel32.QueryFullProcessImageNameW.side_effect = _fake_query_img
+        mock_kernel32.CloseHandle.return_value = 1
+
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=mock_kernel32, allow_close=allow_close)
         resolver._spy_user32 = mock_user32
         resolver._state = state
         return resolver
@@ -414,7 +426,7 @@ class TestCloseTargetAndMutationSafety(BaseGate5D25Fixture):
 
     def test_ambiguous_and_invalid_targets_fail_closed(self):
         """Ambiguous matches and invalid/non-positive HWNDs fail closed before close dispatch."""
-        act_ambig = WindowCloseAction("Report", window_resolver=self.mock_resolver)
+        act_ambig = WindowCloseAction("Report", window_resolver=self.mock_resolver, match_mode="title")
         succ, _, data = act_ambig.execute()
         self.assertFalse(succ)
         self.assertEqual(data.get("status"), "AMBIGUOUS_TARGET")
@@ -454,8 +466,8 @@ class TestCloseTargetAndMutationSafety(BaseGate5D25Fixture):
         plan = Plan(
             intent=Intent(goal="FOCUS_THEN_CLOSE"),
             actions=[
-                WindowFocusAction("Untitled - Notepad", window_resolver=self.mock_resolver),
-                WindowCloseAction("Untitled - Notepad", window_resolver=self.mock_resolver),
+                WindowFocusAction("Untitled - Notepad", window_resolver=self.mock_resolver, match_mode="title"),
+                WindowCloseAction("Untitled - Notepad", window_resolver=self.mock_resolver, match_mode="title"),
             ],
         )
         res = engine.execute_plan(plan)

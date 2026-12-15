@@ -160,7 +160,7 @@ class TestWindowResizeSuccessfulExecution(BaseResizeActionTestSetup):
 
     def test_successful_resize_to_valid_dimensions(self):
         """Window resizes to requested valid dimensions and is verified."""
-        action = WindowResizeAction(target="Untitled - Notepad", width=1280, height=720, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=1280, height=720, window_resolver=self.resolver)
         valid, val_msg = action.validate()
         self.assertTrue(valid)
         self.assertEqual(action.resolved_hwnd, 101)
@@ -208,7 +208,7 @@ class TestWindowResizeSuccessfulExecution(BaseResizeActionTestSetup):
 
     def test_successful_resize_to_boundary_maximum(self):
         """Window resizes to maximum supported dimension (50,000 x 50,000)."""
-        action = WindowResizeAction(target="Untitled - Notepad", width=50_000, height=50_000, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=50_000, height=50_000, window_resolver=self.resolver)
         self.assertTrue(action.validate()[0])
         succ, _, data = action.execute()
         self.assertTrue(succ)
@@ -260,7 +260,7 @@ class TestWindowResizeTargetIntegrity(BaseResizeActionTestSetup):
 
     def test_ambiguous_target_fails_closed(self):
         """Ambiguous target title fails closed and reports candidate HWNDs."""
-        action = WindowResizeAction(target="Report", width=800, height=600, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Report", match_mode="title", width=800, height=600, window_resolver=self.resolver)
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Ambiguous target", val_msg)
@@ -272,7 +272,7 @@ class TestWindowResizeTargetIntegrity(BaseResizeActionTestSetup):
 
     def test_stale_hwnd_disappears_before_execution(self):
         """Target window closes or disappears between validate() and execute()."""
-        action = WindowResizeAction(target="Untitled - Notepad", width=1024, height=768, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=1024, height=768, window_resolver=self.resolver)
         valid, _ = action.validate()
         self.assertTrue(valid)
         self.assertEqual(action.resolved_hwnd, 101)
@@ -287,7 +287,7 @@ class TestWindowResizeTargetIntegrity(BaseResizeActionTestSetup):
 
     def test_target_identity_change_detected_and_refused(self):
         """Target PID changes between validate() and execute() (handle recycling)."""
-        action = WindowResizeAction(target="Untitled - Notepad", width=1024, height=768, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=1024, height=768, window_resolver=self.resolver)
         valid, _ = action.validate()
         self.assertTrue(valid)
         self.assertEqual(action.validated_pid, 1001)
@@ -313,7 +313,7 @@ class TestWindowResizeTargetIntegrity(BaseResizeActionTestSetup):
 
     def test_target_disappears_after_dispatch(self):
         """Target window resizes, but closes before observer inspects it."""
-        action = WindowResizeAction(target="Untitled - Notepad", width=1024, height=768, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=1024, height=768, window_resolver=self.resolver)
         action.validate()
         succ, _, _ = action.execute()
         self.assertTrue(succ)
@@ -342,68 +342,68 @@ class TestWindowResizeDimensionValidation(BaseResizeActionTestSetup):
     def test_missing_dimensions_fail_closed(self):
         """Missing width, height, or both fails validation."""
         # Missing width
-        a1 = WindowResizeAction(target="Untitled - Notepad", width=None, height=600, window_resolver=self.resolver)
+        a1 = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=None, height=600, window_resolver=self.resolver)
         valid, msg = a1.validate()
         self.assertFalse(valid)
         self.assertIn("Missing required dimension 'width'", msg)
 
         # Missing height
-        a2 = WindowResizeAction(target="Untitled - Notepad", width=800, height=None, window_resolver=self.resolver)
+        a2 = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=800, height=None, window_resolver=self.resolver)
         valid, msg = a2.validate()
         self.assertFalse(valid)
         self.assertIn("Missing required dimension 'height'", msg)
 
         # Both missing
-        a3 = WindowResizeAction(target="Untitled - Notepad", window_resolver=self.resolver)
+        a3 = WindowResizeAction(target="Untitled - Notepad", match_mode="title", window_resolver=self.resolver)
         valid, msg = a3.validate()
         self.assertFalse(valid)
 
     def test_zero_and_negative_dimensions_rejected(self):
         """Zero or negative dimensions are strictly rejected."""
         # Zero width
-        a1 = WindowResizeAction(target="Untitled - Notepad", width=0, height=600, window_resolver=self.resolver)
+        a1 = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=0, height=600, window_resolver=self.resolver)
         valid, msg = a1.validate()
         self.assertFalse(valid)
         self.assertIn("positive integer", msg)
 
         # Zero height
-        a2 = WindowResizeAction(target="Untitled - Notepad", width=800, height=0, window_resolver=self.resolver)
+        a2 = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=800, height=0, window_resolver=self.resolver)
         valid, msg = a2.validate()
         self.assertFalse(valid)
         self.assertIn("positive integer", msg)
 
         # Negative width
-        a3 = WindowResizeAction(target="Untitled - Notepad", width=-800, height=600, window_resolver=self.resolver)
+        a3 = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=-800, height=600, window_resolver=self.resolver)
         valid, msg = a3.validate()
         self.assertFalse(valid)
         self.assertIn("positive integer", msg)
 
         # Negative height
-        a4 = WindowResizeAction(target="Untitled - Notepad", width=800, height=-600, window_resolver=self.resolver)
+        a4 = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=800, height=-600, window_resolver=self.resolver)
         valid, msg = a4.validate()
         self.assertFalse(valid)
         self.assertIn("positive integer", msg)
 
     def test_float_dimensions_rejected(self):
         """Float dimensions are rejected and never silently cast."""
-        a1 = WindowResizeAction(target="Untitled - Notepad", width=800.5, height=600, window_resolver=self.resolver)
+        a1 = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=800.5, height=600, window_resolver=self.resolver)
         valid, msg = a1.validate()
         self.assertFalse(valid)
         self.assertIn("must be an integer", msg)
 
-        a2 = WindowResizeAction(target="Untitled - Notepad", width=800, height=600.75, window_resolver=self.resolver)
+        a2 = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=800, height=600.75, window_resolver=self.resolver)
         valid, msg = a2.validate()
         self.assertFalse(valid)
         self.assertIn("must be an integer", msg)
 
     def test_bool_dimensions_rejected(self):
         """Boolean True/False are rejected despite being integer subtypes."""
-        a1 = WindowResizeAction(target="Untitled - Notepad", width=True, height=600, window_resolver=self.resolver)
+        a1 = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=True, height=600, window_resolver=self.resolver)
         valid, msg = a1.validate()
         self.assertFalse(valid)
         self.assertIn("must be an integer", msg)
 
-        a2 = WindowResizeAction(target="Untitled - Notepad", width=800, height=False, window_resolver=self.resolver)
+        a2 = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=800, height=False, window_resolver=self.resolver)
         valid, msg = a2.validate()
         self.assertFalse(valid)
         self.assertIn("must be an integer", msg)
@@ -411,7 +411,7 @@ class TestWindowResizeDimensionValidation(BaseResizeActionTestSetup):
     def test_string_dimensions_rejected(self):
         """String dimensions are not silently cast; must be explicit ints."""
         for inv_dim in ("800", "max", "full", "default"):
-            a = WindowResizeAction(target="Untitled - Notepad", width=inv_dim, height=600, window_resolver=self.resolver)
+            a = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=inv_dim, height=600, window_resolver=self.resolver)
             valid, msg = a.validate()
             self.assertFalse(valid)
             self.assertIn("must be an integer", msg)
@@ -419,12 +419,12 @@ class TestWindowResizeDimensionValidation(BaseResizeActionTestSetup):
     def test_extremely_large_dimensions_rejected(self):
         """Absurd dimensions exceeding maximum upper bound (> 50,000) are rejected."""
         for extreme in (50_001, 100_000, 1_000_000):
-            a_w = WindowResizeAction(target="Untitled - Notepad", width=extreme, height=600, window_resolver=self.resolver)
+            a_w = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=extreme, height=600, window_resolver=self.resolver)
             valid_w, msg_w = a_w.validate()
             self.assertFalse(valid_w)
             self.assertIn("exceeds maximum supported dimension", msg_w)
 
-            a_h = WindowResizeAction(target="Untitled - Notepad", width=800, height=extreme, window_resolver=self.resolver)
+            a_h = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=800, height=extreme, window_resolver=self.resolver)
             valid_h, msg_h = a_h.validate()
             self.assertFalse(valid_h)
             self.assertIn("exceeds maximum supported dimension", msg_h)
@@ -464,7 +464,7 @@ class TestWindowResizeFalseSuccessPrevention(BaseResizeActionTestSetup):
         # Initial dimensions of window 101 are 800x600
         self.resolver.set_no_op_resize(101, enable=True)
 
-        action = WindowResizeAction(target="Untitled - Notepad", width=1920, height=1080, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=1920, height=1080, window_resolver=self.resolver)
         action.validate()
         succ, _, _ = action.execute()
         self.assertTrue(succ, "Dispatch reports True under simulated no-op")
@@ -487,7 +487,7 @@ class TestWindowResizeFalseSuccessPrevention(BaseResizeActionTestSetup):
 
     def test_wrong_width_detected_as_verification_failure(self):
         """Height converges correctly, but width is wrong."""
-        action = WindowResizeAction(target="Untitled - Notepad", width=1280, height=720, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=1280, height=720, window_resolver=self.resolver)
         action.validate()
         action.execute()
 
@@ -508,7 +508,7 @@ class TestWindowResizeFalseSuccessPrevention(BaseResizeActionTestSetup):
 
     def test_wrong_height_detected_as_verification_failure(self):
         """Width converges correctly, but height is wrong."""
-        action = WindowResizeAction(target="Untitled - Notepad", width=1280, height=720, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=1280, height=720, window_resolver=self.resolver)
         action.validate()
         action.execute()
 
@@ -531,7 +531,7 @@ class TestWindowResizeFalseSuccessPrevention(BaseResizeActionTestSetup):
         """Resolver refuses resize (e.g. min/max window constraints or OS refusal)."""
         self.resolver.set_resize_failure(101, fail=True)
 
-        action = WindowResizeAction(target="Untitled - Notepad", width=1024, height=768, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=1024, height=768, window_resolver=self.resolver)
         action.validate()
         succ, msg, data = action.execute()
         self.assertFalse(succ)
@@ -543,7 +543,7 @@ class TestWindowResizeFalseSuccessPrevention(BaseResizeActionTestSetup):
         obs = Observer(window_resolver=None)
         ver = Verifier()
 
-        action = WindowResizeAction(target="Untitled - Notepad", width=1024, height=768, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=1024, height=768, window_resolver=self.resolver)
         action.validate()
         exp = action.get_expected_state()
 
@@ -566,7 +566,7 @@ class TestWindowResizePipelineIntegration(BaseResizeActionTestSetup):
         """Planner creates and validates WindowResizeAction from structured Intent."""
         registry = ActionRegistry()
         actions = registry.create_action(
-            Intent(goal="RESIZE_WINDOW", entities={"target": "Untitled - Notepad", "width": 1024, "height": 768}),
+            Intent(goal="RESIZE_WINDOW", entities={"target": "Untitled - Notepad", "width": 1024, "height": 768}, match_mode="title"),
             window_resolver=self.resolver,
         )
         self.assertEqual(len(actions), 1)
@@ -576,7 +576,7 @@ class TestWindowResizePipelineIntegration(BaseResizeActionTestSetup):
 
         # Plan creation via Planner
         planner = Planner(window_resolver=self.resolver)
-        plan = planner.create_plan(Intent(goal="RESIZE_WINDOW", entities={"target": "Untitled - Notepad", "width": 1024, "height": 768}))
+        plan = planner.create_plan(Intent(goal="RESIZE_WINDOW", entities={"target": "Untitled - Notepad", "width": 1024, "height": 768}, match_mode="title"))
         self.assertTrue(plan.is_valid)
         self.assertEqual(len(plan.actions), 1)
 
@@ -617,7 +617,7 @@ class TestWindowResizePipelineIntegration(BaseResizeActionTestSetup):
         )
 
         plan = Plan(intent=Intent(goal="RESIZE_WINDOW", entities={"target": "Untitled - Notepad", "width": 1440, "height": 900}))
-        action = WindowResizeAction(target="Untitled - Notepad", width=1440, height=900, window_resolver=self.resolver)
+        action = WindowResizeAction(target="Untitled - Notepad", match_mode="title", width=1440, height=900, window_resolver=self.resolver)
         plan.actions = [action]
 
         exec_res = engine.execute_plan(plan)

@@ -3,9 +3,14 @@ Integration Tests for ARC Pipeline - Milestone 1B
 Tests the full Intent -> Plan -> Action -> Execute -> ExpectedState -> Observe -> Verify -> Trace -> ExecutionResult pipeline using OS mocks.
 """
 
+import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
+from app_resolver import AppResolver
 from arc_engine import ArcEngine
+from executor import get_default_trusted_executable_roots
 from models import ExecutionResult, ExecutionStatus
 
 
@@ -13,7 +18,29 @@ class TestIntegrationPipeline(unittest.TestCase):
     """Integration tests for the ARC pipeline using OS mocks"""
 
     def setUp(self):
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_pipe_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        for name in ("notepad.exe", "calc.exe", "chrome.exe", "WINWORD.EXE"):
+            with open(os.path.join(tmp_dir, name), "wb") as f:
+                f.write(b"MZ")
+        resolver = AppResolver(
+            trusted_roots=(tmp_dir, *get_default_trusted_executable_roots()),
+            app_index={
+                "notepad": os.path.join(tmp_dir, "notepad.exe"),
+                "calc": os.path.join(tmp_dir, "calc.exe"),
+                "calculator": os.path.join(tmp_dir, "calc.exe"),
+                "chrome": os.path.join(tmp_dir, "chrome.exe"),
+                "word": os.path.join(tmp_dir, "WINWORD.EXE"),
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         self.engine = ArcEngine()
+        self.engine.app_resolver = resolver
+        self.engine.planner.app_resolver = resolver
         self.engine.state = ArcEngine.STATE_ACTIVE
 
     @patch("observer.Observer.is_process_running", return_value=True)

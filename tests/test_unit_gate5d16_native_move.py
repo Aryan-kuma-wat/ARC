@@ -88,6 +88,13 @@ def create_mock_user32(
     return mock
 
 
+def create_mock_kernel32() -> MagicMock:
+    """Create a stub Kernel32 test double returning no process."""
+    mock = MagicMock()
+    mock.OpenProcess.return_value = 0
+    return mock
+
+
 class TestNativeMoveSafetyGating(unittest.TestCase):
     """Test suite verifying strict fail-closed safety gating for native move."""
 
@@ -101,7 +108,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
     def test_native_move_denied_when_opt_in_explicitly_false(self):
         """Explicit allow_move=False must deny native move."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=False)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=False)
         result = resolver.move_window(101, 300, 200)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_not_called()
@@ -109,7 +116,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
     def test_invalid_hwnd_rejected(self):
         """Invalid HWND values (<= 0, non-int, bool, float, str) must fail closed."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         for invalid_hwnd in [0, -1, -999, None, True, False, "101", 101.5]:
             self.assertFalse(resolver.move_window(invalid_hwnd, 300, 200))
         mock_user32.SetWindowPos.assert_not_called()
@@ -117,7 +124,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
     def test_boolean_coordinates_rejected(self):
         """Boolean values masquerading as integers must fail closed."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         self.assertFalse(resolver.move_window(101, True, 200))
         self.assertFalse(resolver.move_window(101, 300, False))
         self.assertFalse(resolver.move_window(101, True, True))
@@ -126,7 +133,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
     def test_float_and_string_coordinates_rejected(self):
         """Float and string coordinate arguments must fail closed."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         self.assertFalse(resolver.move_window(101, 300.5, 200))
         self.assertFalse(resolver.move_window(101, 300, 200.0))
         self.assertFalse(resolver.move_window(101, "300", "200"))
@@ -135,7 +142,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
     def test_zero_and_negative_coordinates_accepted(self):
         """Zero and negative coordinates (secondary monitors) must be permitted within bounds."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         self.assertTrue(resolver.move_window(101, 0, 0))
         self.assertTrue(resolver.move_window(101, -1920, 0))
         self.assertTrue(resolver.move_window(101, -100, -200))
@@ -143,7 +150,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
     def test_coordinates_above_architectural_limit_rejected(self):
         """Coordinates exceeding +/-100,000 must fail closed."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         self.assertFalse(resolver.move_window(101, 100_001, 200))
         self.assertFalse(resolver.move_window(101, 300, 100_001))
         self.assertFalse(resolver.move_window(101, -100_001, 200))
@@ -154,7 +161,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
         """When native SetWindowPos returns 0 (failure), resolver returns False."""
         mock_user32 = create_mock_user32()
         mock_user32.SetWindowPos.return_value = 0
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         result = resolver.move_window(101, 300, 200)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_called_once()
@@ -163,7 +170,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
         """When native API raises an exception, resolver catches it and returns False."""
         mock_user32 = create_mock_user32()
         mock_user32.SetWindowPos.side_effect = OSError("Win32 error")
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         result = resolver.move_window(101, 300, 200)
         self.assertFalse(result)
 
@@ -171,7 +178,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
         """If IsWindow returns 0, move must fail closed without calling SetWindowPos."""
         mock_user32 = create_mock_user32()
         mock_user32.IsWindow.return_value = 0
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         result = resolver.move_window(101, 300, 200)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_not_called()
@@ -179,7 +186,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
     def test_hidden_window_rejected(self):
         """Hidden windows must not be moved."""
         mock_user32 = create_mock_user32(is_visible=False)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         result = resolver.move_window(101, 300, 200)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_not_called()
@@ -187,7 +194,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
     def test_iconic_window_rejected(self):
         """Minimized (iconic) windows must not be moved."""
         mock_user32 = create_mock_user32(is_iconic=True)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         result = resolver.move_window(101, 300, 200)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_not_called()
@@ -195,7 +202,7 @@ class TestNativeMoveSafetyGating(unittest.TestCase):
     def test_zoomed_window_rejected(self):
         """Maximized (zoomed) windows must not be moved directly."""
         mock_user32 = create_mock_user32(is_zoomed=True)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         result = resolver.move_window(101, 300, 200)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_not_called()
@@ -216,7 +223,7 @@ class TestNativeMoveSideEffectProtection(unittest.TestCase):
         - uFlags: SWP_NOSIZE (0x01) | SWP_NOZORDER (0x04) | SWP_NOACTIVATE (0x10) | SWP_NOOWNERZORDER (0x200) = 0x0215
         """
         mock_user32 = create_mock_user32(hwnd=101)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
 
         success = resolver.move_window(101, 300, 200)
         self.assertTrue(success)
@@ -243,7 +250,7 @@ class TestNativeMoveSideEffectProtection(unittest.TestCase):
     def test_does_not_mutate_other_windows(self):
         """SetWindowPos must be dispatched strictly for the target HWND."""
         mock_user32 = create_mock_user32(hwnd=101)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
 
         resolver.move_window(101, 300, 200)
         calls = mock_user32.SetWindowPos.call_args_list
@@ -253,7 +260,7 @@ class TestNativeMoveSideEffectProtection(unittest.TestCase):
     def test_does_not_call_set_foreground_window(self):
         """Native move must never activate or steal foreground focus."""
         mock_user32 = create_mock_user32(hwnd=101)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
 
         resolver.move_window(101, 300, 200)
         mock_user32.SetForegroundWindow.assert_not_called()
@@ -261,7 +268,7 @@ class TestNativeMoveSideEffectProtection(unittest.TestCase):
     def test_does_not_call_show_window(self):
         """Native move must never minimize, maximize, or alter visibility via ShowWindow."""
         mock_user32 = create_mock_user32(hwnd=101)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
 
         resolver.move_window(101, 300, 200)
         mock_user32.ShowWindow.assert_not_called()
@@ -273,7 +280,7 @@ class TestNativeObservationPosition(unittest.TestCase):
     def test_native_observation_reads_actual_coordinates(self):
         """_build_window_info must query GetWindowRect and populate x, y, width, height."""
         mock_user32 = create_mock_user32(hwnd=101, x=250, y=175, width=800, height=600)
-        resolver = WindowsApiResolver(user32=mock_user32)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32())
 
         info = resolver.get_window_by_hwnd(101)
         self.assertIsNotNone(info)
@@ -286,7 +293,7 @@ class TestNativeObservationPosition(unittest.TestCase):
         """When GetWindowRect fails, coordinates must safely fall back to None."""
         mock_user32 = create_mock_user32(hwnd=101)
         mock_user32.GetWindowRect.side_effect = lambda h, ptr: 0
-        resolver = WindowsApiResolver(user32=mock_user32)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32())
 
         info = resolver.get_window_by_hwnd(101)
         self.assertIsNotNone(info)
@@ -297,7 +304,7 @@ class TestNativeObservationPosition(unittest.TestCase):
         """Observer must report actual observed coordinates, never mirroring requested coordinates."""
         # Initial window is at (100, 50)
         mock_user32 = create_mock_user32(hwnd=101, x=100, y=50)
-        resolver = WindowsApiResolver(user32=mock_user32)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32())
         observer = Observer(window_resolver=resolver, timeout_seconds=0.05, poll_interval=0.01)
 
         # Expected requested coordinates are (500, 300)
@@ -334,7 +341,7 @@ class TestNativeMoveTargetIntegrity(unittest.TestCase):
             return True
         mock_user32.EnumWindows.side_effect = fake_enum
 
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         action = WindowMoveAction(target="Notepad", x=300, y=200, window_resolver=resolver)
 
         valid, msg = action.validate()
@@ -349,8 +356,8 @@ class TestNativeMoveTargetIntegrity(unittest.TestCase):
     def test_target_disappears_before_dispatch(self):
         """Target destroyed between validation and dispatch must fail closed."""
         mock_user32 = create_mock_user32(hwnd=101, title="App")
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
-        action = WindowMoveAction(target="App", x=300, y=200, window_resolver=resolver)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
+        action = WindowMoveAction(target="App", x=300, y=200, window_resolver=resolver, match_mode="title")
 
         valid, _ = action.validate()
         self.assertTrue(valid)
@@ -367,8 +374,8 @@ class TestNativeMoveTargetIntegrity(unittest.TestCase):
     def test_target_pid_identity_change_detected(self):
         """If window PID changes between preflight and dispatch, refuse execution."""
         mock_user32 = create_mock_user32(hwnd=101, title="App", pid=1000)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
-        action = WindowMoveAction(target="App", x=300, y=200, window_resolver=resolver)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
+        action = WindowMoveAction(target="App", x=300, y=200, window_resolver=resolver, match_mode="title")
 
         valid, _ = action.validate()
         self.assertTrue(valid)
@@ -389,7 +396,7 @@ class TestNativeMoveVerification(unittest.TestCase):
     def test_successful_move_verified(self):
         """When native move succeeds and new coordinates are observed, verification succeeds."""
         mock_user32 = create_mock_user32(hwnd=101, x=300, y=200)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.05)
         verifier = Verifier()
 
@@ -407,7 +414,7 @@ class TestNativeMoveVerification(unittest.TestCase):
     def test_wrong_x_fails_verification(self):
         """When observed X differs from requested X, verification fails."""
         mock_user32 = create_mock_user32(hwnd=101, x=250, y=200)  # X is 250, requested 300
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.05)
         verifier = Verifier()
 
@@ -426,7 +433,7 @@ class TestNativeMoveVerification(unittest.TestCase):
     def test_wrong_y_fails_verification(self):
         """When observed Y differs from requested Y, verification fails."""
         mock_user32 = create_mock_user32(hwnd=101, x=300, y=150)  # Y is 150, requested 200
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.05)
         verifier = Verifier()
 
@@ -445,7 +452,7 @@ class TestNativeMoveVerification(unittest.TestCase):
         """When SetWindowPos returns 1 but position remains unchanged, verification detects no-op."""
         # Initial position (100, 50), requested (300, 200), but native window remained at (100, 50)
         mock_user32 = create_mock_user32(hwnd=101, x=100, y=50)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.05)
         verifier = Verifier()
 
@@ -462,7 +469,7 @@ class TestNativeMoveVerification(unittest.TestCase):
     def test_observer_unavailable_fails_verification(self):
         """When window telemetry is unavailable, verification reports NOT_VERIFIED and verified=False."""
         verifier = Verifier()
-        action = WindowMoveAction(target="101", x=300, y=200, window_resolver=WindowsApiResolver(user32=create_mock_user32()))
+        action = WindowMoveAction(target="101", x=300, y=200, window_resolver=WindowsApiResolver(user32=create_mock_user32(), kernel32=create_mock_kernel32()))
         expected = action.get_expected_state()
         result = verifier.verify(expected, {"window": {"telemetry_available": False}}, "WindowMove")
         self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
@@ -489,7 +496,7 @@ class TestNativeMoveVerification(unittest.TestCase):
             return 0
 
         mock_user32.GetWindowRect.side_effect = delayed_get_window_rect
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.5, poll_interval=0.02)
         verifier = Verifier()
 
@@ -511,7 +518,7 @@ class TestNativeMovePipelineIntegration(unittest.TestCase):
     def test_full_pipeline_with_windows_api_resolver_enabled(self):
         """ExecutionEngine end-to-end move with WindowsApiResolver(allow_move=True)."""
         mock_user32 = create_mock_user32(hwnd=101, title="Editor", x=300, y=200)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.1)
         verifier = Verifier()
         engine = ExecutionEngine(
@@ -521,7 +528,7 @@ class TestNativeMovePipelineIntegration(unittest.TestCase):
             allow_move=True,
         )
 
-        action = WindowMoveAction(target="Editor", x=300, y=200, window_resolver=resolver)
+        action = WindowMoveAction(target="Editor", x=300, y=200, window_resolver=resolver, match_mode="title")
         plan = Plan(intent=Intent(goal="MOVE_WINDOW", entities={"target": "Editor", "x": 300, "y": 200}))
         plan.actions = [action]
 
@@ -533,7 +540,7 @@ class TestNativeMovePipelineIntegration(unittest.TestCase):
     def test_full_pipeline_with_windows_api_resolver_disabled(self):
         """ExecutionEngine end-to-end move fails closed when allow_move=False."""
         mock_user32 = create_mock_user32(hwnd=101, title="Editor", x=300, y=200)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_move=False)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_move=False)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.1)
         verifier = Verifier()
         engine = ExecutionEngine(
@@ -543,7 +550,7 @@ class TestNativeMovePipelineIntegration(unittest.TestCase):
             allow_move=True,
         )
 
-        action = WindowMoveAction(target="Editor", x=300, y=200, window_resolver=resolver)
+        action = WindowMoveAction(target="Editor", x=300, y=200, window_resolver=resolver, match_mode="title")
         plan = Plan(intent=Intent(goal="MOVE_WINDOW", entities={"target": "Editor", "x": 300, "y": 200}))
         plan.actions = [action]
 

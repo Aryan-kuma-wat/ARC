@@ -12,6 +12,8 @@ Verifies:
 """
 
 import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
@@ -28,6 +30,31 @@ from intent_parser import IntentParser
 from arc_engine import ArcEngine
 from app_resolver import AppResolver
 from executor import Executor
+
+
+def _attach_hermetic_apps(testcase: unittest.TestCase, engine: ArcEngine) -> ArcEngine:
+    tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5c11_")
+    testcase.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+    for name in ("notepad.exe", "calc.exe", "chrome.exe"):
+        with open(os.path.join(tmp_dir, name), "wb") as f:
+            f.write(b"MZ")
+    resolver = AppResolver(
+        trusted_roots=(tmp_dir,),
+        app_index={
+            "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            "calc": os.path.join(tmp_dir, "calc.exe"),
+            "calculator": os.path.join(tmp_dir, "calc.exe"),
+            "chrome": os.path.join(tmp_dir, "chrome.exe"),
+        },
+        start_menu_roots=[],
+        install_roots=[],
+        path_dirs=[],
+        uwp_index={},
+        enable_execution_alias=False,
+    )
+    engine.app_resolver = resolver
+    engine.planner.app_resolver = resolver
+    return engine
 from app_closer import AppCloser
 from verifier import Verifier
 from observer import Observer
@@ -102,7 +129,7 @@ class BaseGate5C11TestCase(unittest.TestCase):
         - App close execution count == 0
         - Context state unchanged
         """
-        engine = ArcEngine()
+        engine = _attach_hermetic_apps(self, ArcEngine())
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 
@@ -493,7 +520,7 @@ class TestCategoryCWholeChainPreflight(BaseGate5C11TestCase):
         Verify explicitly that in a 3-step chain with a malformed or negated 3rd step,
         Step 1 and Step 2 are NEVER executed.
         """
-        engine = ArcEngine()
+        engine = _attach_hermetic_apps(self, ArcEngine())
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 
@@ -511,7 +538,7 @@ class TestCategoryDAffirmativeRegressions(BaseGate5C11TestCase):
 
     def setUp(self):
         super().setUp()
-        self.engine = ArcEngine()
+        self.engine = _attach_hermetic_apps(self, ArcEngine())
         self.engine.state = ArcEngine.STATE_ACTIVE
         self.engine.controller_mode = False
 
@@ -581,7 +608,7 @@ class TestCategoryEBoundaryInstrumentation(BaseGate5C11TestCase):
     """
 
     def test_01_spy_verification_on_rejected_negated_command(self):
-        engine = ArcEngine()
+        engine = _attach_hermetic_apps(self, ArcEngine())
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 
@@ -602,7 +629,7 @@ class TestCategoryEBoundaryInstrumentation(BaseGate5C11TestCase):
         self.assertEqual(self.mock_app_exec.call_count, 0)
 
     def test_02_spy_verification_on_rejected_malformed_command(self):
-        engine = ArcEngine()
+        engine = _attach_hermetic_apps(self, ArcEngine())
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 
@@ -623,7 +650,7 @@ class TestCategoryEBoundaryInstrumentation(BaseGate5C11TestCase):
         self.assertEqual(self.mock_app_exec.call_count, 0)
 
     def test_03_spy_verification_on_rejected_chain_command(self):
-        engine = ArcEngine()
+        engine = _attach_hermetic_apps(self, ArcEngine())
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
 

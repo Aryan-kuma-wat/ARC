@@ -158,14 +158,14 @@ class TestMockRestoreAction(BaseRestoreActionTestSetup):
 
     def test_target_already_in_non_minimized_state_refused(self):
         """Target already in normal/non-minimized state is refused for restore."""
-        action = WindowRestoreAction(target="Running Dashboard", window_resolver=self.resolver)
+        action = WindowRestoreAction(target="Running Dashboard", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("already in normal", val_msg)
 
     def test_hidden_target_refused(self):
         """Hidden/invisible windows cannot be restored."""
-        action = WindowRestoreAction(target="Hidden Background Tool", window_resolver=self.resolver)
+        action = WindowRestoreAction(target="Hidden Background Tool", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Cannot restore hidden window", val_msg)
@@ -202,7 +202,7 @@ class TestMockRestoreAction(BaseRestoreActionTestSetup):
 
     def test_ambiguous_title(self):
         """Ambiguous target title fails closed."""
-        action = WindowRestoreAction(target="Report", window_resolver=self.resolver)
+        action = WindowRestoreAction(target="Report", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Ambiguous target", val_msg)
@@ -347,10 +347,12 @@ class TestWindowsApiResolverNativeRestoreBoundary(unittest.TestCase):
         self.mock_user32.GetClassNameW.side_effect = lambda h, buf, l: setattr(buf, "value", "SampleClass")
         self.mock_user32.GetForegroundWindow.return_value = 100
         self.mock_user32.ShowWindow.return_value = 1
+        self.mock_kernel32 = MagicMock()
+        self.mock_kernel32.OpenProcess.return_value = 0
 
     def test_real_restore_disabled_by_default(self):
         """Restore mutation is disabled by default on WindowsApiResolver (allow_restore=False)."""
-        default_resolver = WindowsApiResolver(user32=self.mock_user32)
+        default_resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
         res = default_resolver.restore_window(100)
         self.assertFalse(res)
         self.mock_user32.ShowWindow.assert_not_called()
@@ -360,7 +362,7 @@ class TestWindowsApiResolverNativeRestoreBoundary(unittest.TestCase):
 
     def test_native_restore_success(self):
         """Opted-in resolver executes native ShowWindow(hwnd, 9) (SW_RESTORE)."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_restore=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_restore=True)
         self.mock_user32.ShowWindow.return_value = 1
         res = resolver.restore_window(100)
         self.assertTrue(res)
@@ -368,7 +370,7 @@ class TestWindowsApiResolverNativeRestoreBoundary(unittest.TestCase):
 
     def test_native_restore_non_iconic_window_refused(self):
         """Non-iconic (unminimized) window is refused for native restore."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_restore=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_restore=True)
         self.mock_user32.IsIconic.return_value = 0  # Not minimized
         res = resolver.restore_window(100)
         self.assertFalse(res)
@@ -376,14 +378,14 @@ class TestWindowsApiResolverNativeRestoreBoundary(unittest.TestCase):
 
     def test_native_restore_api_failure_returns_false(self):
         """Native ShowWindow returning 0 reports failure."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_restore=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_restore=True)
         self.mock_user32.ShowWindow.return_value = 0
         res = resolver.restore_window(100)
         self.assertFalse(res)
 
     def test_native_restore_nonexistent_hwnd(self):
         """Nonexistent HWND fails closed."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_restore=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_restore=True)
         self.mock_user32.IsWindow.return_value = 0
         res = resolver.restore_window(999)
         self.assertFalse(res)
@@ -391,7 +393,7 @@ class TestWindowsApiResolverNativeRestoreBoundary(unittest.TestCase):
 
     def test_native_restore_invisible_window_rejected(self):
         """Invisible window cannot be restored."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_restore=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_restore=True)
         self.mock_user32.IsWindowVisible.return_value = 0
         res = resolver.restore_window(100)
         self.assertFalse(res)
@@ -399,7 +401,7 @@ class TestWindowsApiResolverNativeRestoreBoundary(unittest.TestCase):
 
     def test_native_restore_invalid_hwnds(self):
         """Invalid HWND values fail closed."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_restore=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_restore=True)
         self.assertFalse(resolver.restore_window(0))
         self.assertFalse(resolver.restore_window(-5))
         self.assertFalse(resolver.restore_window("invalid"))
@@ -407,14 +409,14 @@ class TestWindowsApiResolverNativeRestoreBoundary(unittest.TestCase):
 
     def test_native_restore_api_exception_fails_closed(self):
         """Exception during native ShowWindow call fails closed."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_restore=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_restore=True)
         self.mock_user32.ShowWindow.side_effect = RuntimeError("User32 crash")
         res = resolver.restore_window(100)
         self.assertFalse(res)
 
     def test_maximize_remains_fail_closed(self):
         """Maximize mutation remains strictly prohibited."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_restore=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_restore=True)
         self.assertFalse(resolver.maximize_window(100))
         self.assertFalse(resolver.set_window_display_state(100, WindowDisplayState.MAXIMIZED))
 

@@ -11,6 +11,7 @@ READ-ONLY SECURITY BOUNDARY — ABSOLUTE:
 """
 
 from __future__ import annotations
+import os
 import sys
 import ctypes
 from typing import List, Optional, Any
@@ -77,6 +78,11 @@ class WindowsApiResolver(IWindowResolver):
         self._allow_resize = True if (isinstance(allow_resize, bool) and allow_resize) else False
         self.WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
+        if user32 is not None and kernel32 is None:
+            raise ValueError(
+                "WindowsApiResolver requires an explicit 'kernel32' double whenever 'user32' is injected."
+            )
+
         if user32 is not None:
             self._user32 = user32
         elif self._is_windows:
@@ -89,8 +95,34 @@ class WindowsApiResolver(IWindowResolver):
             self._kernel32 = kernel32
         elif self._is_windows:
             self._kernel32 = ctypes.windll.kernel32
+            self._setup_kernel32_signatures()
         else:
             self._kernel32 = None
+
+    def _setup_kernel32_signatures(self) -> None:
+        """Configure ctypes Kernel32 signatures for 64-bit HANDLE safety."""
+        if not self._kernel32:
+            return
+        try:
+            self._kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            self._kernel32.OpenProcess.restype = wintypes.HANDLE
+        except (AttributeError, TypeError):
+            pass
+        try:
+            self._kernel32.QueryFullProcessImageNameW.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                wintypes.LPWSTR,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            self._kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        except (AttributeError, TypeError):
+            pass
+        try:
+            self._kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            self._kernel32.CloseHandle.restype = wintypes.BOOL
+        except (AttributeError, TypeError):
+            pass
 
     def _setup_native_signatures(self) -> None:
         """Configure ctypes argument and return types for 32/64-bit safety."""
@@ -316,6 +348,32 @@ class WindowsApiResolver(IWindowResolver):
         except Exception:
             pass
 
+        process_name: Optional[str] = None
+        if (
+            pid > 0
+            and self._kernel32
+            and hasattr(self._kernel32, "OpenProcess")
+            and hasattr(self._kernel32, "QueryFullProcessImageNameW")
+        ):
+            handle = None
+            try:
+                handle = self._kernel32.OpenProcess(0x1000, False, pid)
+                if handle:
+                    buf_len = wintypes.DWORD(1024)
+                    img_buf = ctypes.create_unicode_buffer(1024)
+                    if bool(self._kernel32.QueryFullProcessImageNameW(handle, 0, img_buf, ctypes.byref(buf_len))):
+                        raw_img = (img_buf.value or "").strip()
+                        if raw_img:
+                            process_name = os.path.basename(raw_img) or None
+            except Exception:
+                process_name = None
+            finally:
+                if handle and hasattr(self._kernel32, "CloseHandle"):
+                    try:
+                        self._kernel32.CloseHandle(handle)
+                    except Exception:
+                        pass
+
         try:
             return WindowInfo(
                 hwnd=hwnd,
@@ -330,6 +388,7 @@ class WindowsApiResolver(IWindowResolver):
                 y=y_val,
                 width=width_val,
                 height=height_val,
+                process_name=process_name,
             )
         except ValueError:
             # If any post-init invariant fails due to OS race, return None defensively

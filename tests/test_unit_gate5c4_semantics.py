@@ -15,9 +15,12 @@ Verifies:
 """
 import os
 import json
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
+from app_resolver import AppResolver
 from models import (
     Context,
     ExecutionStatus,
@@ -60,9 +63,38 @@ class BaseGate5C4TestCase(unittest.TestCase):
         )
         self._observe_patch.start()
 
+        self._hermetic_app_resolver = self._make_hermetic_app_resolver()
         self.engine = ArcEngine(allow_close=True)
+        self.engine.app_resolver = self._hermetic_app_resolver
+        self.engine.planner.app_resolver = self._hermetic_app_resolver
         self.engine.state = ArcEngine.STATE_ACTIVE
         self.engine.controller_mode = False
+
+    def _make_hermetic_app_resolver(self) -> AppResolver:
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5c4_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        for name in ("notepad.exe", "calc.exe", "cmd.exe", "chrome.exe", "msedge.exe", "Code.exe", "WINWORD.EXE"):
+            with open(os.path.join(tmp_dir, name), "wb") as f:
+                f.write(b"MZ")
+        return AppResolver(
+            trusted_roots=(tmp_dir,),
+            app_index={
+                "notepad": os.path.join(tmp_dir, "notepad.exe"),
+                "calc": os.path.join(tmp_dir, "calc.exe"),
+                "calculator": os.path.join(tmp_dir, "calc.exe"),
+                "cmd": os.path.join(tmp_dir, "cmd.exe"),
+                "chrome": os.path.join(tmp_dir, "chrome.exe"),
+                "google chrome": os.path.join(tmp_dir, "chrome.exe"),
+                "edge": os.path.join(tmp_dir, "msedge.exe"),
+                "visual studio code": os.path.join(tmp_dir, "Code.exe"),
+                "word": os.path.join(tmp_dir, "WINWORD.EXE"),
+            },
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
 
     def tearDown(self):
         self._observe_patch.stop()
@@ -259,6 +291,8 @@ class TestGate5C4Regressions(BaseGate5C4TestCase):
 
         wr = MockWindowResolver()
         eng = ArcEngine(allow_close=True, window_resolver=wr)
+        eng.app_resolver = self._hermetic_app_resolver
+        eng.planner.app_resolver = self._hermetic_app_resolver
         eng.state = ArcEngine.STATE_ACTIVE
         eng.controller_mode = False
 

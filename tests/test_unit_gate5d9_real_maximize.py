@@ -164,7 +164,7 @@ class TestMockMaximizeAction(BaseMaximizeActionTestSetup):
 
     def test_hidden_target_refused(self):
         """Hidden/invisible windows cannot be maximized."""
-        action = WindowMaximizeAction(target="Hidden Background Tool", window_resolver=self.resolver)
+        action = WindowMaximizeAction(target="Hidden Background Tool", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Cannot maximize hidden window", val_msg)
@@ -201,7 +201,7 @@ class TestMockMaximizeAction(BaseMaximizeActionTestSetup):
 
     def test_ambiguous_title(self):
         """Ambiguous target title fails closed."""
-        action = WindowMaximizeAction(target="Report", window_resolver=self.resolver)
+        action = WindowMaximizeAction(target="Report", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Ambiguous target", val_msg)
@@ -346,10 +346,12 @@ class TestWindowsApiResolverNativeMaximizeBoundary(unittest.TestCase):
         self.mock_user32.GetClassNameW.side_effect = lambda h, buf, l: setattr(buf, "value", "SampleClass")
         self.mock_user32.GetForegroundWindow.return_value = 100
         self.mock_user32.ShowWindow.return_value = 1
+        self.mock_kernel32 = MagicMock()
+        self.mock_kernel32.OpenProcess.return_value = 0
 
     def test_real_maximize_disabled_by_default(self):
         """Maximize mutation is disabled by default on WindowsApiResolver (allow_maximize=False)."""
-        default_resolver = WindowsApiResolver(user32=self.mock_user32)
+        default_resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
         res = default_resolver.maximize_window(100)
         self.assertFalse(res)
         self.mock_user32.ShowWindow.assert_not_called()
@@ -359,7 +361,7 @@ class TestWindowsApiResolverNativeMaximizeBoundary(unittest.TestCase):
 
     def test_native_maximize_success(self):
         """Opted-in resolver executes native ShowWindow(hwnd, 3) (SW_MAXIMIZE)."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_maximize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_maximize=True)
         self.mock_user32.ShowWindow.return_value = 1
         res = resolver.maximize_window(100)
         self.assertTrue(res)
@@ -367,7 +369,7 @@ class TestWindowsApiResolverNativeMaximizeBoundary(unittest.TestCase):
 
     def test_native_maximize_already_zoomed_window_refused(self):
         """Already zoomed (maximized) window is refused for native maximize."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_maximize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_maximize=True)
         self.mock_user32.IsZoomed.return_value = 1  # Already maximized
         res = resolver.maximize_window(100)
         self.assertFalse(res)
@@ -375,14 +377,14 @@ class TestWindowsApiResolverNativeMaximizeBoundary(unittest.TestCase):
 
     def test_native_maximize_api_failure_returns_false(self):
         """Native ShowWindow returning 0 reports failure."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_maximize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_maximize=True)
         self.mock_user32.ShowWindow.return_value = 0
         res = resolver.maximize_window(100)
         self.assertFalse(res)
 
     def test_native_maximize_nonexistent_hwnd(self):
         """Nonexistent HWND fails closed."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_maximize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_maximize=True)
         self.mock_user32.IsWindow.return_value = 0
         res = resolver.maximize_window(999)
         self.assertFalse(res)
@@ -390,7 +392,7 @@ class TestWindowsApiResolverNativeMaximizeBoundary(unittest.TestCase):
 
     def test_native_maximize_invisible_window_rejected(self):
         """Invisible window cannot be maximized."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_maximize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_maximize=True)
         self.mock_user32.IsWindowVisible.return_value = 0
         res = resolver.maximize_window(100)
         self.assertFalse(res)
@@ -398,7 +400,7 @@ class TestWindowsApiResolverNativeMaximizeBoundary(unittest.TestCase):
 
     def test_native_maximize_invalid_hwnds(self):
         """Invalid HWND values fail closed."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_maximize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_maximize=True)
         self.assertFalse(resolver.maximize_window(0))
         self.assertFalse(resolver.maximize_window(-5))
         self.assertFalse(resolver.maximize_window("invalid"))
@@ -406,14 +408,14 @@ class TestWindowsApiResolverNativeMaximizeBoundary(unittest.TestCase):
 
     def test_native_maximize_api_exception_fails_closed(self):
         """Exception during native ShowWindow call fails closed."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_maximize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_maximize=True)
         self.mock_user32.ShowWindow.side_effect = RuntimeError("User32 crash")
         res = resolver.maximize_window(100)
         self.assertFalse(res)
 
     def test_display_state_maximized_delegates_to_maximize_window(self):
         """set_window_display_state(hwnd, WindowDisplayState.MAXIMIZED) delegates to maximize_window."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_maximize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_maximize=True)
         res = resolver.set_window_display_state(100, WindowDisplayState.MAXIMIZED)
         self.assertTrue(res)
         self.mock_user32.ShowWindow.assert_called_once_with(100, 3)

@@ -204,7 +204,7 @@ class TestMockMinimizeAction(BaseMinimizeActionTestSetup):
 
     def test_5_ambiguous_title(self):
         """Test 5: Ambiguous query matching multiple windows fails closed."""
-        action = WindowMinimizeAction(target="Report", window_resolver=self.resolver)
+        action = WindowMinimizeAction(target="Report", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Ambiguous target", val_msg)
@@ -216,7 +216,7 @@ class TestMockMinimizeAction(BaseMinimizeActionTestSetup):
 
     def test_6_hidden_target_refusal(self):
         """Test 6: Hidden/invisible windows are refused for minimize."""
-        action = WindowMinimizeAction(target="Hidden Background Tool", window_resolver=self.resolver)
+        action = WindowMinimizeAction(target="Hidden Background Tool", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("Cannot minimize hidden window", val_msg)
@@ -228,7 +228,7 @@ class TestMockMinimizeAction(BaseMinimizeActionTestSetup):
 
     def test_7_already_minimized_target_refusal(self):
         """Test 7: Already minimized window is refused for minimize."""
-        action = WindowMinimizeAction(target="Minimized Background Task", window_resolver=self.resolver)
+        action = WindowMinimizeAction(target="Minimized Background Task", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
         self.assertFalse(valid)
         self.assertIn("already-minimized", val_msg)
@@ -389,13 +389,15 @@ class TestWindowsApiResolverNativeMinimizeBoundary(unittest.TestCase):
         self.mock_user32.GetClassNameW.side_effect = lambda h, buf, l: setattr(buf, "value", "SampleClass")
         self.mock_user32.GetForegroundWindow.return_value = 100
         self.mock_user32.ShowWindow.return_value = 1
+        self.mock_kernel32 = MagicMock()
+        self.mock_kernel32.OpenProcess.return_value = 0
 
     def test_15_real_resolver_disabled_by_default(self):
         """
         Test 15: Real Windows resolver has allow_minimize=False by default (fail-closed).
         ArcEngine has window_resolver=None by default.
         """
-        default_resolver = WindowsApiResolver(user32=self.mock_user32)
+        default_resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
         # Calling minimize without explicit authorization fails closed
         res = default_resolver.minimize_window(100)
         self.assertFalse(res)
@@ -406,7 +408,7 @@ class TestWindowsApiResolverNativeMinimizeBoundary(unittest.TestCase):
 
     def test_native_minimize_success(self):
         """Opted-in resolver executes native ShowWindow(hwnd, 6)."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_minimize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_minimize=True)
         self.mock_user32.ShowWindow.return_value = 1
         res = resolver.minimize_window(100)
         self.assertTrue(res)
@@ -414,14 +416,14 @@ class TestWindowsApiResolverNativeMinimizeBoundary(unittest.TestCase):
 
     def test_native_minimize_api_failure_returns_false(self):
         """Native ShowWindow returning 0 reports failure."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_minimize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_minimize=True)
         self.mock_user32.ShowWindow.return_value = 0
         res = resolver.minimize_window(100)
         self.assertFalse(res)
 
     def test_native_minimize_nonexistent_hwnd(self):
         """Non-existent HWND fails closed without calling ShowWindow."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_minimize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_minimize=True)
         self.mock_user32.IsWindow.return_value = 0
         res = resolver.minimize_window(999)
         self.assertFalse(res)
@@ -429,7 +431,7 @@ class TestWindowsApiResolverNativeMinimizeBoundary(unittest.TestCase):
 
     def test_native_minimize_invisible_window_rejected(self):
         """Invisible window cannot be minimized."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_minimize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_minimize=True)
         self.mock_user32.IsWindowVisible.return_value = 0
         res = resolver.minimize_window(100)
         self.assertFalse(res)
@@ -437,7 +439,7 @@ class TestWindowsApiResolverNativeMinimizeBoundary(unittest.TestCase):
 
     def test_native_minimize_already_minimized_rejected(self):
         """Already minimized window (IsIconic=1) is rejected."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_minimize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_minimize=True)
         self.mock_user32.IsIconic.return_value = 1
         res = resolver.minimize_window(100)
         self.assertFalse(res)
@@ -445,7 +447,7 @@ class TestWindowsApiResolverNativeMinimizeBoundary(unittest.TestCase):
 
     def test_native_minimize_invalid_hwnds(self):
         """Invalid HWND values fail closed."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_minimize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_minimize=True)
         self.assertFalse(resolver.minimize_window(0))
         self.assertFalse(resolver.minimize_window(-10))
         self.assertFalse(resolver.minimize_window("not-an-int"))
@@ -453,14 +455,14 @@ class TestWindowsApiResolverNativeMinimizeBoundary(unittest.TestCase):
 
     def test_native_minimize_api_exception_fails_closed(self):
         """Unexpected exception in native API fails closed."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_minimize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_minimize=True)
         self.mock_user32.ShowWindow.side_effect = RuntimeError("Native crash")
         res = resolver.minimize_window(100)
         self.assertFalse(res)
 
     def test_prohibited_mutations_remain_fail_closed(self):
         """Maximize and restore remain strictly prohibited in M5D.7."""
-        resolver = WindowsApiResolver(user32=self.mock_user32, allow_minimize=True)
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_minimize=True)
         self.assertFalse(resolver.maximize_window(100))
         self.assertFalse(resolver.restore_window(100))
         self.assertFalse(resolver.set_window_display_state(100, WindowDisplayState.MAXIMIZED))

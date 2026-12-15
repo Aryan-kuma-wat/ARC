@@ -88,6 +88,13 @@ def create_mock_user32(
     return mock
 
 
+def create_mock_kernel32() -> MagicMock:
+    """Create a stub Kernel32 test double returning no process."""
+    mock = MagicMock()
+    mock.OpenProcess.return_value = 0
+    return mock
+
+
 class TestNativeResizeSafetyGating(unittest.TestCase):
     """Test suite verifying strict fail-closed safety gating for native resize."""
 
@@ -101,7 +108,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
     def test_native_resize_denied_when_opt_in_explicitly_false(self):
         """Explicit allow_resize=False must deny native resize."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=False)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=False)
         result = resolver.resize_window(101, 800, 600)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_not_called()
@@ -109,7 +116,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
     def test_invalid_hwnd_rejected(self):
         """Invalid HWND values (<= 0, non-int, bool, float, str) must fail closed."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         for invalid_hwnd in [0, -1, -999, None, True, False, "101", 101.5]:
             self.assertFalse(resolver.resize_window(invalid_hwnd, 800, 600))
         mock_user32.SetWindowPos.assert_not_called()
@@ -117,7 +124,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
     def test_boolean_dimensions_rejected(self):
         """Boolean values masquerading as integers must fail closed."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         self.assertFalse(resolver.resize_window(101, True, 600))
         self.assertFalse(resolver.resize_window(101, 800, False))
         self.assertFalse(resolver.resize_window(101, True, True))
@@ -126,7 +133,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
     def test_float_and_string_dimensions_rejected(self):
         """Float and string dimension arguments must fail closed."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         self.assertFalse(resolver.resize_window(101, 800.5, 600))
         self.assertFalse(resolver.resize_window(101, 800, 600.0))
         self.assertFalse(resolver.resize_window(101, "800", "600"))
@@ -135,7 +142,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
     def test_zero_and_negative_dimensions_rejected(self):
         """Zero and negative dimensions must fail closed."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         self.assertFalse(resolver.resize_window(101, 0, 600))
         self.assertFalse(resolver.resize_window(101, 800, 0))
         self.assertFalse(resolver.resize_window(101, -100, 600))
@@ -145,7 +152,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
     def test_dimensions_above_architectural_limit_rejected(self):
         """Dimensions exceeding 50,000 must fail closed."""
         mock_user32 = create_mock_user32()
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         self.assertFalse(resolver.resize_window(101, 50_001, 600))
         self.assertFalse(resolver.resize_window(101, 800, 50_001))
         mock_user32.SetWindowPos.assert_not_called()
@@ -154,7 +161,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
         """When native SetWindowPos returns 0 (failure), resolver returns False."""
         mock_user32 = create_mock_user32()
         mock_user32.SetWindowPos.return_value = 0
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         result = resolver.resize_window(101, 800, 600)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_called_once()
@@ -163,7 +170,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
         """When native API raises an exception, resolver catches it and returns False."""
         mock_user32 = create_mock_user32()
         mock_user32.SetWindowPos.side_effect = OSError("Win32 error")
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         result = resolver.resize_window(101, 800, 600)
         self.assertFalse(result)
 
@@ -171,7 +178,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
         """If IsWindow returns 0, resize must fail closed without calling SetWindowPos."""
         mock_user32 = create_mock_user32()
         mock_user32.IsWindow.return_value = 0
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         result = resolver.resize_window(101, 800, 600)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_not_called()
@@ -179,7 +186,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
     def test_hidden_window_rejected(self):
         """Hidden windows must not be resized."""
         mock_user32 = create_mock_user32(is_visible=False)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         result = resolver.resize_window(101, 800, 600)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_not_called()
@@ -187,7 +194,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
     def test_iconic_window_rejected(self):
         """Minimized (iconic) windows must not be resized."""
         mock_user32 = create_mock_user32(is_iconic=True)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         result = resolver.resize_window(101, 800, 600)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_not_called()
@@ -195,7 +202,7 @@ class TestNativeResizeSafetyGating(unittest.TestCase):
     def test_zoomed_window_rejected(self):
         """Maximized (zoomed) windows must not be resized directly."""
         mock_user32 = create_mock_user32(is_zoomed=True)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         result = resolver.resize_window(101, 800, 600)
         self.assertFalse(result)
         mock_user32.SetWindowPos.assert_not_called()
@@ -216,7 +223,7 @@ class TestNativeResizeSideEffectProtection(unittest.TestCase):
         - uFlags: SWP_NOMOVE (0x02) | SWP_NOZORDER (0x04) | SWP_NOACTIVATE (0x10) | SWP_NOOWNERZORDER (0x200) = 0x0216
         """
         mock_user32 = create_mock_user32(hwnd=101)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
 
         success = resolver.resize_window(101, 1024, 768)
         self.assertTrue(success)
@@ -242,7 +249,7 @@ class TestNativeResizeSideEffectProtection(unittest.TestCase):
     def test_does_not_mutate_other_windows(self):
         """SetWindowPos must be dispatched strictly for the target HWND."""
         mock_user32 = create_mock_user32(hwnd=101)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
 
         resolver.resize_window(101, 800, 600)
         calls = mock_user32.SetWindowPos.call_args_list
@@ -252,7 +259,7 @@ class TestNativeResizeSideEffectProtection(unittest.TestCase):
     def test_does_not_call_set_foreground_window(self):
         """Native resize must never activate or steal foreground focus."""
         mock_user32 = create_mock_user32(hwnd=101)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
 
         resolver.resize_window(101, 800, 600)
         mock_user32.SetForegroundWindow.assert_not_called()
@@ -260,7 +267,7 @@ class TestNativeResizeSideEffectProtection(unittest.TestCase):
     def test_does_not_call_show_window(self):
         """Native resize must never minimize, maximize, or alter visibility via ShowWindow."""
         mock_user32 = create_mock_user32(hwnd=101)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
 
         resolver.resize_window(101, 800, 600)
         mock_user32.ShowWindow.assert_not_called()
@@ -272,7 +279,7 @@ class TestNativeObservationGetWindowRect(unittest.TestCase):
     def test_native_observation_reads_actual_dimensions(self):
         """_build_window_info must query GetWindowRect and populate x, y, width, height."""
         mock_user32 = create_mock_user32(hwnd=101, x=150, y=75, width=900, height=700)
-        resolver = WindowsApiResolver(user32=mock_user32)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32())
 
         info = resolver.get_window_by_hwnd(101)
         self.assertIsNotNone(info)
@@ -285,7 +292,7 @@ class TestNativeObservationGetWindowRect(unittest.TestCase):
         """When GetWindowRect fails, dimensions must safely fall back to None."""
         mock_user32 = create_mock_user32(hwnd=101)
         mock_user32.GetWindowRect.side_effect = lambda h, ptr: 0
-        resolver = WindowsApiResolver(user32=mock_user32)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32())
 
         info = resolver.get_window_by_hwnd(101)
         self.assertIsNotNone(info)
@@ -296,7 +303,7 @@ class TestNativeObservationGetWindowRect(unittest.TestCase):
         """Observer must report actual observed dimensions, never mirroring requested dimensions."""
         # Initial window is 640x480
         mock_user32 = create_mock_user32(hwnd=101, width=640, height=480)
-        resolver = WindowsApiResolver(user32=mock_user32)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32())
         observer = Observer(window_resolver=resolver, timeout_seconds=0.05, poll_interval=0.01)
 
         # Expected requested dimensions are 1200x800
@@ -333,7 +340,7 @@ class TestNativeResizeTargetIntegrity(unittest.TestCase):
             return True
         mock_user32.EnumWindows.side_effect = fake_enum
 
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         action = WindowResizeAction(target="Notepad", width=800, height=600, window_resolver=resolver)
 
         valid, msg = action.validate()
@@ -348,8 +355,8 @@ class TestNativeResizeTargetIntegrity(unittest.TestCase):
     def test_target_disappears_before_dispatch(self):
         """Target destroyed between validation and dispatch must fail closed."""
         mock_user32 = create_mock_user32(hwnd=101, title="App")
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
-        action = WindowResizeAction(target="App", width=800, height=600, window_resolver=resolver)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
+        action = WindowResizeAction(target="App", width=800, height=600, window_resolver=resolver, match_mode="title")
 
         valid, _ = action.validate()
         self.assertTrue(valid)
@@ -366,8 +373,8 @@ class TestNativeResizeTargetIntegrity(unittest.TestCase):
     def test_target_pid_identity_change_detected(self):
         """If window PID changes between preflight and dispatch, refuse execution."""
         mock_user32 = create_mock_user32(hwnd=101, title="App", pid=1000)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
-        action = WindowResizeAction(target="App", width=800, height=600, window_resolver=resolver)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
+        action = WindowResizeAction(target="App", width=800, height=600, window_resolver=resolver, match_mode="title")
 
         valid, _ = action.validate()
         self.assertTrue(valid)
@@ -388,7 +395,7 @@ class TestNativeResizeVerification(unittest.TestCase):
     def test_successful_resize_verified(self):
         """When native resize succeeds and new dimensions are observed, verification succeeds."""
         mock_user32 = create_mock_user32(hwnd=101, width=800, height=600)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.05)
         verifier = Verifier()
 
@@ -406,7 +413,7 @@ class TestNativeResizeVerification(unittest.TestCase):
     def test_wrong_width_fails_verification(self):
         """When observed width differs from requested width, verification fails."""
         mock_user32 = create_mock_user32(hwnd=101, width=750, height=600)  # width is 750, requested 800
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.05)
         verifier = Verifier()
 
@@ -425,7 +432,7 @@ class TestNativeResizeVerification(unittest.TestCase):
     def test_wrong_height_fails_verification(self):
         """When observed height differs from requested height, verification fails."""
         mock_user32 = create_mock_user32(hwnd=101, width=800, height=550)  # height is 550, requested 600
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.05)
         verifier = Verifier()
 
@@ -444,7 +451,7 @@ class TestNativeResizeVerification(unittest.TestCase):
         """When SetWindowPos returns 1 but dimensions remain unchanged, verification detects no-op."""
         # Initial dimensions 400x300, requested 800x600, but native window remained 400x300
         mock_user32 = create_mock_user32(hwnd=101, width=400, height=300)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.05)
         verifier = Verifier()
 
@@ -461,7 +468,7 @@ class TestNativeResizeVerification(unittest.TestCase):
     def test_observer_unavailable_fails_verification(self):
         """When window telemetry is unavailable, verification reports NOT_VERIFIED and verified=False."""
         verifier = Verifier()
-        action = WindowResizeAction(target="101", width=800, height=600, window_resolver=WindowsApiResolver(user32=create_mock_user32()))
+        action = WindowResizeAction(target="101", width=800, height=600, window_resolver=WindowsApiResolver(user32=create_mock_user32(), kernel32=create_mock_kernel32()))
         expected = action.get_expected_state()
         result = verifier.verify(expected, {"window": {"telemetry_available": False}}, "WindowResize")
         self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
@@ -489,7 +496,7 @@ class TestNativeResizeVerification(unittest.TestCase):
             return 0
 
         mock_user32.GetWindowRect.side_effect = delayed_get_window_rect
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.5, poll_interval=0.02)
         verifier = Verifier()
 
@@ -511,7 +518,7 @@ class TestNativeResizePipelineIntegration(unittest.TestCase):
     def test_full_pipeline_with_windows_api_resolver_enabled(self):
         """ExecutionEngine end-to-end resize with WindowsApiResolver(allow_resize=True)."""
         mock_user32 = create_mock_user32(hwnd=101, title="Editor", width=800, height=600)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=True)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=True)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.1)
         verifier = Verifier()
         engine = ExecutionEngine(
@@ -521,7 +528,7 @@ class TestNativeResizePipelineIntegration(unittest.TestCase):
             allow_resize=True,
         )
 
-        action = WindowResizeAction(target="Editor", width=800, height=600, window_resolver=resolver)
+        action = WindowResizeAction(target="Editor", width=800, height=600, window_resolver=resolver, match_mode="title")
         plan = Plan(intent=Intent(goal="RESIZE_WINDOW", entities={"target": "Editor", "width": 800, "height": 600}))
         plan.actions = [action]
 
@@ -533,7 +540,7 @@ class TestNativeResizePipelineIntegration(unittest.TestCase):
     def test_full_pipeline_with_windows_api_resolver_disabled(self):
         """ExecutionEngine end-to-end resize fails closed when allow_resize=False."""
         mock_user32 = create_mock_user32(hwnd=101, title="Editor", width=800, height=600)
-        resolver = WindowsApiResolver(user32=mock_user32, allow_resize=False)
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=create_mock_kernel32(), allow_resize=False)
         observer = Observer(window_resolver=resolver, timeout_seconds=0.1)
         verifier = Verifier()
         engine = ExecutionEngine(
@@ -543,7 +550,7 @@ class TestNativeResizePipelineIntegration(unittest.TestCase):
             allow_resize=True,
         )
 
-        action = WindowResizeAction(target="Editor", width=800, height=600, window_resolver=resolver)
+        action = WindowResizeAction(target="Editor", width=800, height=600, window_resolver=resolver, match_mode="title")
         plan = Plan(intent=Intent(goal="RESIZE_WINDOW", entities={"target": "Editor", "width": 800, "height": 600}))
         plan.actions = [action]
 

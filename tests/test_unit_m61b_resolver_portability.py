@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 from action_registry import ActionRegistry
 from actions import FileOpenAction, WebOpenAction
+from app_resolver import AppResolver
 from executor import Executor
 from file_resolver import FileResolver
 from models import Intent
@@ -102,11 +103,18 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
     @patch("executor.subprocess.Popen", side_effect=FileNotFoundError("Not found"))
     def test_execute_app_shell_metacharacter_input_passed_as_literal_not_shell(self, mock_popen):
         executor = Executor()
-        cmd = "notepad.exe & calc.exe"
-        ok, _ = executor.execute_app(cmd)
+        # Bare unfound metacharacter string fails closed without falling back to Popen([bare_name])
+        bare_cmd = "notepad.exe & calc.exe"
+        with patch("executor.shutil.which", return_value=None):
+            ok_bare, _ = executor.execute_app(bare_cmd)
+        self.assertFalse(ok_bare)
+        mock_popen.assert_not_called()
 
+        # Trusted resolved/qualified path with metacharacters is passed as literal argv with shell=False
+        trusted_cmd = r"C:\Program Files\My App\notepad & calc.exe"
+        ok, _ = executor.execute_app(trusted_cmd)
         self.assertFalse(ok)
-        mock_popen.assert_called_once_with([cmd], shell=False)
+        mock_popen.assert_called_once_with([trusted_cmd], shell=False)
 
 
 class TestFileResolverPortabilityAndAmbiguity(unittest.TestCase):
@@ -180,7 +188,16 @@ class TestFileResolverPortabilityAndAmbiguity(unittest.TestCase):
 
             # 4. ActionRegistry / Planner for OPEN_TARGET also fails closed instead of taking results[0]
             registry = ActionRegistry()
-            planner = Planner(file_resolver=resolver, action_registry=registry)
+            herm_app_res = AppResolver(
+                trusted_roots=(tmp_home,),
+                app_index={},
+                start_menu_roots=[],
+                install_roots=[],
+                path_dirs=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
+            planner = Planner(app_resolver=herm_app_res, file_resolver=resolver, action_registry=registry)
             plan = planner.create_plan(Intent(goal="OPEN_TARGET", entities={"target": "quarterly_report.txt"}))
             self.assertFalse(plan.is_valid)
             self.assertIn("Ambiguous file reference", plan.validation_error)

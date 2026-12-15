@@ -3,8 +3,11 @@ Unit tests for ARC PlanValidator component - Milestone 2A
 """
 
 import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch
+from app_resolver import AppResolver
 from models import Intent, Plan, ExecutionStatus, FailureCategory, RiskLevel
 from actions import Action, AppLaunchAction, AppCloseAction
 from action_registry import ActionRegistry
@@ -29,12 +32,25 @@ class DummyUnregisteredAction(Action):
 class TestUnitPlanValidator(unittest.TestCase):
 
     def setUp(self):
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_pv_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        with open(os.path.join(tmp_dir, "notepad.exe"), "wb") as f:
+            f.write(b"MZ")
+        self.app_resolver = AppResolver(
+            trusted_roots=(tmp_dir,),
+            app_index={"notepad": os.path.join(tmp_dir, "notepad.exe")},
+            start_menu_roots=[],
+            install_roots=[],
+            path_dirs=[],
+            uwp_index={},
+            enable_execution_alias=False,
+        )
         self.registry = ActionRegistry()
         self.validator = PlanValidator(action_registry=self.registry)
 
     def test_valid_plan_preflight_passes(self):
         intent = Intent(goal="OPEN_APP", entities={"target_app": "notepad"})
-        action = AppLaunchAction(app_name="notepad")
+        action = AppLaunchAction(app_name="notepad", app_resolver=self.app_resolver)
         plan = Plan(intent=intent, actions=[action])
 
         valid, msg, status, category = self.validator.validate_plan(plan)
@@ -56,7 +72,7 @@ class TestUnitPlanValidator(unittest.TestCase):
     def test_missing_schema_param_plan_rejected(self):
         intent = Intent(goal="OPEN_APP")
         # AppLaunchAction missing required app_name parameter
-        action = AppLaunchAction(app_name="")
+        action = AppLaunchAction(app_name="", app_resolver=self.app_resolver)
         plan = Plan(intent=intent, actions=[action])
 
         valid, msg, status, category = self.validator.validate_plan(plan)

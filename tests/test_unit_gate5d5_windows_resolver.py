@@ -99,7 +99,10 @@ class TestWindowsApiResolverInterface(unittest.TestCase):
             return True
         mock_user32.EnumWindows.side_effect = fake_enum
 
-        resolver = WindowsApiResolver(user32=mock_user32)
+        mock_kernel32 = MagicMock()
+        mock_kernel32.OpenProcess.return_value = 0
+
+        resolver = WindowsApiResolver(user32=mock_user32, kernel32=mock_kernel32)
 
         action_focus = WindowFocusAction(target="101", window_resolver=resolver)
         succ, msg, data = action_focus.execute()
@@ -138,8 +141,10 @@ class TestWindowsApiResolverControlledQueries(unittest.TestCase):
         self.mock_user32.GetWindowTextW.side_effect = lambda h, buf, l: setattr(buf, "value", f"Window-{h}")
         self.mock_user32.GetClassNameW.side_effect = lambda h, buf, l: setattr(buf, "value", "SampleClass")
         self.mock_user32.GetForegroundWindow.return_value = 100
+        self.mock_kernel32 = MagicMock()
+        self.mock_kernel32.OpenProcess.return_value = 0
 
-        self.resolver = WindowsApiResolver(user32=self.mock_user32)
+        self.resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
 
     def test_controlled_enumeration(self):
         def fake_enum(cb, lparam):
@@ -319,8 +324,10 @@ class TestObserverAndVerifierWithWindowsResolver(unittest.TestCase):
         self.mock_user32.GetWindowTextW.side_effect = lambda h, buf, l: setattr(buf, "value", "Notepad")
         self.mock_user32.GetClassNameW.side_effect = lambda h, buf, l: setattr(buf, "value", "Notepad")
         self.mock_user32.GetForegroundWindow.return_value = 101
+        self.mock_kernel32 = MagicMock()
+        self.mock_kernel32.OpenProcess.return_value = 0
 
-        self.resolver = WindowsApiResolver(user32=self.mock_user32)
+        self.resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32)
 
     def test_observer_with_windows_resolver_queries_state(self):
         observer = Observer(window_resolver=self.resolver)

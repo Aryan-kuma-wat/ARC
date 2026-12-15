@@ -622,6 +622,8 @@ class ActionRegistry:
         app_cls = app_closer
         exec_dep = executor
 
+        intent_match_mode = "title" if getattr(intent, "match_mode", "process") == "title" else "process"
+
         if goal == "OPEN_APP":
             app_name = entities.get("target_app") or entities.get("target") or ""
             return [AppLaunchAction(app_name=app_name, app_resolver=app_res, executor=exec_dep, app_closer=app_cls)]
@@ -647,7 +649,7 @@ class ActionRegistry:
             raw_app = entities.get("target_app") or entities.get("target")
             if self._is_registry_unsafe_tab_or_placeholder(raw_app, is_app_close=True):
                 return []
-            ok_app, _ = validate_app_close_target(raw_app)
+            ok_app, _ = validate_app_close_target(raw_app, closer=app_cls)
             if not ok_app:
                 return []
             app_name = raw_app.strip()
@@ -680,12 +682,12 @@ class ActionRegistry:
         elif goal in ["FOCUS_WINDOW", "SWITCH_TO_WINDOW", "ACTIVATE_WINDOW"]:
             target = entities.get("target") or entities.get("target_app") or ""
             fg_id = getattr(intent, "_foreground_binding", None)
-            return [WindowFocusAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+            return [WindowFocusAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id, match_mode=intent_match_mode)]
 
         elif goal == "MINIMIZE_WINDOW":
             target = entities.get("target") or entities.get("target_app") or ""
             fg_id = getattr(intent, "_foreground_binding", None)
-            return [WindowMinimizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+            return [WindowMinimizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id, match_mode=intent_match_mode)]
 
         elif goal == "MINIMIZE":
             target = (entities.get("target") or entities.get("target_app") or "").strip()
@@ -693,12 +695,12 @@ class ActionRegistry:
                 # Bare MINIMIZE terminal intent has no registered executable capability
                 return []
             fg_id = getattr(intent, "_foreground_binding", None)
-            return [WindowMinimizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+            return [WindowMinimizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id, match_mode=intent_match_mode)]
 
         elif goal == "MAXIMIZE_WINDOW":
             target = entities.get("target") or entities.get("target_app") or ""
             fg_id = getattr(intent, "_foreground_binding", None)
-            return [WindowMaximizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+            return [WindowMaximizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id, match_mode=intent_match_mode)]
 
         elif goal == "MAXIMIZE":
             target = (entities.get("target") or entities.get("target_app") or "").strip()
@@ -706,7 +708,7 @@ class ActionRegistry:
                 # Bare MAXIMIZE terminal intent has no registered executable capability
                 return []
             fg_id = getattr(intent, "_foreground_binding", None)
-            return [WindowMaximizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+            return [WindowMaximizeAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id, match_mode=intent_match_mode)]
 
         elif goal in ["SAVE_FILE", "NEW_TAB", "COPY", "PASTE", "UNDO", "REDO", "NEGATED", "UNKNOWN"]:
             return []
@@ -714,7 +716,7 @@ class ActionRegistry:
         elif goal in ["RESTORE_WINDOW", "RESTORE"]:
             target = entities.get("target") or entities.get("target_app") or ""
             fg_id = getattr(intent, "_foreground_binding", None)
-            return [WindowRestoreAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+            return [WindowRestoreAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id, match_mode=intent_match_mode)]
 
         elif goal in ["CLOSE_WINDOW", "WINDOW_CLOSE"]:
             target = entities.get("target") or entities.get("target_app") or ""
@@ -728,20 +730,20 @@ class ActionRegistry:
             ok_win, _ = validate_window_close_target(target, fg_id)
             if not ok_win:
                 return []
-            return [WindowCloseAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id)]
+            return [WindowCloseAction(target=target, window_resolver=window_resolver, foreground_identity=fg_id, match_mode=intent_match_mode)]
 
         elif goal in ["MOVE_WINDOW", "WINDOW_MOVE"]:
             target = entities.get("target") or entities.get("target_app") or ""
             x = entities.get("x")
             y = entities.get("y")
             fg_id = getattr(intent, "_foreground_binding", None)
-            return [WindowMoveAction(target=target, x=x, y=y, window_resolver=window_resolver, foreground_identity=fg_id)]
+            return [WindowMoveAction(target=target, x=x, y=y, window_resolver=window_resolver, foreground_identity=fg_id, match_mode=intent_match_mode)]
 
         elif goal in ["RESIZE_WINDOW", "WINDOW_RESIZE"]:
             target = entities.get("target") or entities.get("target_app") or ""
             width = entities.get("width")
             height = entities.get("height")
             fg_id = getattr(intent, "_foreground_binding", None)
-            return [WindowResizeAction(target=target, width=width, height=height, window_resolver=window_resolver, foreground_identity=fg_id)]
+            return [WindowResizeAction(target=target, width=width, height=height, window_resolver=window_resolver, foreground_identity=fg_id, match_mode=intent_match_mode)]
 
         return []

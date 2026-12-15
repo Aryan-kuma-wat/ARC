@@ -43,14 +43,42 @@ Verifies:
 
 import json
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 from io import StringIO
 from typing import Dict, Any
 from unittest.mock import patch, MagicMock
 
 import arc
+from app_resolver import AppResolver
 from arc_engine import ArcEngine, DefaultEngineTransport
+
+
+def _attach_hermetic_apps(testcase: unittest.TestCase, engine: ArcEngine) -> ArcEngine:
+    tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_eli_")
+    testcase.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+    for name in ("notepad.exe", "calc.exe", "chrome.exe"):
+        with open(os.path.join(tmp_dir, name), "wb") as f:
+            f.write(b"MZ")
+    resolver = AppResolver(
+        trusted_roots=(tmp_dir,),
+        app_index={
+            "notepad": os.path.join(tmp_dir, "notepad.exe"),
+            "calc": os.path.join(tmp_dir, "calc.exe"),
+            "calculator": os.path.join(tmp_dir, "calc.exe"),
+            "chrome": os.path.join(tmp_dir, "chrome.exe"),
+        },
+        start_menu_roots=[],
+        install_roots=[],
+        path_dirs=[],
+        uwp_index={},
+        enable_execution_alias=False,
+    )
+    engine.app_resolver = resolver
+    engine.planner.app_resolver = resolver
+    return engine
 from models import (
     Context, ExecutionStatus, FailureCategory, ProposalStatus,
     ResolutionStatus, VerificationResult, StepExecutionResult, Intent
@@ -183,7 +211,7 @@ class TestEngineExecutionAndProposalHandoff(unittest.TestCase):
     def setUp(self):
         self.mock_http_transport = MagicMock(spec=GeminiHttpTransport)
         self.live_reasoner = GeminiReasoner(transport=self.mock_http_transport)
-        self.engine = ArcEngine(reasoner=self.live_reasoner, live=True)
+        self.engine = _attach_hermetic_apps(self, ArcEngine(reasoner=self.live_reasoner, live=True))
         self.engine.state = ArcEngine.STATE_ACTIVE
 
     @patch("executor.Executor.execute_app")
@@ -232,7 +260,7 @@ class TestEngineExecutionAndProposalHandoff(unittest.TestCase):
 
     def test_14_offline_abstract_goal_follows_deterministic_limitations(self):
         """In offline mode, unknown abstract goals fail with UNSUPPORTED; known goals succeed."""
-        offline_engine = ArcEngine(live=False)
+        offline_engine = _attach_hermetic_apps(self, ArcEngine(live=False))
         offline_engine.state = ArcEngine.STATE_ACTIVE
 
         # Unknown abstract goal fails with deterministic help message
@@ -281,7 +309,7 @@ class TestFailureHandlingFailClosed(unittest.TestCase):
     def setUp(self):
         self.mock_http_transport = MagicMock(spec=GeminiHttpTransport)
         self.live_reasoner = GeminiReasoner(transport=self.mock_http_transport)
-        self.engine = ArcEngine(reasoner=self.live_reasoner, live=True)
+        self.engine = _attach_hermetic_apps(self, ArcEngine(reasoner=self.live_reasoner, live=True))
         self.engine.state = ArcEngine.STATE_ACTIVE
 
     @patch("executor.Executor.execute_app")
@@ -431,7 +459,7 @@ class TestMultiActionAndSafetyInvariants(unittest.TestCase):
     """Verifies whole-chain preflight, partial execution halts, and strict safety invariants."""
 
     def setUp(self):
-        self.engine = ArcEngine(live=False)
+        self.engine = _attach_hermetic_apps(self, ArcEngine(live=False))
         self.engine.state = ArcEngine.STATE_ACTIVE
 
     @patch("executor.Executor.execute_app")

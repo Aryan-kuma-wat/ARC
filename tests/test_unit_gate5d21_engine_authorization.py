@@ -68,6 +68,7 @@ class BaseGate5D21Fixture(unittest.TestCase):
             pid=2001,
             title="Test Notepad",
             class_name="Notepad",
+            process_name="notepad.exe",
             is_visible=True,
             is_responsive=True,
             display_state=WindowDisplayState.NORMAL,

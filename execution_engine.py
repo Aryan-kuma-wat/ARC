@@ -27,6 +27,7 @@ from actions import (
     WindowCloseAction,
     WindowMoveAction,
     WindowResizeAction,
+    is_positional_or_relational_window_target,
     is_raw_numeric_window_target,
     is_tab_reference_text,
     validate_app_close_target,
@@ -643,7 +644,7 @@ class ExecutionEngine:
                 return False, "Application close target was modified after construction."
             if self._is_engine_tab_target(app_name):
                 return False, f"Unsupported tab close target '{app_name}'. ARC cannot address or close individual browser tabs."
-            ok_app_tgt, app_tgt_msg = validate_app_close_target(app_name)
+            ok_app_tgt, app_tgt_msg = validate_app_close_target(app_name, closer=getattr(action, "app_closer", None))
             if not ok_app_tgt:
                 return False, app_tgt_msg
 
@@ -653,6 +654,10 @@ class ExecutionEngine:
                 return False, f"Missing required target for window action '{act_name}'."
             if hasattr(action, "_constructed_target") and target != action._constructed_target:
                 return False, f"Window target for '{act_name}' was modified after construction."
+            c_mode = getattr(action, "_constructed_match_mode", "process")
+            cur_mode = getattr(action, "_match_mode", "process")
+            if c_mode not in ("process", "title") or cur_mode != c_mode:
+                return False, f"Window match_mode for '{act_name}' was modified or invalid."
             if self._is_engine_tab_target(target):
                 return False, f"Unsupported tab target '{target}' for window action '{act_name}'."
 
@@ -670,10 +675,15 @@ class ExecutionEngine:
                     t_norm = re.sub(r"\s+", " ", target.strip())
                     if not t_norm.isdigit() or int(t_norm) != fg_id.hwnd:
                         return False, f"Target '{t_norm}' does not match bound foreground HWND {fg_id.hwnd}."
-            elif is_raw_numeric_window_target(target) and isinstance(action, WindowCloseAction):
-                return False, (
-                    f"Invalid window close target '{target}': raw numeric HWNDs/PIDs require a validated resolved window binding."
-                )
+            else:
+                if is_positional_or_relational_window_target(target):
+                    return False, (
+                        f"Invalid window target '{target}' for '{act_name}': positional or relational words are never valid window targets."
+                    )
+                if is_raw_numeric_window_target(target) and isinstance(action, WindowCloseAction):
+                    return False, (
+                        f"Invalid window close target '{target}': raw numeric HWNDs/PIDs require a validated resolved window binding."
+                    )
 
             if isinstance(action, WindowCloseAction):
                 ok_win_tgt, win_tgt_msg = validate_window_close_target(target, fg_id)
