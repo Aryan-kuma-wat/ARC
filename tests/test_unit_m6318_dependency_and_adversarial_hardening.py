@@ -596,6 +596,8 @@ class TestM6318ExecutablePathAndIdentity(unittest.TestCase):
         # Configurable trusted roots allow controlled fixture paths cleanly
         with tempfile.TemporaryDirectory() as tmpdir:
             custom_browser = os.path.join(tmpdir, "custom_browser.exe")
+            with open(custom_browser, "wb") as f:
+                f.write(b"MZ")
             ex_custom = Executor(trusted_roots=(tmpdir,))
             ok_c, msg_c = ex_custom.execute_website("https://example.org", custom_browser)
             self.assertTrue(ok_c, msg_c)

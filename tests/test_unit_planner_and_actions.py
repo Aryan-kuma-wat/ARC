@@ -3,6 +3,9 @@ Unit Tests for Planner and Action abstractions - Milestone 1A
 Tests Plan creation, Action validation, and RiskLevel assignments using mocks.
 """
 
+import os
+import shutil
+import tempfile
 import unittest
 from unittest.mock import MagicMock
 from models import Intent, Plan, RiskLevel, ExecutionResult, ExecutionStatus
@@ -14,11 +17,18 @@ class TestUnitPlannerAndActions(unittest.TestCase):
     """Unit tests for Planner, Action validation, and data model consistency"""
 
     def setUp(self):
+        tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_pa_")
+        self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
+        dummy_exe = os.path.join(tmp_dir, "test.exe")
+        with open(dummy_exe, "wb") as f:
+            f.write(b"MZ")
+
         self.mock_app_resolver = MagicMock()
         self.mock_file_resolver = MagicMock()
         self.mock_web_resolver = MagicMock()
-        
-        self.mock_app_resolver.resolve.return_value = "C:\\Program Files\\TestApp\\test.exe"
+
+        self.mock_app_resolver._trusted_roots = (tmp_dir,)
+        self.mock_app_resolver.resolve.return_value = dummy_exe
         self.mock_app_resolver.is_known_app_or_browser.return_value = True
         
         self.planner = Planner(

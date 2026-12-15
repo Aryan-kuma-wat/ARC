@@ -19,6 +19,7 @@ class TestIntegrationPipeline(unittest.TestCase):
 
     def setUp(self):
         tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_pipe_")
+        self._tmp_dir = tmp_dir
         self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
         for name in ("notepad.exe", "calc.exe", "chrome.exe", "WINWORD.EXE"):
             with open(os.path.join(tmp_dir, name), "wb") as f:
@@ -48,7 +49,7 @@ class TestIntegrationPipeline(unittest.TestCase):
     @patch("app_resolver.AppResolver.resolve")
     def test_open_chrome_pipeline(self, mock_resolve, mock_exec_app, mock_obs_proc):
         """Test 'open chrome' pipeline execution"""
-        mock_resolve.return_value = "C:\\Program Files\\Google\\Chrome\\chrome.exe"
+        mock_resolve.return_value = os.path.join(self._tmp_dir, "chrome.exe")
         mock_exec_app.return_value = (True, "Launched application")
 
         result = self.engine.process_command_to_result("open chrome")
