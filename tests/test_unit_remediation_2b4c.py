@@ -453,7 +453,7 @@ class TestBrowserContextContinuityRemediation(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True), \
              patch("executor.Executor.execute_app", return_value=(True, "Opening Chrome...")), \
              patch.object(engine.execution_engine.observer, "is_process_running", return_value=True), \
-             patch.object(engine.execution_engine.observer, "observe_state", return_value={"telemetry_available": True, "process_running": True, "process_checked": "chrome.exe", "timed_out": False}), \
+             patch.object(engine.execution_engine.observer, "observe_state", return_value={"telemetry_available": True, "process_running": True, "process_checked": "chrome.exe", "timed_out": False, "app_launch_outcome": {"process_telemetry_available": True, "new_pid": True, "new_pids": [9001]}}), \
              patch.object(engine.app_resolver, "resolve", return_value="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"):
             res = engine.process_command_to_result("open Chrome")
             self.assertTrue(res.success)
@@ -501,7 +501,7 @@ class TestBrowserContextContinuityRemediation(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True), \
              patch("executor.Executor.execute_app", return_value=(True, "Opened")), \
              patch.object(engine.execution_engine.observer, "is_process_running", return_value=True), \
-             patch.object(engine.execution_engine.observer, "observe_state", return_value={"telemetry_available": True, "process_running": True, "timed_out": False}):
+             patch.object(engine.execution_engine.observer, "observe_state", return_value={"telemetry_available": True, "process_running": True, "timed_out": False, "app_launch_outcome": {"process_telemetry_available": True, "new_pid": True, "new_pids": [9001]}}):
             
             # 1. Open Chrome
             with patch.object(engine.app_resolver, "resolve", return_value="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"):
