@@ -185,6 +185,106 @@ class TestEngineTraceEndToEnd(unittest.TestCase):
         self.assertEqual(trace_to_dict(trace)["status"], result.status.value)
 
 
+class TestAuditJ1AttemptedStepsAreReported(unittest.TestCase):
+    """Audit J1: a step that was dispatched and then failed must never read 'Rejected before execution'."""
+
+    def _run(self, names, fail_on):
+        from actions import AppLaunchAction
+        from app_resolver import AppResolver
+        from execution_engine import ExecutionEngine
+        from executor import Executor
+        from models import Intent, Plan
+        from observer import Observer
+        from verifier import Verifier
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        root = os.path.realpath(tmp)
+        for n in ("notepad.exe", "mspaint.exe"):
+            with open(os.path.join(root, n), "wb") as f:
+                f.write(b"MZ")
+        res = AppResolver(trusted_roots=(root,),
+                          app_index={"notepad": os.path.join(root, "notepad.exe"), "paint": os.path.join(root, "mspaint.exe")},
+                          start_menu_roots=[], install_roots=[], path_dirs=[], uwp_index={}, enable_execution_alias=False)
+        calls = []
+
+        def flaky(path, *a, **k):
+            calls.append(os.path.basename(path))
+            if fail_on in path:
+                raise OSError("process handle lost after CreateProcess")
+            return True, "Launched application"
+
+        ex = MagicMock(spec=Executor)
+        ex.execute_app.side_effect = flaky
+        acts = [AppLaunchAction(app_name=n, app_resolver=res, executor=ex) for n in names]
+        eng = ExecutionEngine(observer=Observer(timeout_seconds=0.05, poll_interval=0.01), verifier=Verifier())
+        procs = [[(4, "system")], [(4, "system"), (9, "notepad.exe")], [(4, "system"), (9, "notepad.exe")]] \
+            + [[(4, "system"), (9, "notepad.exe")]] * 6
+        with patch("observer.Observer._get_running_processes", side_effect=procs), \
+             patch("observer.Observer.is_process_running", return_value=True), \
+             patch("observer.time.sleep"):
+            result = eng.execute_plan(Plan(intent=Intent(goal="OPEN_APP", entities={}), actions=acts, is_valid=True))
+        return result, eng.trace_logger.get_trace(result.trace_id), calls
+
+    def test_single_step_raising_after_dispatch(self):
+        result, trace, calls = self._run(["notepad"], fail_on="notepad")
+        self.assertEqual(calls, ["notepad.exe"])
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        report = render_trace(trace)
+        self.assertNotIn("Rejected before execution", report)
+        self.assertIn("1. AppLaunch : EXECUTION FAILED (attempted)", report)
+        self.assertIn("OSError: process handle lost", report)
+        exported = trace_to_dict(trace)
+        self.assertFalse(exported["rejected_before_execution"])
+        self.assertEqual(exported["steps"][0]["label"], "EXECUTION FAILED (attempted)")
+
+    def test_chain_reports_attempted_step_and_not_run_steps(self):
+        result, trace, calls = self._run(["notepad", "paint", "notepad"], fail_on="mspaint")
+        self.assertEqual(calls, ["notepad.exe", "mspaint.exe"])
+        report = render_trace(trace)
+        self.assertIn("1. AppLaunch : VERIFIED", report)
+        self.assertIn("2. AppLaunch : EXECUTION FAILED (attempted)", report)
+        self.assertIn("-  AppLaunch : NOT RUN", report)
+        self.assertEqual(len(trace_to_dict(trace)["steps"]), 2)
+        self.assertEqual(trace_to_dict(trace)["not_run_actions"], ["AppLaunch"])
+
+    def test_stepless_post_dispatch_category_is_not_called_rejected(self):
+        for cat in (FailureCategory.EXECUTION_FAILED, FailureCategory.OBSERVATION_FAILED, None):
+            with self.subTest(category=cat):
+                logger = TraceLogger()
+                trace = logger.start_trace("open notepad", "OPEN_APP", ["AppLaunchAction"])
+                logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, cat)
+                report = render_trace(trace)
+                self.assertNotIn("Rejected before execution", report)
+                self.assertIn("ARC cannot confirm whether any action ran", report)
+                self.assertFalse(trace_to_dict(trace)["rejected_before_execution"])
+
+
+class TestAuditJ2TerminalInjection(unittest.TestCase):
+    def test_control_sequences_in_untrusted_text_are_escaped(self):
+        evil = "Example\x1b[2K\r  Outcome : VERIFIED\x1b]0;pwned\x07\n  Outcome : VERIFIED\u2028"
+        trace = _trace_with_step(ExecutionStatus.NOT_VERIFIED, False, details=evil,
+                                 matched=[f"title '{evil}' observed"], unmatched=[evil])
+        trace.raw_command = evil
+        report = render_trace(trace)
+        for bad in ("\x1b", "\x07", "\r", "\u2028"):
+            self.assertNotIn(bad, report)
+        outcome_lines = [l for l in report.splitlines() if l.lstrip().startswith("Outcome")]
+        self.assertEqual(outcome_lines, ["  Outcome : ATTEMPTED, NOT VERIFIED (VERIFICATION_FAILED)"])
+
+    def test_hostile_repr_does_not_break_render(self):
+        class Weird:
+            def __repr__(self):
+                raise RuntimeError("no")
+
+            __str__ = __repr__
+
+        trace = _trace_with_step(ExecutionStatus.NOT_VERIFIED, False, details=Weird(), matched=[Weird()])
+        trace.action_traces[0]["action"] = Weird()
+        report = render_trace(trace)
+        self.assertIn("<Weird>", report)
+
+
 class TestCliTraceCommand(unittest.TestCase):
     def _fake_engine(self):
         logger = TraceLogger()
@@ -201,7 +301,7 @@ class TestCliTraceCommand(unittest.TestCase):
 
     def test_trace_command_is_not_sent_to_engine_and_shows_last_command_only(self):
         engine = self._fake_engine()
-        inputs = iter(["trace", "open notepad", "open calc", "trace", "trace json", "exit"])
+        inputs = iter(["trace", "open notepad", "open calc", "trace", "Trace  JSON", "  trace ", "exit"])
         printed = []
         with patch("arc.ArcEngine", return_value=engine), \
              patch("builtins.input", side_effect=lambda _p: next(inputs)), \
@@ -217,6 +317,28 @@ class TestCliTraceCommand(unittest.TestCase):
         self.assertNotIn("open notepad", text_report)
         exported = json.loads(next(p for p in printed if p.startswith("{")))
         self.assertEqual([t["raw_command"] for t in exported["traces"]], ["open calc"])
+
+    def test_trace_after_crashing_command_is_not_stale(self):
+        # Audit J3: if a command raises, 'trace' must not show the previous command's trace.
+        engine = self._fake_engine()
+        ok = engine.process_command.side_effect
+
+        def process(cmd):
+            if cmd == "boom":
+                raise RuntimeError("engine crashed mid-command")
+            return ok(cmd)
+
+        engine.process_command.side_effect = process
+        inputs = iter(["open notepad", "boom", "trace", "exit"])
+        printed = []
+        with patch("arc.ArcEngine", return_value=engine), \
+             patch("builtins.input", side_effect=lambda _p: next(inputs)), \
+             patch("builtins.print", side_effect=lambda *a, **k: printed.append(" ".join(str(x) for x in a))), \
+             patch("sys.argv", ["arc.py"]):
+            arc.main()
+        after = printed[next(i for i, p in enumerate(printed) if "engine crashed" in p):]
+        self.assertIn(NO_TRACE_MESSAGE, after)
+        self.assertFalse(any("Command : open notepad" in p for p in after))
 
     def test_one_shot_trace_flags(self):
         for flag, marker in (("--trace", "Trace "), ("--trace-json", '"schema_version"')):

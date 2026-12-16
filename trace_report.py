@@ -6,8 +6,12 @@ Turns in-memory ``ExecutionTrace`` objects into a human-readable report and a JS
 Design rules:
   - Read-only: rendering never mutates a trace and performs no I/O.
   - Honest wording: only ``SUCCESS`` is ever shown as verified. ``NOT_VERIFIED`` reads as
-    "attempted, not verified", never as success. A trace with no recorded steps that ended in
-    FAILED/BLOCKED reads as rejected before execution (no action ran).
+    "attempted, not verified", never as success. "Rejected before execution" is shown only on a
+    positive pre-dispatch signal (no step recorded and a Phase-1 failure category); a dispatched
+    step that failed reads "EXECUTION FAILED (attempted)", and planned steps after a failure read
+    "NOT RUN".
+  - Terminal safety: every rendered string has control characters escaped, so untrusted text
+    (window titles, paths) cannot inject ANSI/OSC sequences or fake report lines.
   - Export is allowlist-based: only known trace fields are emitted, and step data is reduced to
     JSON primitives (str, int, float, bool, None, and lists/dicts of them). Anything else becomes
     a ``"<TypeName>"`` placeholder, so live objects (resolvers, handles, identities) never leak
@@ -19,7 +23,7 @@ import math
 import time
 from typing import Any, Dict, Iterable, List, Optional
 
-from models import ExecutionStatus, ExecutionTrace, VerificationResult
+from models import ExecutionStatus, ExecutionTrace, FailureCategory, VerificationResult
 
 TRACE_SCHEMA_VERSION = 1
 NO_TRACE_MESSAGE = (
@@ -44,6 +48,27 @@ def status_label(status: Any) -> str:
     if isinstance(status, ExecutionStatus):
         return STATUS_LABELS.get(status, "UNKNOWN")
     return "UNKNOWN"
+
+
+# Categories the engine only uses for a plan's first step BEFORE any dispatch (Phase 1 / revalidation).
+_PRE_DISPATCH_CATEGORIES = (FailureCategory.ACTION_VALIDATION_FAILED, FailureCategory.SAFETY_BLOCKED)
+
+
+def _clean(value: Any) -> str:
+    """Escape control characters (ANSI/OSC sequences, CR, newlines) so untrusted text such as a window
+    title cannot rewrite or spoof report lines in a terminal (audit J2)."""
+    try:
+        text = value if isinstance(value, str) else str(value)
+    except Exception:  # hostile __str__/__repr__ must not break a report
+        text = f"<{type(value).__name__}>"
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if code < 0x20 or 0x7F <= code <= 0x9F or code in (0x2028, 0x2029):
+            out.append(f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def _enum_value(value: Any) -> Optional[str]:
@@ -99,7 +124,33 @@ def _duration(trace: ExecutionTrace) -> Optional[float]:
 
 
 def _rejected_before_execution(trace: ExecutionTrace) -> bool:
-    return not trace.action_traces and trace.status in (ExecutionStatus.FAILED, ExecutionStatus.BLOCKED)
+    """True only on a positive pre-dispatch signal: no step recorded AND a pre-dispatch failure category.
+    Every dispatched step is recorded by the engine (audit J1), so any other step-less failure is reported
+    as unconfirmed, never as "no action ran"."""
+    return (
+        not trace.action_traces
+        and trace.status in (ExecutionStatus.FAILED, ExecutionStatus.BLOCKED)
+        and trace.failure_category in _PRE_DISPATCH_CATEGORIES
+    )
+
+
+def _step_label(trace: ExecutionTrace, index: int, verification: Optional[VerificationResult]) -> str:
+    if verification is not None:
+        return status_label(verification.status)
+    is_last = index == len(trace.action_traces) - 1
+    if is_last and trace.status == ExecutionStatus.BLOCKED:
+        return "BLOCKED (attempted)"
+    if is_last and trace.status == ExecutionStatus.FAILED:
+        return "EXECUTION FAILED (attempted)"
+    return "NO VERIFICATION RECORDED"
+
+
+def _not_run_actions(trace: ExecutionTrace) -> List[str]:
+    """Planned actions after the last recorded step of a trace that did not succeed. The engine stops at
+    the first failure, so these never ran."""
+    if trace.status == ExecutionStatus.SUCCESS or not trace.action_traces:
+        return []
+    return [str(a) for a in trace.plan_action_names[len(trace.action_traces):]]
 
 
 def trace_to_dict(trace: ExecutionTrace) -> Dict[str, Any]:
@@ -113,6 +164,7 @@ def trace_to_dict(trace: ExecutionTrace) -> Dict[str, Any]:
             "timestamp": _json_safe(step.get("timestamp")),
             "data": _json_safe(step.get("data")),
             "verification": _verification_to_dict(verification) if verification is not None else None,
+            "label": _step_label(trace, i, verification),
         })
     return {
         "schema_version": TRACE_SCHEMA_VERSION,
@@ -124,6 +176,7 @@ def trace_to_dict(trace: ExecutionTrace) -> Dict[str, Any]:
         "status_label": status_label(trace.status),
         "failure_category": _enum_value(trace.failure_category),
         "rejected_before_execution": _rejected_before_execution(trace),
+        "not_run_actions": _json_safe(_not_run_actions(trace)),
         "start_time": _json_safe(trace.start_time),
         "end_time": _json_safe(trace.end_time) if trace.end_time else None,
         "duration_seconds": _duration(trace),
@@ -139,13 +192,13 @@ def traces_to_export(traces: Iterable[ExecutionTrace]) -> Dict[str, Any]:
 
 def render_trace(trace: ExecutionTrace) -> str:
     """Human-readable, read-only report of one trace."""
-    lines = [f"Trace {trace.execution_id}"]
+    lines = [f"Trace {_clean(trace.execution_id)}"]
     if trace.raw_command:
-        lines.append(f"  Command : {trace.raw_command}")
+        lines.append(f"  Command : {_clean(trace.raw_command)}")
     if trace.intent_goal:
-        lines.append(f"  Intent  : {trace.intent_goal}")
+        lines.append(f"  Intent  : {_clean(trace.intent_goal)}")
     if trace.plan_action_names:
-        lines.append(f"  Plan    : {' -> '.join(str(a) for a in trace.plan_action_names)}")
+        lines.append(f"  Plan    : {' -> '.join(_clean(a) for a in trace.plan_action_names)}")
     outcome = status_label(trace.status)
     if trace.failure_category is not None:
         outcome += f" ({_enum_value(trace.failure_category)})"
@@ -157,22 +210,32 @@ def render_trace(trace: ExecutionTrace) -> str:
         lines.append("  Rejected before execution: no action ran.")
         return "\n".join(lines)
     if not trace.action_traces:
-        lines.append("  No steps recorded.")
+        if trace.status == ExecutionStatus.SUCCESS:
+            lines.append("  No steps recorded.")
+        else:
+            lines.append("  No step was recorded; ARC cannot confirm whether any action ran.")
         return "\n".join(lines)
     lines.append("  Steps:")
     for i, step in enumerate(trace.action_traces):
         verification = trace.verification_results[i] if i < len(trace.verification_results) else None
-        label = status_label(verification.status) if verification is not None else "NO VERIFICATION RECORDED"
-        lines.append(f"    {i + 1}. {step.get('action')} : {label}")
+        label = _step_label(trace, i, verification)
+        lines.append(f"    {i + 1}. {_clean(step.get('action'))} : {label}")
         if verification is not None:
             if verification.details:
-                lines.append(f"       {verification.details}")
+                lines.append(f"       {_clean(verification.details)}")
             if not verification.telemetry_available:
                 lines.append("       OS telemetry was unavailable.")
             for cond in verification.matched_conditions:
-                lines.append(f"       + {cond}")
+                lines.append(f"       + {_clean(cond)}")
             for cond in verification.unmatched_conditions:
-                lines.append(f"       - {cond}")
+                lines.append(f"       - {_clean(cond)}")
+        else:
+            data = step.get("data")
+            message = data.get("diagnostic") or data.get("message") if isinstance(data, dict) else None
+            if message:
+                lines.append(f"       {_clean(message)}")
+    for name in _not_run_actions(trace):
+        lines.append(f"    -  {_clean(name)} : NOT RUN")
     return "\n".join(lines)
 
 

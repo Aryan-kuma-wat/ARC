@@ -92,15 +92,19 @@ def main():
                 continue
 
             # Trace inspection is handled here and never reaches the engine
-            if command.lower() in TRACE_COMMANDS:
-                print(format_trace_output(last_traces, as_json=command.lower() == "trace json"))
+            normalized = " ".join(command.lower().split())
+            if normalized in TRACE_COMMANDS:
+                print(format_trace_output(last_traces, as_json=normalized == "trace json"))
                 print()
                 continue
 
             # Process command
             before = _trace_ids(engine)
-            result = engine.process_command(command)
-            last_traces = _traces_since(engine, before)
+            try:
+                result = engine.process_command(command)
+            finally:
+                # Audit J3: refresh even if the command raised, so 'trace' never shows a stale command.
+                last_traces = _traces_since(engine, before)
             
             # Print result
             print(result)
