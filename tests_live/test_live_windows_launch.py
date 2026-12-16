@@ -5,7 +5,8 @@ These tests perform REAL desktop side effects (they launch notepad.exe) and are 
 only on a disposable CI runner (the `pytest-windows-live` job in .github/workflows/tests.yml).
 They are outside pytest.ini `testpaths`, so `python -m pytest -q` never collects them.
 Do not run them on a personal machine unless you accept a Notepad window being opened and
-closed. Each test kills only the PIDs it launched.
+closed. Cleanup kills notepad.exe PIDs that appeared during the test, which on a shared
+machine could include a Notepad the user opened meanwhile; hence the explicit opt-in below.
 """
 
 import csv
@@ -21,6 +22,11 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 IS_WINDOWS = os.name == "nt"
+# Explicit opt-in: set only by the pytest-windows-live CI job. Without it every test here skips,
+# so an accidental local run never launches or kills anything (audit E1).
+LIVE_OPT_IN = os.environ.get("ARC_LIVE_DESKTOP_TESTS") == "1"
+LIVE_ENABLED = IS_WINDOWS and LIVE_OPT_IN
+LIVE_SKIP_REASON = "live Windows lane: requires Windows and ARC_LIVE_DESKTOP_TESTS=1 (CI runner only)"
 
 
 def _notepad_pids():
@@ -43,7 +49,7 @@ def _kill(pids):
         subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15)
 
 
-@unittest.skipUnless(IS_WINDOWS, "live Windows lane")
+@unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
 class TestLiveNotepadLaunchVerification(unittest.TestCase):
     def setUp(self):
         self._before = _notepad_pids()
@@ -72,7 +78,7 @@ class TestLiveNotepadLaunchVerification(unittest.TestCase):
         self.assertTrue(any(img == "system" for _, img in procs) or len(procs) > 5)
 
 
-@unittest.skipUnless(IS_WINDOWS, "live Windows lane")
+@unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
 class TestLiveAppExecutionAliasRejected(unittest.TestCase):
     def test_real_windowsapps_alias_is_rejected_as_reparse_point(self):
         from executor import validate_trusted_executable_path

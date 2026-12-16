@@ -40,4 +40,6 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest pytest-timeout
       - name: Run live Windows lane (real Notepad launch, real App Execution Alias)
+        env:
+          ARC_LIVE_DESKTOP_TESTS: "1"
         run: python -m pytest -q -ra -s --timeout=180 --timeout-method=thread tests_live
