@@ -19,7 +19,7 @@ class TestUnitPlannerAndActions(unittest.TestCase):
     def setUp(self):
         tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_pa_")
         self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
-        dummy_exe = os.path.join(tmp_dir, "test.exe")
+        dummy_exe = os.path.join(tmp_dir, "notepad.exe")  # M6.6: known app must resolve to its allowlisted image
         with open(dummy_exe, "wb") as f:
             f.write(b"MZ")
 

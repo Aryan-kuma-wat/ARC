@@ -104,6 +104,32 @@ def tokenize_window_text(text: Any) -> List[str]:
     return re.findall(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*(?:\+\+|#+)?", text.lower())
 
 
+# M6.6: launcher images that legitimately hand off to the mapped process image
+# (e.g. System32\calc.exe starts the packaged CalculatorApp.exe).
+_LAUNCHER_IMAGE_ALIASES: Dict[str, frozenset] = {
+    "calculatorapp.exe": frozenset({"calc.exe"}),
+}
+
+
+def _expected_launch_images(app_name: Optional[str]) -> Optional[frozenset]:
+    """
+    Allowlisted executable image names for a known app (M6.6, resolver authenticity).
+
+    Derived only from the module-level STATIC_PROCESS_NAME_MAP and canonical aliases, never from an
+    injected resolver or closer, so a forged resolver cannot redefine what "notepad" may launch.
+    Returns None for apps outside the allowlist (no binding is enforced for them).
+    """
+    if not app_name or not isinstance(app_name, str):
+        return None
+    app_lower = re.sub(r"\s+", " ", app_name.strip()).lower()
+    canonical = AppResolver.CANONICAL_APP_ALIASES.get(app_lower, app_lower)
+    proc = STATIC_PROCESS_NAME_MAP.get(app_lower) or STATIC_PROCESS_NAME_MAP.get(canonical)
+    if not proc:
+        return None
+    proc_lower = proc.lower()
+    return frozenset({proc_lower}) | _LAUNCHER_IMAGE_ALIASES.get(proc_lower, frozenset())
+
+
 def _resolve_process_name(app_name: Optional[str], closer: Optional[AppCloser] = None) -> Optional[str]:
     """Helper to resolve app name to process name via allowlisted process map and canonical aliases."""
     if not app_name or not isinstance(app_name, str):
@@ -286,6 +312,16 @@ class AppLaunchAction(Action):
         ok_bind, bind_msg, canonical_resolved, exec_id = self._canonicalize_and_bind_resolved_app(resolved)
         if not ok_bind or canonical_resolved is None:
             return False, bind_msg
+        # M6.6: a known app may only resolve to its allowlisted executable image. Runs in Phase 1
+        # (whole-chain prevalidation), so a substituted binary is rejected before any side effect.
+        if canonical_resolved.lower().endswith(".exe"):
+            expected_images = _expected_launch_images(app_name)
+            resolved_image = os.path.basename(canonical_resolved.replace("\\", "/")).lower()
+            if expected_images is not None and resolved_image not in expected_images:
+                return False, (
+                    f"Resolved executable '{resolved_image}' is not an allowed image for '{app_name}' "
+                    f"(expected one of {sorted(expected_images)})."
+                )
         if self._constructed_resolved_path is not None and canonical_resolved != self._constructed_resolved_path:
             return False, "Application resolved path changed after initial validation."
         if (
