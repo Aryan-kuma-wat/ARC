@@ -69,6 +69,20 @@ class TestLiveNotepadLaunchVerification(unittest.TestCase):
         self.assertTrue(new_pids, "a real notepad process must have been launched")
         self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
 
+        # M7: the trace of this real launch must render and export with the same, honest outcome.
+        import json
+        from trace_report import render_trace, trace_to_dict
+
+        trace = engine.get_last_trace()
+        self.assertIsNotNone(trace)
+        self.assertEqual(trace.execution_id, result.trace_id)
+        report = render_trace(trace)
+        print(f"[live] trace report:\n{report}")
+        self.assertIn("Outcome : VERIFIED", report)
+        exported = json.loads(json.dumps(trace_to_dict(trace), allow_nan=False))
+        self.assertEqual(exported["status"], "SUCCESS")
+        self.assertTrue(exported["steps"] and exported["steps"][-1]["verification"]["verified"])
+
     def test_observer_snapshot_is_nonempty_and_parses_real_tasklist(self):
         from observer import Observer
 

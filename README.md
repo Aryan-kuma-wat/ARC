@@ -1,7 +1,7 @@
 # ARC - Action & Reasoning Core
 
-**Version**: 1.0 (Stable)  
-**Status**: Production Ready
+**Version**: 1.0  
+**Status**: Under active development. Not production-ready; Windows-only; see `AGENTS.md` for the security model and its documented limits.
 
 ARC is an intelligent desktop assistant for Windows that executes natural language commands to launch applications, open files/folders, and navigate the web.
 
@@ -25,6 +25,11 @@ Then type natural commands:
 - `"find project files"`
 - `"youtube"`
 - `"exit"` to quit
+- `"trace"` shows what the last command planned, ran and verified; `"trace json"` exports it
+
+One-shot mode accepts `--trace` (text report) or `--trace-json` after the command runs, e.g.
+`python arc.py --trace open notepad`. Only a `VERIFIED` step was confirmed by OS telemetry;
+`ATTEMPTED, NOT VERIFIED` means the command was issued but its outcome could not be confirmed.
 
 ## ✨ Features
 
