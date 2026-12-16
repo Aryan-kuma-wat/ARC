@@ -182,8 +182,10 @@ def read_shortcut_target_path(lnk_path: str) -> Optional[str]:
     "advertised" shortcut (HasDarwinID), IDList-only shortcut, or anything unexpected.
 
     Order: LinkInfo LocalBasePath(Unicode) + CommonPathSuffix, else the EnvironmentVariableDataBlock
-    target expanded with ntpath.expandvars (%VAR% syntax). Callers must treat None as "not verifiable" and fail
-    closed. Shortcut arguments are not returned (documented residual). Reading the file and later
+    target (only when HasExpString is set, found by walking StringData and ExtraData blocks) expanded with
+    ntpath.expandvars (%VAR% syntax). Callers must treat None as "not verifiable" and fail closed.
+    The shell may resolve a shortcut differently (IDList first); callers must therefore launch the
+    returned path themselves and never pass the .lnk to the shell (see AppLaunchAction). Shortcut arguments are not returned (documented residual). Reading the file and later
     launching it is not atomic (TOCTOU), like every revalidate-then-act check here.
     """
     import struct
@@ -215,6 +217,7 @@ def read_shortcut_target_path(lnk_path: str) -> Optional[str]:
             return data[off:end].decode("mbcs" if os.name == "nt" else "latin-1")
 
         target: Optional[str] = None
+        is_unicode = bool(flags & 0x80)
         if flags & 0x2 and not flags & 0x100:  # HasLinkInfo and not ForceNoLinkInfo
             li = pos
             li_size, li_hdr, li_flags = struct.unpack_from("<III", data, li)
@@ -231,17 +234,32 @@ def read_shortcut_target_path(lnk_path: str) -> Optional[str]:
                 suffix = _cstr(li + suffix_u, True) if suffix_u else _cstr(li + suffix_off, False)
                 target = base + suffix if base else None
             pos = li + li_size
-        if target is None:
-            # ExtraData: EnvironmentVariableDataBlock (signature 0xA0000001), after StringData
-            sig = data.find(struct.pack("<I", 0xA0000001), pos)
-            if sig >= 4 and struct.unpack_from("<I", data, sig - 4)[0] == 0x314:
-                env_u = data[sig + 4 + 260: sig + 4 + 260 + 520]
-                raw = env_u.decode("utf-16-le", errors="strict").split("\x00", 1)[0]
-                if not raw:
-                    raw = data[sig + 4: sig + 4 + 260].split(b"\x00", 1)[0].decode("latin-1")
-                # ntpath: shortcut env strings use %VAR% syntax on every host OS
-                import ntpath
-                target = ntpath.expandvars(raw) if raw else None
+        elif flags & 0x2:
+            pos += struct.unpack_from("<I", data, pos)[0]  # skip LinkInfo even when ForceNoLinkInfo
+        # Walk StringData structurally (audit H1: no raw byte search that could match inside Arguments).
+        for bit in (0x4, 0x8, 0x10, 0x20, 0x40):  # Name, RelativePath, WorkingDir, Arguments, IconLocation
+            if flags & bit:
+                count = struct.unpack_from("<H", data, pos)[0]
+                pos += 2 + count * (2 if is_unicode else 1)
+        if pos > len(data):
+            return None
+        if target is None and flags & 0x200:  # HasExpString: EnvironmentVariableDataBlock must be present
+            while pos + 8 <= len(data):
+                block_size, block_sig = struct.unpack_from("<II", data, pos)
+                if block_size < 4:
+                    break  # TerminalBlock
+                if pos + block_size > len(data):
+                    return None
+                if block_sig == 0xA0000001 and block_size == 0x314:
+                    env_u = data[pos + 8 + 260: pos + 8 + 260 + 520]
+                    raw = env_u.decode("utf-16-le", errors="strict").split("\x00", 1)[0]
+                    if not raw:
+                        raw = data[pos + 8: pos + 8 + 260].split(b"\x00", 1)[0].decode("latin-1")
+                    # ntpath: shortcut env strings use %VAR% syntax on every host OS
+                    import ntpath
+                    target = ntpath.expandvars(raw) if raw else None
+                    break
+                pos += block_size
         if target:
             target = target.strip()
             # Real shortcuts (e.g. Windows PowerShell) store the env-block target in double quotes.

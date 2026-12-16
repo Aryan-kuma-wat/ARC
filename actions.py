@@ -365,6 +365,20 @@ class AppLaunchAction(Action):
         )
         if not ok_path:
             return False, f"Resolved application path rejected: {reason}", None, None
+        if real_path.lower().endswith(".lnk") and _expected_launch_images(self._constructed_app_name) is not None:
+            # M6.7 (audit H1): for a known app, never hand the shortcut to the shell. Convert it to the
+            # verified .exe target here (Phase 1 and Phase 2) and launch THAT binary via Popen, so what
+            # was checked is exactly what runs; shortcut IDList, arguments and working dir are ignored.
+            lnk_target = read_shortcut_target_path(real_path)
+            if not lnk_target:
+                return False, f"Shortcut target could not be verified: '{real_path}'.", None, None
+            ok_path, real_path, reason = validate_trusted_executable_path(
+                lnk_target, trusted_roots=self._trusted_roots_for_resolver()
+            )
+            if not ok_path:
+                return False, f"Shortcut target rejected: {reason}", None, None
+            if not real_path.lower().endswith(".exe"):
+                return False, f"Shortcut target is not an executable: '{real_path}'.", None, None
         try:
             exec_id = compute_executable_identity(real_path)
         except (OSError, ValueError) as exc:

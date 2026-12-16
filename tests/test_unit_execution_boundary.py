@@ -884,5 +884,58 @@ class TestShortcutTargetBinding(unittest.TestCase):
             mock_startfile.assert_not_called()
 
 
+class TestShortcutLaunchesVerifiedTarget(unittest.TestCase):
+    """M6.7 audit H1: for a known app the verified .exe behind the shortcut is launched via Popen;
+    the .lnk is never handed to the shell, so parser/shell divergence cannot change what runs."""
+
+    def test_known_app_shortcut_launches_verified_exe_not_lnk(self):
+        import struct
+        from actions import AppLaunchAction
+        from execution_engine import ExecutionEngine
+        from models import Intent, Plan
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = os.path.realpath(tmpdir)
+            np_exe = os.path.join(root, "notepad.exe")
+            with open(np_exe, "wb") as f:
+                f.write(b"MZ")
+            # Divergent shortcut: an IDList (which the shell would prefer) plus LinkInfo -> notepad.exe
+            lnk_bytes = bytearray(_build_lnk(np_exe, unicode=False))
+            flags = struct.unpack_from("<I", lnk_bytes, 0x14)[0] | 0x1
+            struct.pack_into("<I", lnk_bytes, 0x14, flags)
+            idl = b"\x14\x00\x1f\x50" + b"\x11" * 16 + b"\x00\x00"
+            lnk_bytes[0x4C:0x4C] = struct.pack("<H", len(idl)) + idl
+            lnk = os.path.join(root, "Notepad.lnk")
+            with open(lnk, "wb") as f:
+                f.write(bytes(lnk_bytes))
+
+            resolver = MagicMock()
+            resolver._trusted_roots = (root,)
+            resolver.resolve.return_value = lnk
+            ex = Executor(trusted_roots=(root,))
+            action = AppLaunchAction(app_name="notepad", app_resolver=resolver, executor=ex)
+            plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": "notepad"}), actions=[action], is_valid=True)
+            with patch("executor.subprocess.Popen") as mock_popen, \
+                 patch("executor.os.startfile", create=True) as mock_startfile, \
+                 patch("observer.Observer._get_running_processes", return_value=[(4, "system")]):
+                ExecutionEngine().execute_plan(plan)
+
+            mock_startfile.assert_not_called()
+            # subprocess is one shared module, so the observer's tasklist probe
+            # also lands on this mock; count only launch calls.
+            launches = [c for c in mock_popen.call_args_list
+                        if c.args and c.args[0] and c.args[0][0] != "tasklist"]
+            self.assertEqual(len(launches), 1, launches)
+            self.assertEqual(launches[0].args, ([np_exe],))
+            self.assertIs(launches[0].kwargs.get("shell"), False)
+            for c in mock_popen.call_args_list:
+                self.assertNotIn(lnk, list(c.args[0]) if c.args else [])
+            self.assertEqual(action.resolved_path, np_exe)
+
+    def test_unknown_app_shortcut_behaviour_unchanged(self):
+        import actions as actions_mod
+        self.assertIsNone(actions_mod._expected_launch_images("some unlisted tool"))
+
+
 if __name__ == "__main__":
     unittest.main()
