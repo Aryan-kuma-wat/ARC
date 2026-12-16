@@ -125,6 +125,17 @@ class TestLiveStartMenuShortcutParsing(unittest.TestCase):
         for v in resolved.values():
             self.assertTrue(os.path.isabs(v), v)
 
+        # M6.8: every app shortcut (known or not) now launches its verified .exe target, so measure how
+        # many real targets pass the default trusted-path validation (read-only; nothing is launched).
+        from executor import validate_trusted_executable_path
+        launchable = {k: v for k, v in resolved.items()
+                      if v.lower().endswith(".exe") and validate_trusted_executable_path(v)[0]}
+        print(f"[live] M6.8 launchable exe targets under default roots: {len(launchable)}/{len(parsed)}")
+        for k, v in resolved.items():
+            if k not in launchable:
+                print(f"[live]   rejected: {os.path.basename(k)} -> {v}")
+        self.assertTrue(launchable, "expected at least one real shortcut whose .exe target passes trusted validation")
+
 
 if __name__ == "__main__":
     unittest.main()

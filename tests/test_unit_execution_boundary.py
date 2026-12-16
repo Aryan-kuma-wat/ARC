@@ -932,9 +932,92 @@ class TestShortcutLaunchesVerifiedTarget(unittest.TestCase):
                 self.assertNotIn(lnk, list(c.args[0]) if c.args else [])
             self.assertEqual(action.resolved_path, np_exe)
 
-    def test_unknown_app_shortcut_behaviour_unchanged(self):
+
+
+class TestUnknownAppShortcutLaunchesVerifiedTarget(unittest.TestCase):
+    """M6.8: shortcuts for apps outside the allowlist are no longer handed to os.startfile. The parsed
+    target must be a trusted .exe and that exe is launched via Popen; unreadable shortcuts fail closed
+    in Phase 1, so a chain with a bad later shortcut has zero side effects."""
+
+    def _run(self, root, entries):
+        """entries: list of (app_name, resolved_path). Returns (result, actions, popen_launches, startfile)."""
+        from actions import AppLaunchAction
+        from execution_engine import ExecutionEngine
+        from models import Intent, Plan
+
+        table = dict(entries)
+        resolver = MagicMock()
+        resolver._trusted_roots = (root,)
+        resolver.resolve.side_effect = lambda name: table.get(name)
+        ex = Executor(trusted_roots=(root,))
+        acts = [AppLaunchAction(app_name=n, app_resolver=resolver, executor=ex) for n, _ in entries]
+        plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": entries[0][0]}), actions=acts, is_valid=True)
+        with patch("executor.subprocess.Popen") as mock_popen, \
+             patch("executor.os.startfile", create=True) as mock_startfile, \
+             patch("observer.Observer._get_running_processes", return_value=[(4, "system")]):
+            result = ExecutionEngine().execute_plan(plan)
+        launches = [c for c in mock_popen.call_args_list
+                    if c.args and c.args[0] and c.args[0][0] != "tasklist"]
+        return result, acts, launches, mock_startfile
+
+    def _touch(self, path):
+        with open(path, "wb") as f:
+            f.write(b"MZ")
+        return path
+
+    def _lnk(self, path, data):
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def test_unknown_app_shortcut_launches_verified_exe(self):
         import actions as actions_mod
-        self.assertIsNone(actions_mod._expected_launch_images("some unlisted tool"))
+        self.assertIsNone(actions_mod._expected_launch_images("mytool"))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = os.path.realpath(tmpdir)
+            exe = self._touch(os.path.join(root, "mytool.exe"))
+            lnk = self._lnk(os.path.join(root, "MyTool.lnk"), _build_lnk(exe))
+            _, acts, launches, startfile = self._run(root, [("mytool", lnk)])
+            startfile.assert_not_called()
+            self.assertEqual(len(launches), 1, launches)
+            self.assertEqual(launches[0].args, ([exe],))
+            self.assertIs(launches[0].kwargs.get("shell"), False)
+            self.assertEqual(acts[0].resolved_path, exe)
+
+    def test_unknown_app_unverifiable_shortcuts_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmpdir, tempfile.TemporaryDirectory() as outdir:
+            root = os.path.realpath(tmpdir)
+            outside = os.path.realpath(outdir)
+            exe = self._touch(os.path.join(root, "mytool.exe"))
+            bat = self._touch(os.path.join(root, "mytool.bat"))
+            out_exe = self._touch(os.path.join(outside, "mytool.exe"))
+            cases = {
+                "advertised": _build_lnk(exe, darwin=True),
+                "idlist_only": _build_lnk(),
+                "network": _build_lnk(network=True),
+                "garbage": b"not a shortcut" * 10,
+                "escape_roots": _build_lnk(out_exe),
+                "non_exe_target": _build_lnk(bat),
+                "missing_target": _build_lnk(os.path.join(root, "gone.exe")),
+            }
+            for name, data in cases.items():
+                with self.subTest(case=name):
+                    lnk = self._lnk(os.path.join(root, f"{name}.lnk"), data)
+                    result, _, launches, startfile = self._run(root, [("mytool", lnk)])
+                    startfile.assert_not_called()
+                    self.assertEqual(launches, [])
+                    self.assertFalse(result.success)
+
+    def test_chain_with_bad_later_unknown_shortcut_has_zero_side_effects(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = os.path.realpath(tmpdir)
+            np_exe = self._touch(os.path.join(root, "notepad.exe"))
+            tool = self._touch(os.path.join(root, "mytool.exe"))
+            bad = self._lnk(os.path.join(root, "MyTool.lnk"), _build_lnk(tool, darwin=True))
+            result, _, launches, startfile = self._run(root, [("notepad", np_exe), ("mytool", bad)])
+            startfile.assert_not_called()
+            self.assertEqual(launches, [])
+            self.assertFalse(result.success)
 
 
 if __name__ == "__main__":
