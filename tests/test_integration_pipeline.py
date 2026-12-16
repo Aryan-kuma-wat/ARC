@@ -95,14 +95,17 @@ class TestIntegrationPipeline(unittest.TestCase):
         self.assertNotIn("New file created successfully", result.message)
 
     # M6.4.1: launch-delta verification needs pre/post process snapshots showing a NEW pid per launch
+    # M6.4.3: realistic non-empty snapshots (pre, post, liveness re-check) per launch
+    @patch("observer.time.sleep")
     @patch("observer.Observer._get_running_processes", side_effect=[
-        [], [(9001, "notepad.exe")],
-        [(9001, "notepad.exe")], [(9001, "notepad.exe"), (9002, "calc.exe")],
+        [(4, "system")], [(4, "system"), (9001, "notepad.exe")], [(4, "system"), (9001, "notepad.exe")],
+        [(4, "system"), (9001, "notepad.exe")], [(4, "system"), (9001, "notepad.exe"), (9002, "calc.exe")],
+        [(4, "system"), (9001, "notepad.exe"), (9002, "calc.exe")],
     ])
     @patch("observer.Observer.is_process_running", return_value=True)
     @patch("executor.Executor.execute_app")
     @patch("app_resolver.AppResolver.resolve")
-    def test_command_chaining_pipeline(self, mock_resolve, mock_exec_app, mock_obs_proc, mock_procs):
+    def test_command_chaining_pipeline(self, mock_resolve, mock_exec_app, mock_obs_proc, mock_procs, mock_sleep):
         """Test multi-step command chaining: 'open notepad then open calc'"""
         mock_resolve.side_effect = lambda app: f"C:\\Windows\\System32\\{app}.exe"
         mock_exec_app.return_value = (True, "Launched application")

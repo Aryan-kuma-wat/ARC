@@ -317,8 +317,8 @@ class Verifier:
                     status=ExecutionStatus.NOT_VERIFIED,
                     category=FailureCategory.VERIFICATION_FAILED,
                     details=(
-                        f"Process '{expected_state.process_name}' was already running before {action_name} and no "
-                        "new process appeared; the launch may have reused the existing instance or done nothing."
+                        f"No new '{expected_state.process_name}' process that stayed alive appeared after {action_name}; "
+                        "the launch may have reused an existing instance, exited early, or done nothing."
                     ),
                     telemetry_available=True,
                     matched_conditions=matched_conditions,

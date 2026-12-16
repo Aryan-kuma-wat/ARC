@@ -37,6 +37,7 @@ class Observer:
         timeout_seconds: float = 2.0,
         poll_interval: float = 0.15,
         window_resolver: Optional[IWindowResolver] = None,
+        launch_settle_seconds: float = 0.5,
     ):
         if not isinstance(timeout_seconds, (int, float)) or timeout_seconds < 0:
             raise ValueError(f"timeout_seconds must be a non-negative number, got {timeout_seconds!r}")
@@ -45,6 +46,9 @@ class Observer:
         self.timeout_seconds = float(timeout_seconds)
         self.poll_interval = float(poll_interval)
         self.window_resolver = window_resolver
+        if not isinstance(launch_settle_seconds, (int, float)) or launch_settle_seconds < 0:
+            raise ValueError(f"launch_settle_seconds must be a non-negative number, got {launch_settle_seconds!r}")
+        self.launch_settle_seconds = float(launch_settle_seconds)
 
     def _check_process_running_once(self, process_name: str) -> Optional[bool]:
         """Execute tasklist once to check if process_name is running"""
@@ -402,24 +406,49 @@ class Observer:
         baseline: Optional[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """
-        M6.4.1 launch delta for native app launches: compare PIDs whose image name equals the
-        expected process name (case-insensitive) before and after dispatch.
+        Launch delta for native app launches (M6.4.1, hardened in M6.4.3).
 
-        Covers the Windows 11 Store Notepad handoff (System32 notepad.exe exits, a new PID with
-        image 'Notepad.exe' appears) because only the image name and PID novelty are compared.
-        PID reuse between snapshots is possible in principle; the window is small and accepted.
+        SUCCESS evidence = at least one PID whose image name equals the expected process name
+        (case-insensitive), absent from the pre-execution baseline, and STILL present after a short
+        settle delay (``launch_settle_seconds``).
+
+        Fail closed: a missing OR empty process list (before, after, or at the liveness re-check)
+        counts as unavailable telemetry. A real Windows process list always contains System/Idle,
+        so an empty list means tasklist output could not be parsed, not "nothing was running".
+
+        Limits: the liveness re-check filters short-lived launcher stubs (e.g. System32 notepad.exe
+        handing off to an already-running Store Notepad) and apps that crash within the settle
+        window; a process that dies later is not detected. A concurrent launch of the same app by
+        something else, or PID reuse between snapshots, can still look like a fresh launch.
         """
         proc_lower = (expected_state.process_name or "").strip().lower()
         before_procs = baseline.get("processes") if isinstance(baseline, dict) else None
         after_procs = self._get_running_processes()
-        process_telemetry_available = bool(proc_lower) and before_procs is not None and after_procs is not None
+
+        def _usable(procs: Any) -> bool:
+            return isinstance(procs, list) and len(procs) > 0
 
         before_pids = {pid for pid, img in (before_procs or []) if img == proc_lower}
         after_pids = {pid for pid, img in (after_procs or []) if img == proc_lower}
-        new_pids = sorted(after_pids - before_pids) if process_telemetry_available else []
+        candidate_pids = after_pids - before_pids
+        available = bool(proc_lower) and _usable(before_procs) and _usable(after_procs)
+
+        alive_pids: List[int] = []
+        if available and candidate_pids:
+            if self.launch_settle_seconds > 0:
+                time.sleep(self.launch_settle_seconds)
+            confirm_procs = self._get_running_processes()
+            if not _usable(confirm_procs):
+                available = False
+            else:
+                confirm_pids = {pid for pid, img in confirm_procs if img == proc_lower}
+                alive_pids = sorted(candidate_pids & confirm_pids)
+
+        new_pids = alive_pids if available else []
         return {
-            "process_telemetry_available": process_telemetry_available,
+            "process_telemetry_available": available,
             "already_running": bool(before_pids),
+            "candidate_pids": sorted(candidate_pids) if available else [],
             "new_pids": new_pids,
             "new_pid": bool(new_pids),
         }
