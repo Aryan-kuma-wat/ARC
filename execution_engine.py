@@ -1346,6 +1346,13 @@ class ExecutionEngine:
                         is_freeze_err = "development" in p_msg.lower() or "freeze" in p_msg.lower()
                         status = ExecutionStatus.BLOCKED if is_freeze_err else ExecutionStatus.FAILED
                         cat = FailureCategory.SAFETY_BLOCKED if is_freeze_err else FailureCategory.EXECUTION_FAILED
+                        # M7 (audit J1): the step reached the close-authorization boundary; record it so the
+                        # report never claims "rejected before execution" for a dispatched step.
+                        self.trace_logger.record_step(
+                            trace.execution_id, action.name,
+                            {"status": "CLOSE_AUTHORIZATION_DENIED", "failure_stage": "close_authorization", "message": p_msg},
+                            None,
+                        )
                         self.trace_logger.end_trace(trace.execution_id, status, cat)
                         return ExecutionResult(
                             status=status,
@@ -1381,6 +1388,8 @@ class ExecutionEngine:
             })
 
             if not exec_success:
+                # M7 (audit J1): the action was dispatched, so the trace must show the attempted step.
+                self.trace_logger.record_step(trace.execution_id, action.name, exec_data, None)
                 self.trace_logger.end_trace(trace.execution_id, ExecutionStatus.FAILED, FailureCategory.EXECUTION_FAILED)
                 return ExecutionResult(
                     status=ExecutionStatus.FAILED,
