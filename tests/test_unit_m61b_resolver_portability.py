@@ -238,7 +238,9 @@ class TestFileResolverPortabilityAndAmbiguity(unittest.TestCase):
             act_ok = FileOpenAction(path_ref="unique_notes.txt", file_resolver=resolver, executor=mock_exec)
             valid_ok, _ = act_ok.validate()
             self.assertTrue(valid_ok)
-            self.assertEqual(act_ok.resolved_path, allowed)
+            # M7.2: resolved_path is the canonical real path (links resolved; on Windows 8.3 short names such
+            # as RUNNER~1 in %TEMP% expanded), which is exactly what the executor re-checks and opens.
+            self.assertEqual(act_ok.resolved_path, os.path.realpath(allowed))
 
             act_blocked = FileOpenAction(path_ref="dangerous_payload.ps1", file_resolver=resolver, executor=mock_exec)
             valid_blk, msg_blk = act_blocked.validate()
