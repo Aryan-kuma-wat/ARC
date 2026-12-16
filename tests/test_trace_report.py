@@ -447,25 +447,79 @@ class TestM71NoDispatchTraces(unittest.TestCase):
 
 
 class TestM71EngineHasNoDirectDispatch(unittest.TestCase):
-    """'No new trace => no desktop action' holds only if arc_engine never dispatches outside execute_plan."""
+    """'No new trace => no desktop action' holds only if arc_engine never dispatches outside execute_plan.
 
-    FORBIDDEN_CALLS = {"execute_file", "execute_app", "execute_website", "execute", "startfile", "Popen",
-                       "system", "call", "check_call", "check_output", "run"}
+    Static guard (audit K1): flags any attribute REFERENCE (not only calls, so bound-method aliases count),
+    getattr() with a forbidden constant name, and any import outside an explicit allowlist (so
+    webbrowser/ctypes/subprocess or `from os import startfile` trip it). It is a regression trap, not a proof:
+    fully dynamic dispatch (getattr with a computed string, exec) is out of scope.
+    """
+
+    FORBIDDEN_NAMES = {
+        # executor / actions
+        "execute_file", "execute_app", "execute_website", "execute",
+        # OS process / shell launch
+        "startfile", "Popen", "system", "call", "check_call", "check_output", "run",
+        "spawnv", "spawnve", "spawnl", "spawnle", "spawnlp", "spawnvp", "execv", "execve", "execl", "execvp",
+        "ShellExecuteW", "ShellExecuteA", "ShellExecuteExW", "CreateProcessW", "WinExec",
+        # window / process mutation
+        "close_app", "close_window", "minimize_window", "maximize_window", "restore_window",
+        "set_foreground_window", "terminate_process", "kill",
+        # browser
+        "open_new", "open_new_tab",
+    }
+    ALLOWED_IMPORTS = {
+        "action_registry", "actions", "app_closer", "app_resolver", "chain_parser", "context_resolver",
+        "context_store", "copy", "execution_engine", "executor", "file_resolver", "gemini_reasoner",
+        "intent_parser", "json", "models", "os", "plan_validator", "planner", "re", "reasoner",
+        "reasoning_transport", "time", "typing", "urllib", "web_resolver", "window_resolver", "windows_resolver",
+    }
+    FORBIDDEN_FROM_IMPORT_NAMES = FORBIDDEN_NAMES | {"spawn", "webbrowser"}
+
+    def _offenders(self, source):
+        tree = ast.parse(source)
+        offenders = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in self.FORBIDDEN_NAMES:
+                offenders.append((node.lineno, ast.unparse(node)))
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
+                if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) \
+                        and node.args[1].value in self.FORBIDDEN_NAMES:
+                    offenders.append((node.lineno, ast.unparse(node)))
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] not in self.ALLOWED_IMPORTS:
+                        offenders.append((node.lineno, f"import {alias.name}"))
+            elif isinstance(node, ast.ImportFrom):
+                if (node.module or "").split(".")[0] not in self.ALLOWED_IMPORTS:
+                    offenders.append((node.lineno, f"from {node.module} import ..."))
+                for alias in node.names:
+                    if alias.name in self.FORBIDDEN_FROM_IMPORT_NAMES:
+                        offenders.append((node.lineno, f"from {node.module} import {alias.name}"))
+        return offenders
 
     def test_arc_engine_makes_no_direct_dispatch_calls(self):
         src_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "arc_engine.py")
         with open(src_path, encoding="utf-8") as f:
-            tree = ast.parse(f.read())
-        offenders = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr in self.FORBIDDEN_CALLS:
-                    offenders.append((node.lineno, ast.unparse(node.func)))
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                names = [a.name for a in node.names] + ([node.module] if isinstance(node, ast.ImportFrom) else [])
-                if "subprocess" in names:
-                    offenders.append((node.lineno, "import subprocess"))
-        self.assertEqual(offenders, [])
+            self.assertEqual(self._offenders(f.read()), [])
+
+    def test_guard_catches_known_regression_shapes(self):
+        shapes = {
+            "direct call": "self.executor.execute_file(p)",
+            "bound-method alias": "f = self.executor.execute_file\nf(p)",
+            "dynamic getattr": "getattr(self.executor, 'execute_app')(p)",
+            "from os import startfile": "from os import startfile\nstartfile(p)",
+            "os.spawnv": "os.spawnv(os.P_NOWAIT, p, [p])",
+            "ShellExecuteW": "windll.shell32.ShellExecuteW(None, 'open', p, None, None, 1)",
+            "webbrowser": "import webbrowser\nwebbrowser.open(u)",
+            "app_closer.close_app": "self.app_closer.close_app('notepad')",
+            "window minimize": "self.window_resolver.minimize_window(h)",
+            "action.execute alias": "run_it = action.execute\nrun_it()",
+            "subprocess": "import subprocess",
+        }
+        for name, code in shapes.items():
+            with self.subTest(shape=name):
+                self.assertTrue(self._offenders(code), f"guard missed: {name}")
 
 
 class TestM71SelectionGoesThroughPipeline(unittest.TestCase):
