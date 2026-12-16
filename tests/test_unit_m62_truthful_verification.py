@@ -80,7 +80,7 @@ class TestM62DynamicUwpVerification(unittest.TestCase):
         mock_exec = MagicMock(spec=Executor)
         mock_exec.execute_app.return_value = (True, "Launched UWP application")
 
-        observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01, launch_settle_seconds=0)
         engine = ExecutionEngine(observer=observer, verifier=Verifier())
         action = AppLaunchAction("spotify", app_resolver=app_res, executor=mock_exec)
         plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": "spotify"}), actions=[action], is_valid=True)
@@ -603,7 +603,7 @@ class TestM641NativeAppLaunchDelta(unittest.TestCase):
         self.assertEqual(es.process_name.lower(), "notepad.exe")
 
     def test_preexisting_notepad_only_is_not_success(self):
-        result, mock_exec = self._run([[(4242, "notepad.exe")], [(4242, "notepad.exe")]])
+        result, mock_exec = self._run([[(4, "system"), (4242, "notepad.exe")], [(4, "system"), (4242, "notepad.exe")]])
         mock_exec.execute_app.assert_called_once()
         self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
         self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
@@ -611,26 +611,59 @@ class TestM641NativeAppLaunchDelta(unittest.TestCase):
 
     def test_store_notepad_handoff_new_pid_is_success(self):
         # System32 notepad.exe hands off: a NEW pid with image 'Notepad.exe' (lower-cased by tasklist parsing)
-        result, _ = self._run([[(100, "explorer.exe")], [(100, "explorer.exe"), (7777, "notepad.exe")]])
+        result, _ = self._run([[(100, "explorer.exe")], [(100, "explorer.exe"), (7777, "notepad.exe")], [(100, "explorer.exe"), (7777, "notepad.exe")]])
         self.assertEqual(result.status, ExecutionStatus.SUCCESS)
 
     def test_new_pid_alongside_preexisting_is_success(self):
-        result, _ = self._run([[(4242, "notepad.exe")], [(4242, "notepad.exe"), (4243, "notepad.exe")]])
+        result, _ = self._run([[(4, "system"), (4242, "notepad.exe")], [(4, "system"), (4242, "notepad.exe"), (4243, "notepad.exe")], [(4, "system"), (4242, "notepad.exe"), (4243, "notepad.exe")]])
         self.assertEqual(result.status, ExecutionStatus.SUCCESS)
 
     def test_baseline_unavailable_is_not_verified_never_success(self):
-        result, _ = self._run([None, [(7777, "notepad.exe")]])
+        result, _ = self._run([None, [(4, "system"), (7777, "notepad.exe")]])
         self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
         self.assertEqual(result.failure_category, FailureCategory.OBSERVATION_FAILED)
 
     def test_post_snapshot_unavailable_is_not_verified(self):
-        result, _ = self._run([[], None])
+        result, _ = self._run([[(4, "system")], None])
         self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
         self.assertEqual(result.failure_category, FailureCategory.OBSERVATION_FAILED)
 
     def test_no_process_after_launch_still_failed(self):
-        result, _ = self._run([[], []], running=False)
+        result, _ = self._run([[(4, "system")], [(4, "system")]], running=False)
         self.assertEqual(result.status, ExecutionStatus.FAILED)
+
+    def test_empty_baseline_fails_closed_not_success(self):
+        # M6.4.3 A1: [] means unparseable tasklist output, not "nothing running"
+        result, _ = self._run([[], [(4, "system"), (4242, "notepad.exe")]])
+        self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertEqual(result.failure_category, FailureCategory.OBSERVATION_FAILED)
+
+    def test_empty_post_snapshot_fails_closed(self):
+        result, _ = self._run([[(4, "system")], []])
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertEqual(result.failure_category, FailureCategory.OBSERVATION_FAILED)
+
+    def test_transient_stub_pid_that_exits_is_not_success(self):
+        # M6.4.3 A2: System32 stub appears then exits (handoff to an already-running Store Notepad)
+        result, _ = self._run([
+            [(4, "system"), (4242, "notepad.exe")],
+            [(4, "system"), (4242, "notepad.exe"), (5555, "notepad.exe")],
+            [(4, "system"), (4242, "notepad.exe")],
+        ])
+        self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+
+    def test_liveness_recheck_unavailable_is_not_verified(self):
+        for confirm in (None, []):
+            with self.subTest(confirm=confirm):
+                result, _ = self._run([[(4, "system")], [(4, "system"), (7777, "notepad.exe")], confirm])
+                self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+                self.assertEqual(result.failure_category, FailureCategory.OBSERVATION_FAILED)
+
+    def test_observer_rejects_negative_settle(self):
+        with self.assertRaises(ValueError):
+            Observer(launch_settle_seconds=-1)
 
     def test_verifier_rejects_missing_delta_even_if_flag_cleared_but_kind_set(self):
         from models import ExpectedState
