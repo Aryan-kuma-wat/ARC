@@ -396,6 +396,34 @@ class Observer:
             "evidence_source": "shared_host_only" if only_shared else "unavailable",
         }
 
+    def _observe_app_launch_outcome(
+        self,
+        expected_state: ExpectedState,
+        baseline: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        M6.4.1 launch delta for native app launches: compare PIDs whose image name equals the
+        expected process name (case-insensitive) before and after dispatch.
+
+        Covers the Windows 11 Store Notepad handoff (System32 notepad.exe exits, a new PID with
+        image 'Notepad.exe' appears) because only the image name and PID novelty are compared.
+        PID reuse between snapshots is possible in principle; the window is small and accepted.
+        """
+        proc_lower = (expected_state.process_name or "").strip().lower()
+        before_procs = baseline.get("processes") if isinstance(baseline, dict) else None
+        after_procs = self._get_running_processes()
+        process_telemetry_available = bool(proc_lower) and before_procs is not None and after_procs is not None
+
+        before_pids = {pid for pid, img in (before_procs or []) if img == proc_lower}
+        after_pids = {pid for pid, img in (after_procs or []) if img == proc_lower}
+        new_pids = sorted(after_pids - before_pids) if process_telemetry_available else []
+        return {
+            "process_telemetry_available": process_telemetry_available,
+            "already_running": bool(before_pids),
+            "new_pids": new_pids,
+            "new_pid": bool(new_pids),
+        }
+
     def _observe_file_outcome(
         self,
         expected_state: ExpectedState,
@@ -955,6 +983,12 @@ class Observer:
         elif action_kind == "web_open" and proc_running is True:
             web_outcome = self._observe_web_outcome(expected_state, proc_running, baseline)
 
+        app_launch_outcome = None
+        if (
+            action_kind == "app_launch" or getattr(expected_state, "requires_launch_delta_for_success", False) is True
+        ) and action_kind not in ("uwp_launch", "file_open", "web_open") and proc_running is True:
+            app_launch_outcome = self._observe_app_launch_outcome(expected_state, baseline)
+
         return {
             'telemetry_available': telemetry_available,
             'process_checked': proc_checked,
@@ -968,5 +1002,6 @@ class Observer:
             'uwp': uwp_outcome,
             'file_outcome': file_outcome,
             'web_outcome': web_outcome,
+            'app_launch_outcome': app_launch_outcome,
             'timestamp': time.time()
         }

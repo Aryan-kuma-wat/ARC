@@ -453,7 +453,7 @@ class TestBrowserContextContinuityRemediation(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True), \
              patch("executor.Executor.execute_app", return_value=(True, "Opening Chrome...")), \
              patch.object(engine.execution_engine.observer, "is_process_running", return_value=True), \
-             patch.object(engine.execution_engine.observer, "observe_state", return_value={"telemetry_available": True, "process_running": True, "process_checked": "chrome.exe", "timed_out": False}), \
+             patch.object(engine.execution_engine.observer, "observe_state", return_value={"telemetry_available": True, "process_running": True, "process_checked": "chrome.exe", "timed_out": False, "app_launch_outcome": {"process_telemetry_available": True, "new_pid": True, "new_pids": [9001]}}), \
              patch.object(engine.app_resolver, "resolve", return_value="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"):
             res = engine.process_command_to_result("open Chrome")
             self.assertTrue(res.success)
@@ -501,7 +501,7 @@ class TestBrowserContextContinuityRemediation(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True), \
              patch("executor.Executor.execute_app", return_value=(True, "Opened")), \
              patch.object(engine.execution_engine.observer, "is_process_running", return_value=True), \
-             patch.object(engine.execution_engine.observer, "observe_state", return_value={"telemetry_available": True, "process_running": True, "timed_out": False}):
+             patch.object(engine.execution_engine.observer, "observe_state", return_value={"telemetry_available": True, "process_running": True, "timed_out": False, "app_launch_outcome": {"process_telemetry_available": True, "new_pid": True, "new_pids": [9001]}}):
             
             # 1. Open Chrome
             with patch.object(engine.app_resolver, "resolve", return_value="C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"):
@@ -649,51 +649,73 @@ class TestMultiWordAliasResolutionRemediation(unittest.TestCase):
         - 'code'
         Hermetic injected app_index without reading the host Start Menu.
         """
-        canonical_target = "C:\\Program Files\\Microsoft VS Code\\Code.exe"
-        resolver = AppResolver(
-            app_index={
-                "visual studio code": canonical_target,
-                "notepad": "notepad.exe",
-            },
-            start_menu_roots=[],
-            install_roots=[],
-            uwp_index={},
-            enable_execution_alias=False,
-        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            canonical_target = os.path.join(real_tmp, "Code.exe")
+            with open(canonical_target, "wb") as f:
+                f.write(b"MZ")
+            resolver = AppResolver(
+                trusted_roots=(real_tmp,),
+                app_index={
+                    "visual studio code": canonical_target,
+                    "notepad": "notepad.exe",
+                },
+                start_menu_roots=[],
+                install_roots=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
 
-        self.assertEqual(resolver.resolve("VS Code"), canonical_target)
-        self.assertEqual(resolver.resolve("Visual Studio Code"), canonical_target)
-        self.assertEqual(resolver.resolve("vscode"), canonical_target)
-        self.assertEqual(resolver.resolve("code"), canonical_target)
+            self.assertEqual(resolver.resolve("VS Code"), canonical_target)
+            self.assertEqual(resolver.resolve("Visual Studio Code"), canonical_target)
+            self.assertEqual(resolver.resolve("vscode"), canonical_target)
+            self.assertEqual(resolver.resolve("code"), canonical_target)
 
     def test_tg2_ms_edge_resolution(self):
         """
         Verify:
         - 'MS Edge' resolves to Edge.
         """
-        edge_path = "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
-        with patch.object(self.resolver, "_find_browser", side_effect=lambda b: edge_path if b == "edge" else None):
-            self.assertEqual(self.resolver.resolve("MS Edge"), edge_path)
-            self.assertEqual(self.resolver.resolve("Edge"), edge_path)
-            self.assertEqual(self.resolver.resolve("Microsoft Edge"), edge_path)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            edge_path = os.path.join(real_tmp, "msedge.exe")
+            with open(edge_path, "wb") as f:
+                f.write(b"MZ")
+            resolver = AppResolver(
+                trusted_roots=(real_tmp,),
+                app_index={},
+                start_menu_roots=[],
+                install_roots=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
+            with patch.object(resolver, "_find_browser", side_effect=lambda b: edge_path if b == "edge" else None):
+                self.assertEqual(resolver.resolve("MS Edge"), edge_path)
+                self.assertEqual(resolver.resolve("Edge"), edge_path)
+                self.assertEqual(resolver.resolve("Microsoft Edge"), edge_path)
 
     def test_tg2_ms_word_resolution(self):
         """
         Verify:
         - 'MS Word' resolves to Word.
         """
-        word_path = "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE"
-        resolver = AppResolver(
-            app_index={"word": word_path},
-            start_menu_roots=[],
-            install_roots=[],
-            uwp_index={},
-            enable_execution_alias=False,
-        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            word_path = os.path.join(real_tmp, "WINWORD.EXE")
+            with open(word_path, "wb") as f:
+                f.write(b"MZ")
+            resolver = AppResolver(
+                trusted_roots=(real_tmp,),
+                app_index={"word": word_path},
+                start_menu_roots=[],
+                install_roots=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
 
-        self.assertEqual(resolver.resolve("MS Word"), word_path)
-        self.assertEqual(resolver.resolve("Word"), word_path)
-        self.assertEqual(resolver.resolve("Microsoft Word"), word_path)
+            self.assertEqual(resolver.resolve("MS Word"), word_path)
+            self.assertEqual(resolver.resolve("Word"), word_path)
+            self.assertEqual(resolver.resolve("Microsoft Word"), word_path)
 
     def test_tg2_negative_matching_visual_studio_vs_code(self):
         """

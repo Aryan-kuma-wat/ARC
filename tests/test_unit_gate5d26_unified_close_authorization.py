@@ -807,7 +807,8 @@ class TestRegressionSafety(BaseGate5D26TestCase):
             # ArcEngine non-destructive launch remains functional when boundary dependencies are mocked
             with patch("executor.Executor.execute_app", return_value=(True, "launched")) as spied_launch, \
                  patch("observer.Observer.is_process_running", return_value=True), \
-                 patch("observer.Observer._check_process_running_once", return_value=True):
+                 patch("observer.Observer._check_process_running_once", return_value=True), \
+                 patch("observer.Observer._get_running_processes", side_effect=[[], [(9001, "notepad.exe")]]):
                 tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_5d26_")
                 self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
                 with open(os.path.join(tmp_dir, "notepad.exe"), "wb") as f:

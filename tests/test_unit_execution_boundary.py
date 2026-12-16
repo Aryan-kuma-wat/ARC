@@ -15,13 +15,15 @@ Tests:
 
 import os
 import shutil
+import stat
 import tempfile
+import types
 import unittest
 from unittest.mock import patch, MagicMock
 
 from actions import FileOpenAction, WebOpenAction, SUPPORTED_FILE_EXTENSIONS
 from app_resolver import AppResolver
-from executor import Executor
+from executor import Executor, validate_trusted_executable_path
 from arc_engine import ArcEngine
 from models import ExecutionStatus, FailureCategory, VerificationResult
 
@@ -397,10 +399,14 @@ class TestWebExecutionBoundary(unittest.TestCase):
     @patch("subprocess.Popen")
     def test_executor_execute_website_passes_argument_list_with_shell_false(self, mock_popen):
         """Executor.execute_website executes browser with argument list and shell=False"""
-        executor = Executor(trusted_roots=("C:\\",))
-        success, msg = executor.execute_website("https://example.com/search?q=test", "C:\\browser.exe")
-        self.assertTrue(success)
-        mock_popen.assert_called_once_with(["C:\\browser.exe", "--new-window", "https://example.com/search?q=test"])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            browser_path = os.path.realpath(os.path.join(tmpdir, "browser.exe"))
+            with open(browser_path, "wb") as f:
+                f.write(b"MZ")
+            executor = Executor(trusted_roots=(tmpdir,))
+            success, msg = executor.execute_website("https://example.com/search?q=test", browser_path)
+            self.assertTrue(success, msg)
+            mock_popen.assert_called_once_with([browser_path, "--new-window", "https://example.com/search?q=test"])
 
 
 class TestExecutionBoundaryIntegration(unittest.TestCase):
@@ -482,6 +488,123 @@ class TestExecutionBoundaryIntegration(unittest.TestCase):
         self.assertIn("Chain stopped at step 2 of 2", res)
         self.assertIn("Completed: 0 actions", res)
         self.assertIn("Invalid URL scheme", res)
+
+
+class TestReparsePointExecutionBoundary(unittest.TestCase):
+    """M6.4 G2: Fail-closed reparse-point / AppExecLink checks in trusted path validation."""
+
+    @patch("executor.subprocess.Popen")
+    def test_reparse_point_under_trusted_root_rejected_with_zero_popen(self, mock_popen):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            alias_path = os.path.join(real_tmp, "notepad_alias.exe")
+            with open(alias_path, "wb") as f:
+                f.write(b"MZ")
+
+            fake_reparse_stat = types.SimpleNamespace(
+                st_file_attributes=getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400),
+                st_mode=stat.S_IFREG | 0o644,
+            )
+            orig_lstat = os.lstat
+
+            def _fake_lstat(path, *args, **kwargs):
+                if os.path.normcase(os.fspath(path)) == os.path.normcase(alias_path):
+                    return fake_reparse_stat
+                return orig_lstat(path, *args, **kwargs)
+
+            with patch("executor.os.lstat", side_effect=_fake_lstat):
+                ok, _, reason = validate_trusted_executable_path(alias_path, trusted_roots=(real_tmp,))
+                self.assertFalse(ok)
+                self.assertIn("reparse point", reason.lower())
+
+                executor = Executor(trusted_roots=(real_tmp,))
+                launch_ok, launch_msg = executor.execute_app(alias_path)
+                self.assertFalse(launch_ok)
+                self.assertIn("reparse point", launch_msg.lower())
+
+            mock_popen.assert_not_called()
+
+    @patch("executor.subprocess.Popen")
+    def test_normal_file_under_trusted_root_accepted(self, mock_popen):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            exe_path = os.path.join(real_tmp, "normal_app.exe")
+            with open(exe_path, "wb") as f:
+                f.write(b"MZ")
+
+            ok, canonical_path, reason = validate_trusted_executable_path(exe_path, trusted_roots=(real_tmp,))
+            self.assertTrue(ok, reason)
+            self.assertEqual(canonical_path, os.path.realpath(exe_path))
+
+            executor = Executor(trusted_roots=(real_tmp,))
+            launch_ok, launch_msg = executor.execute_app(exe_path)
+            self.assertTrue(launch_ok, launch_msg)
+            mock_popen.assert_called_once_with([os.path.realpath(exe_path)], shell=False)
+
+    @patch("executor.subprocess.Popen")
+    def test_lstat_oserror_rejected_fail_closed(self, mock_popen):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            exe_path = os.path.join(real_tmp, "unreadable_app.exe")
+            with open(exe_path, "wb") as f:
+                f.write(b"MZ")
+
+            with patch("executor.os.lstat", side_effect=OSError("Simulated lstat I/O failure")):
+                ok, _, reason = validate_trusted_executable_path(exe_path, trusted_roots=(real_tmp,))
+                self.assertFalse(ok)
+                self.assertIn("failed to stat", reason.lower())
+
+                executor = Executor(trusted_roots=(real_tmp,))
+                launch_ok, launch_msg = executor.execute_app(exe_path)
+                self.assertFalse(launch_ok)
+                self.assertIn("failed to stat", launch_msg.lower())
+
+            mock_popen.assert_not_called()
+
+    @patch("executor.os.startfile", create=True)
+    @patch("executor.subprocess.Popen")
+    def test_open_notepad_chain_resolver_returning_reparse_point_rejected(self, mock_popen, mock_startfile):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            reparse_notepad = os.path.join(real_tmp, "notepad.exe")
+            with open(reparse_notepad, "wb") as f:
+                f.write(b"MZ")
+
+            resolver = AppResolver(
+                trusted_roots=(real_tmp,),
+                app_index={},
+                start_menu_roots=[],
+                install_roots=[],
+                path_dirs=[],
+                uwp_index={},
+                enable_execution_alias=False,
+            )
+            engine = ArcEngine(executor=Executor(trusted_roots=(real_tmp,)))
+            engine.app_resolver = resolver
+            engine.planner.app_resolver = resolver
+            engine.process_command("start")
+
+            fake_reparse_stat = types.SimpleNamespace(
+                st_file_attributes=getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400),
+                st_mode=stat.S_IFREG | 0o644,
+            )
+            orig_lstat = os.lstat
+
+            def _fake_lstat(path, *args, **kwargs):
+                if os.path.normcase(os.fspath(path)) == os.path.normcase(reparse_notepad):
+                    return fake_reparse_stat
+                return orig_lstat(path, *args, **kwargs)
+
+            with patch("executor.os.lstat", side_effect=_fake_lstat):
+                self.assertIsNone(resolver._finalize_resolved_path(reparse_notepad))
+                with patch.object(resolver, "resolve", return_value=reparse_notepad):
+                    result = engine.process_command_to_result("open notepad")
+
+            self.assertEqual(result.status, ExecutionStatus.FAILED)
+            self.assertEqual(result.failure_category, FailureCategory.ACTION_VALIDATION_FAILED)
+            self.assertIn("reparse point", result.message.lower())
+            mock_popen.assert_not_called()
+            mock_startfile.assert_not_called()
 
 
 if __name__ == "__main__":

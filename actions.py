@@ -426,10 +426,15 @@ class AppLaunchAction(Action):
             )
 
         if proc_name:
+            # M6.4.1: a native launch is SUCCESS only if a NEW process with this image name
+            # appears (absent from the pre-execution baseline). A pre-existing process of the
+            # same name proves nothing about this launch.
             return ExpectedState(
                 process_name=proc_name,
                 expect_process_running=True,
                 is_intermediate=False,
+                action_kind="app_launch",
+                requires_launch_delta_for_success=True,
                 description=f"Application process '{proc_name}' is active."
             )
         else:

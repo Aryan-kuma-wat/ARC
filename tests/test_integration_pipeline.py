@@ -19,6 +19,7 @@ class TestIntegrationPipeline(unittest.TestCase):
 
     def setUp(self):
         tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_pipe_")
+        self._tmp_dir = tmp_dir
         self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
         for name in ("notepad.exe", "calc.exe", "chrome.exe", "WINWORD.EXE"):
             with open(os.path.join(tmp_dir, name), "wb") as f:
@@ -48,7 +49,7 @@ class TestIntegrationPipeline(unittest.TestCase):
     @patch("app_resolver.AppResolver.resolve")
     def test_open_chrome_pipeline(self, mock_resolve, mock_exec_app, mock_obs_proc):
         """Test 'open chrome' pipeline execution"""
-        mock_resolve.return_value = "C:\\Program Files\\Google\\Chrome\\chrome.exe"
+        mock_resolve.return_value = os.path.join(self._tmp_dir, "chrome.exe")
         mock_exec_app.return_value = (True, "Launched application")
 
         result = self.engine.process_command_to_result("open chrome")
@@ -93,10 +94,15 @@ class TestIntegrationPipeline(unittest.TestCase):
         self.assertIn("The document itself was not created.", result.message)
         self.assertNotIn("New file created successfully", result.message)
 
+    # M6.4.1: launch-delta verification needs pre/post process snapshots showing a NEW pid per launch
+    @patch("observer.Observer._get_running_processes", side_effect=[
+        [], [(9001, "notepad.exe")],
+        [(9001, "notepad.exe")], [(9001, "notepad.exe"), (9002, "calc.exe")],
+    ])
     @patch("observer.Observer.is_process_running", return_value=True)
     @patch("executor.Executor.execute_app")
     @patch("app_resolver.AppResolver.resolve")
-    def test_command_chaining_pipeline(self, mock_resolve, mock_exec_app, mock_obs_proc):
+    def test_command_chaining_pipeline(self, mock_resolve, mock_exec_app, mock_obs_proc, mock_procs):
         """Test multi-step command chaining: 'open notepad then open calc'"""
         mock_resolve.side_effect = lambda app: f"C:\\Windows\\System32\\{app}.exe"
         mock_exec_app.return_value = (True, "Launched application")

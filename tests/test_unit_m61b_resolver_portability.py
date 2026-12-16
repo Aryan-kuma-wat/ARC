@@ -35,21 +35,31 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
 
     @patch("executor.subprocess.Popen")
     def test_execute_app_exe_path_with_spaces_uses_shell_false_list(self, mock_popen):
-        executor = Executor()
-        exe_path = r"C:\Program Files\My Custom App\app launcher.exe"
-        ok, msg = executor.execute_app(exe_path)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app_dir = os.path.realpath(os.path.join(tmpdir, "My Custom App"))
+            os.makedirs(app_dir, exist_ok=True)
+            exe_path = os.path.join(app_dir, "app launcher.exe")
+            with open(exe_path, "wb") as f:
+                f.write(b"MZ")
+            executor = Executor(trusted_roots=(app_dir,))
+            ok, msg = executor.execute_app(exe_path)
 
-        self.assertTrue(ok, msg)
-        mock_popen.assert_called_once_with([exe_path], shell=False)
+            self.assertTrue(ok, msg)
+            mock_popen.assert_called_once_with([exe_path], shell=False)
 
     @patch("executor.subprocess.Popen")
     def test_execute_app_unicode_exe_path_uses_shell_false_list(self, mock_popen):
-        executor = Executor(trusted_roots=(r"C:\Users\Jöhn Dœ\App",))
-        exe_path = "C:\\Users\\Jöhn Dœ\\App\\tést_app_αβ.exe"
-        ok, msg = executor.execute_app(exe_path)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            unicode_dir = os.path.realpath(os.path.join(tmpdir, "Jöhn Dœ", "App"))
+            os.makedirs(unicode_dir, exist_ok=True)
+            exe_path = os.path.join(unicode_dir, "tést_app_αβ.exe")
+            with open(exe_path, "wb") as f:
+                f.write(b"MZ")
+            executor = Executor(trusted_roots=(unicode_dir,))
+            ok, msg = executor.execute_app(exe_path)
 
-        self.assertTrue(ok, msg)
-        mock_popen.assert_called_once_with([exe_path], shell=False)
+            self.assertTrue(ok, msg)
+            mock_popen.assert_called_once_with([exe_path], shell=False)
 
     @patch("executor.subprocess.Popen")
     def test_execute_app_uwp_uses_explorer_argv_shell_false(self, mock_popen):
@@ -84,12 +94,17 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
 
     @patch("executor.subprocess.Popen", side_effect=OSError("Access denied"))
     def test_execute_app_launch_failure_propagates_error_honestly(self, mock_popen):
-        executor = Executor()
-        ok, msg = executor.execute_app(r"C:\Program Files\App\tool.exe")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            tool_path = os.path.join(real_tmp, "tool.exe")
+            with open(tool_path, "wb") as f:
+                f.write(b"MZ")
+            executor = Executor(trusted_roots=(real_tmp,))
+            ok, msg = executor.execute_app(tool_path)
 
-        self.assertFalse(ok)
-        self.assertIn("Access denied", msg)
-        mock_popen.assert_called_once_with([r"C:\Program Files\App\tool.exe"], shell=False)
+            self.assertFalse(ok)
+            self.assertIn("Access denied", msg)
+            mock_popen.assert_called_once_with([tool_path], shell=False)
 
     @patch("executor.subprocess.Popen")
     def test_execute_app_rejects_batch_scripts_without_shell_fallback(self, mock_popen):
@@ -102,19 +117,23 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
 
     @patch("executor.subprocess.Popen", side_effect=FileNotFoundError("Not found"))
     def test_execute_app_shell_metacharacter_input_passed_as_literal_not_shell(self, mock_popen):
-        executor = Executor()
-        # Bare unfound metacharacter string fails closed without falling back to Popen([bare_name])
-        bare_cmd = "notepad.exe & calc.exe"
-        with patch("executor.shutil.which", return_value=None):
-            ok_bare, _ = executor.execute_app(bare_cmd)
-        self.assertFalse(ok_bare)
-        mock_popen.assert_not_called()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            trusted_cmd = os.path.join(real_tmp, "notepad & calc.exe")
+            with open(trusted_cmd, "wb") as f:
+                f.write(b"MZ")
+            executor = Executor(trusted_roots=(real_tmp,))
+            # Bare unfound metacharacter string fails closed without falling back to Popen([bare_name])
+            bare_cmd = "notepad.exe & calc.exe"
+            with patch("executor.shutil.which", return_value=None):
+                ok_bare, _ = executor.execute_app(bare_cmd)
+            self.assertFalse(ok_bare)
+            mock_popen.assert_not_called()
 
-        # Trusted resolved/qualified path with metacharacters is passed as literal argv with shell=False
-        trusted_cmd = r"C:\Program Files\My App\notepad & calc.exe"
-        ok, _ = executor.execute_app(trusted_cmd)
-        self.assertFalse(ok)
-        mock_popen.assert_called_once_with([trusted_cmd], shell=False)
+            # Trusted resolved/qualified path with metacharacters is passed as literal argv with shell=False
+            ok, _ = executor.execute_app(trusted_cmd)
+            self.assertFalse(ok)
+            mock_popen.assert_called_once_with([trusted_cmd], shell=False)
 
 
 class TestFileResolverPortabilityAndAmbiguity(unittest.TestCase):

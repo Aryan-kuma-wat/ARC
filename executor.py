@@ -6,6 +6,7 @@ Executes system actions (launch apps, open files, open websites)
 import os
 import re
 import shutil
+import stat
 import subprocess
 import urllib.parse
 from typing import Tuple, Set, Optional, Sequence, List
@@ -145,14 +146,40 @@ def get_default_trusted_executable_roots() -> Tuple[str, ...]:
     return tuple(seen)
 
 
+def _is_unresolved_reparse_point(real_path: str) -> Tuple[bool, str]:
+    """
+    Detect unresolved symlinks, junctions, or Windows AppExecLink reparse points
+    on a canonicalized path. Fails closed if os.lstat raises OSError.
+
+    Known limitation: lstat-then-launch is not atomic (TOCTOU), same as existing
+    revalidate-then-act checks.
+    """
+    try:
+        st = os.lstat(real_path)
+    except OSError as exc:
+        return True, f"Failed to stat application path '{real_path}': {exc}"
+
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    file_attrs = getattr(st, "st_file_attributes", None)
+    if isinstance(file_attrs, int) and (file_attrs & reparse_flag):
+        return True, f"Reparse point / AppExecLink executable path rejected: '{real_path}'."
+
+    st_mode = getattr(st, "st_mode", 0)
+    if (isinstance(st_mode, int) and stat.S_ISLNK(st_mode)) or os.path.islink(real_path):
+        return True, f"Symbolic link executable path rejected: '{real_path}'."
+
+    return False, ""
+
+
 def validate_trusted_executable_path(
     target_path: str,
     trusted_roots: Optional[Sequence[str]] = None,
 ) -> Tuple[bool, str, str]:
     """
     Canonicalize and validate an executable/shortcut path against trusted roots.
-    Rejects traversal, UNC/device prefixes, relative paths, and symlink/junction
-    escapes outside trusted executable roots.
+    Rejects traversal, UNC/device prefixes, relative paths, symlink/junction
+    escapes outside trusted executable roots, and unresolved reparse points.
+    The target must exist: a path that cannot be lstat'ed is rejected (fail closed).
     Returns (is_valid, canonical_real_path, rejection_reason).
     """
     if not target_path or not isinstance(target_path, str) or not target_path.strip():
@@ -202,6 +229,9 @@ def validate_trusted_executable_path(
     for norm_root in roots:
         try:
             if os.path.commonpath([norm_root, norm_real]) == norm_root:
+                is_reparse, reparse_reason = _is_unresolved_reparse_point(real_path)
+                if is_reparse:
+                    return False, "", reparse_reason
                 return True, real_path, ""
         except ValueError:
             continue
