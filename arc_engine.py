@@ -567,7 +567,66 @@ class ArcEngine:
             return False
         return True
 
+    def _engine_trace_ids(self) -> set:
+        try:
+            return {t.execution_id for t in self.execution_engine.trace_logger.get_history()}
+        except Exception:
+            return set()
+
+    def _record_no_dispatch_if_untraced(self, before_ids: set, command: Any, message: Any,
+                                        status: Optional[ExecutionStatus] = None,
+                                        category: Optional[FailureCategory] = None) -> Optional[str]:
+        """
+        M7.1: if a top-level command finished without ExecutionEngine.execute_plan creating a trace, record a
+        no-dispatch trace so every command is explainable. Every desktop side effect is dispatched through
+        execute_plan, which always starts a trace (tests/test_trace_report.py guards that arc_engine itself
+        calls no executor/subprocess/startfile API), so "no new trace" means no desktop action was dispatched.
+        Trace recording must never change the command's outcome, so failures here are swallowed.
+        """
+        try:
+            logger = self.execution_engine.trace_logger
+            if any(t.execution_id not in before_ids for t in logger.get_history()):
+                return None
+            trace = logger.record_no_dispatch(
+                command if isinstance(command, str) else "",
+                message if isinstance(message, str) else "",
+                status, category,
+            )
+            return trace.execution_id
+        except Exception:
+            return None
+
     def process_command(self, command: str) -> str:
+        """Process a user command (string result). M7.1: records a no-dispatch trace when nothing was traced."""
+        depth = getattr(self, "_trace_wrap_depth", 0)
+        before = self._engine_trace_ids() if depth == 0 else None
+        self._trace_wrap_depth = depth + 1
+        try:
+            message = self._process_command_impl(command)
+        finally:
+            self._trace_wrap_depth = depth
+        if before is not None:
+            self._record_no_dispatch_if_untraced(before, command, message)
+        return message
+
+    def process_command_to_result(self, command: str) -> ExecutionResult:
+        """Process a command (ExecutionResult). M7.1: records a no-dispatch trace when nothing was traced."""
+        depth = getattr(self, "_trace_wrap_depth", 0)
+        before = self._engine_trace_ids() if depth == 0 else None
+        self._trace_wrap_depth = depth + 1
+        try:
+            result = self._process_command_to_result_impl(command)
+        finally:
+            self._trace_wrap_depth = depth
+        if before is not None and isinstance(result, ExecutionResult):
+            trace_id = self._record_no_dispatch_if_untraced(
+                before, command, result.message, result.status, result.failure_category
+            )
+            if trace_id is not None and result.trace_id is None:
+                result.trace_id = trace_id
+        return result
+
+    def _process_command_impl(self, command: str) -> str:
         """
         Process a user command through the Intent -> Plan -> Execution pipeline
 
@@ -628,7 +687,7 @@ class ArcEngine:
                 self._request_proposals = None
                 self._request_failures = None
 
-    def process_command_to_result(self, command: str) -> ExecutionResult:
+    def _process_command_to_result_impl(self, command: str) -> ExecutionResult:
         """
         Process command and return raw ExecutionResult object
         """
@@ -1103,11 +1162,9 @@ class ArcEngine:
         # Check if user is selecting from a previous list
         if hasattr(self, 'pending_selection') and self.pending_selection:
             if entity and entity.isdigit():
-                sel_msg = self._handle_selection(int(entity))
-                return StepExecutionResult(message=sel_msg, success=True, execution_status=ExecutionStatus.SUCCESS)
+                return self._handle_selection(int(entity))
             elif command.isdigit():
-                sel_msg = self._handle_selection(int(command))
-                return StepExecutionResult(message=sel_msg, success=True, execution_status=ExecutionStatus.SUCCESS)
+                return self._handle_selection(int(command))
 
         # Boundary validation: verify all intents to plan have explicitly authorized goals
         is_goals_valid, goal_err = self._validate_intents_supported(resolved_intents)
@@ -2103,21 +2160,55 @@ class ArcEngine:
         response += "\nType the number to open, or type a new command."
         return response
 
-    def _handle_selection(self, selection: int) -> str:
+    def _handle_selection(self, selection: int) -> StepExecutionResult:
+        """
+        Open the user's pick from a previous search list.
+
+        M7.1: the pick goes through the normal pipeline (planner -> plan_validator -> ExecutionEngine) as an
+        OPEN_FILE intent for the listed absolute path, so it gets whole-plan validation, per-action
+        revalidation, observation/verification and a trace. Previously it called executor.execute_file
+        directly and reported SUCCESS for an unvalidated, unverified, untraced side effect.
+        """
         if not hasattr(self, 'pending_selection') or not self.pending_selection:
-            return "No active selection. Please search for a file or folder first."
+            return StepExecutionResult(
+                message="No active selection. Please search for a file or folder first.",
+                success=False, execution_status=ExecutionStatus.FAILED,
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+            )
         if selection < 1 or selection > len(self.pending_selection):
-            return f"Invalid selection. Please choose a number between 1 and {len(self.pending_selection)}."
-        
-        path, is_exact, is_folder = self.pending_selection[selection - 1]
-        self.pending_selection = None
-        
-        success, message = self.executor.execute_file(path)
-        if success:
-            item_type = "folder" if is_folder else "file"
-            return f"Opening {item_type} '{os.path.basename(path)}'..."
-        else:
-            return f"Error opening: {message}"
+            return StepExecutionResult(
+                message=f"Invalid selection. Please choose a number between 1 and {len(self.pending_selection)}.",
+                success=False, execution_status=ExecutionStatus.FAILED,
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+            )
+
+        path, _is_exact, _is_folder = self.pending_selection[selection - 1]
+        self.pending_selection = None  # one-shot: a stale list can never be re-used
+
+        intent = Intent(
+            goal=IntentParser.INTENT_OPEN_FILE,
+            entities={"target": path, "path_ref": path},
+            constraints={"browser_target": False},
+            required_actions=["file_open"],
+            raw_command=f"open selection {selection}: {path}",
+        )
+        plan = self.planner.create_plan([intent])
+        is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
+        if not is_valid:
+            return StepExecutionResult(
+                message=val_msg, success=False,
+                execution_status=val_status or ExecutionStatus.FAILED,
+                failure_category=val_cat or FailureCategory.ACTION_VALIDATION_FAILED,
+            )
+        result = self._execute_plan_safely(plan)
+        self.context_store.update_from_execution(result, intent)
+        return StepExecutionResult(
+            message=result.message,
+            success=result.success,
+            execution_status=result.status,
+            failure_category=result.failure_category,
+            resolution_status=ResolutionStatus.RESOLVED,
+        )
 
     def _is_terminal_intent(self, goal: str) -> bool:
         terminal_intents = [

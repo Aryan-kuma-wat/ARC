@@ -27,8 +27,7 @@ from models import ExecutionStatus, ExecutionTrace, FailureCategory, Verificatio
 
 TRACE_SCHEMA_VERSION = 1
 NO_TRACE_MESSAGE = (
-    "No execution trace was recorded for the last command: it did not reach the execution engine "
-    "(it was rejected or handled before planning finished)."
+    "No execution trace was recorded for the last command (it may have stopped with an error)."
 )
 _MAX_DEPTH = 4
 _MAX_ITEMS = 50
@@ -123,10 +122,16 @@ def _duration(trace: ExecutionTrace) -> Optional[float]:
     return None
 
 
+def _not_dispatched(trace: ExecutionTrace) -> bool:
+    return getattr(trace, "dispatched", None) is False
+
+
 def _rejected_before_execution(trace: ExecutionTrace) -> bool:
     """True only on a positive pre-dispatch signal: no step recorded AND a pre-dispatch failure category.
     Every dispatched step is recorded by the engine (audit J1), so any other step-less failure is reported
     as unconfirmed, never as "no action ran"."""
+    if _not_dispatched(trace):
+        return not trace.action_traces and trace.status in (ExecutionStatus.FAILED, ExecutionStatus.BLOCKED)
     return (
         not trace.action_traces
         and trace.status in (ExecutionStatus.FAILED, ExecutionStatus.BLOCKED)
@@ -175,6 +180,8 @@ def trace_to_dict(trace: ExecutionTrace) -> Dict[str, Any]:
         "status": _enum_value(trace.status),
         "status_label": status_label(trace.status),
         "failure_category": _enum_value(trace.failure_category),
+        "dispatched": False if _not_dispatched(trace) else None,
+        "outcome_message": _json_safe(getattr(trace, "outcome_message", None)),
         "rejected_before_execution": _rejected_before_execution(trace),
         "not_run_actions": _json_safe(_not_run_actions(trace)),
         "start_time": _json_safe(trace.start_time),
@@ -199,6 +206,19 @@ def render_trace(trace: ExecutionTrace) -> str:
         lines.append(f"  Intent  : {_clean(trace.intent_goal)}")
     if trace.plan_action_names:
         lines.append(f"  Plan    : {' -> '.join(_clean(a) for a in trace.plan_action_names)}")
+    if _not_dispatched(trace):
+        outcome = "NOT DISPATCHED"
+        if isinstance(trace.status, ExecutionStatus):
+            reported = _enum_value(trace.status)
+            if trace.failure_category is not None:
+                reported += f", {_enum_value(trace.failure_category)}"
+            outcome += f" (reported {reported})"
+        lines.append(f"  Outcome : {outcome}")
+        lines.append("  No desktop action ran: the command never reached the execution engine.")
+        message = getattr(trace, "outcome_message", None)
+        if message:
+            lines.append(f"  ARC said: {_clean(message.strip())[:_MAX_STR]}")
+        return "\n".join(lines)
     outcome = status_label(trace.status)
     if trace.failure_category is not None:
         outcome += f" ({_enum_value(trace.failure_category)})"
