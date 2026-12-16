@@ -603,7 +603,7 @@ class TestM641NativeAppLaunchDelta(unittest.TestCase):
         self.assertEqual(es.process_name.lower(), "notepad.exe")
 
     def test_preexisting_notepad_only_is_not_success(self):
-        result, mock_exec = self._run([[(4, "system"), (4242, "notepad.exe")], [(4, "system"), (4242, "notepad.exe")]])
+        result, mock_exec = self._run([[(4, "system"), (4242, "notepad.exe")], [(4, "system"), (4242, "notepad.exe")], [(4, "system"), (4242, "notepad.exe")]])
         mock_exec.execute_app.assert_called_once()
         self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
         self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
@@ -661,9 +661,27 @@ class TestM641NativeAppLaunchDelta(unittest.TestCase):
                 self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
                 self.assertEqual(result.failure_category, FailureCategory.OBSERVATION_FAILED)
 
-    def test_observer_rejects_negative_settle(self):
-        with self.assertRaises(ValueError):
-            Observer(launch_settle_seconds=-1)
+    def test_observer_rejects_invalid_settle(self):
+        for bad in (-1, float("nan"), float("inf"), True, "0.5", None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                Observer(launch_settle_seconds=bad)
+
+    def test_store_pid_first_seen_in_liveness_recheck_is_success(self):
+        # M6.5 audit C1: stub 5555 visible right after launch, gone at re-check, real Store PID 6666 appears
+        result, _ = self._run([
+            [(4, "system")],
+            [(4, "system"), (5555, "notepad.exe")],
+            [(4, "system"), (6666, "notepad.exe")],
+        ])
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS)
+
+    def test_preexisting_pid_alone_in_recheck_is_not_success(self):
+        result, _ = self._run([
+            [(4, "system"), (4242, "notepad.exe")],
+            [(4, "system"), (4242, "notepad.exe"), (5555, "notepad.exe")],
+            [(4, "system"), (4242, "notepad.exe")],
+        ])
+        self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
 
     def test_verifier_rejects_missing_delta_even_if_flag_cleared_but_kind_set(self):
         from models import ExpectedState

@@ -47,6 +47,9 @@ Security-critical files (treat every change as an audit target): `execution_engi
 - Run: `python -m pytest -q` from the repo root (`pytest.ini` sets `testpaths = tests`).
   Root-level `test_*.py` and `gate5*_test.py` are manual scripts: never run them in
   automation, they launch real apps.
+- `tests_live/` holds real-desktop tests (they launch Notepad). Only the CI job
+  `pytest-windows-live` on the disposable windows-latest runner runs them; never run
+  them on a personal machine without the owner's consent.
 - The suite targets Windows. On Linux, `windows_resolver` fails at construction
   (`ctypes.WINFUNCTYPE`) and resolver tests need real Windows apps, so a Linux run is
   partial evidence only. CI on `windows-latest` (`.github/workflows/tests.yml`) is the

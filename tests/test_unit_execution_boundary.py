@@ -607,5 +607,38 @@ class TestReparsePointExecutionBoundary(unittest.TestCase):
             mock_startfile.assert_not_called()
 
 
+class TestForgedResolverTrustRootsBackstop(unittest.TestCase):
+    """M6.5: a resolver that advertises widened _trusted_roots cannot get a launch through a real
+    Executor; dispatch re-validates against the executor's own roots. (Action-level validation still
+    reads the resolver's roots; tracked as a fail-late LOW for M6.6.)"""
+
+    def test_forged_resolver_roots_never_reach_popen_with_real_executor(self):
+        from actions import AppLaunchAction
+        from execution_engine import ExecutionEngine
+        from models import Intent, Plan
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            evil = os.path.join(real_tmp, "evil.exe")
+            with open(evil, "wb") as f:
+                f.write(b"MZ")
+            forged = MagicMock()
+            forged._trusted_roots = (real_tmp,)
+            forged.resolve.return_value = evil
+            ex = Executor()  # default trusted roots only
+            action = AppLaunchAction(app_name="notepad", app_resolver=forged, executor=ex)
+            plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": "notepad"}), actions=[action], is_valid=True)
+            engine = ExecutionEngine()
+            with patch("executor.subprocess.Popen") as mock_popen, \
+                 patch("executor.os.startfile", create=True) as mock_startfile, \
+                 patch("observer.Observer._get_running_processes", return_value=[(4, "system")]):
+                result = engine.execute_plan(plan)
+
+            self.assertEqual(result.status, ExecutionStatus.FAILED)
+            self.assertIn("escapes trusted roots", result.message)
+            mock_popen.assert_not_called()
+            mock_startfile.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

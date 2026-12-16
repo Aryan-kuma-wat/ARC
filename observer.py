@@ -6,6 +6,7 @@ Gathers current OS system state telemetry without evaluation.
 import csv
 import io
 import os
+import math
 import time
 import subprocess
 from typing import Dict, Any, Optional, List, Tuple
@@ -46,8 +47,13 @@ class Observer:
         self.timeout_seconds = float(timeout_seconds)
         self.poll_interval = float(poll_interval)
         self.window_resolver = window_resolver
-        if not isinstance(launch_settle_seconds, (int, float)) or launch_settle_seconds < 0:
-            raise ValueError(f"launch_settle_seconds must be a non-negative number, got {launch_settle_seconds!r}")
+        if (
+            isinstance(launch_settle_seconds, bool)
+            or not isinstance(launch_settle_seconds, (int, float))
+            or not math.isfinite(launch_settle_seconds)
+            or launch_settle_seconds < 0
+        ):
+            raise ValueError(f"launch_settle_seconds must be a finite non-negative number, got {launch_settle_seconds!r}")
         self.launch_settle_seconds = float(launch_settle_seconds)
 
     def _check_process_running_once(self, process_name: str) -> Optional[bool]:
@@ -409,8 +415,9 @@ class Observer:
         Launch delta for native app launches (M6.4.1, hardened in M6.4.3).
 
         SUCCESS evidence = at least one PID whose image name equals the expected process name
-        (case-insensitive), absent from the pre-execution baseline, and STILL present after a short
-        settle delay (``launch_settle_seconds``).
+        (case-insensitive), absent from the pre-execution baseline, and present at a liveness
+        re-check after a short settle delay (``launch_settle_seconds``). The re-check runs whenever
+        telemetry is available, so a process that first appears during the settle window counts.
 
         Fail closed: a missing OR empty process list (before, after, or at the liveness re-check)
         counts as unavailable telemetry. A real Windows process list always contains System/Idle,
@@ -434,7 +441,10 @@ class Observer:
         available = bool(proc_lower) and _usable(before_procs) and _usable(after_procs)
 
         alive_pids: List[int] = []
-        if available and candidate_pids:
+        if available:
+            # Liveness re-check (M6.4.3), widened in M6.5 (audit C1): any matching PID that is
+            # absent from the baseline and alive at the re-check counts, including one that first
+            # appears only in the re-check (launcher stub replaced by the real Store process).
             if self.launch_settle_seconds > 0:
                 time.sleep(self.launch_settle_seconds)
             confirm_procs = self._get_running_processes()
@@ -442,7 +452,7 @@ class Observer:
                 available = False
             else:
                 confirm_pids = {pid for pid, img in confirm_procs if img == proc_lower}
-                alive_pids = sorted(candidate_pids & confirm_pids)
+                alive_pids = sorted(confirm_pids - before_pids)
 
         new_pids = alive_pids if available else []
         return {
