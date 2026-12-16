@@ -24,3 +24,22 @@ jobs:
           python -m pip install -r requirements.txt pytest pytest-timeout
       - name: Run test suite (tests/ only, no live desktop mutation)
         run: python -m pytest -q -ra --timeout=120 --timeout-method=thread tests
+
+  # M6.5: real desktop side effects (launches notepad.exe) on the disposable runner only.
+  # tests_live/ is outside pytest.ini testpaths, so local `python -m pytest -q` never runs it.
+  pytest-windows-live:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest pytest-timeout
+      - name: Run live Windows lane (real Notepad launch, real App Execution Alias)
+        env:
+          ARC_LIVE_DESKTOP_TESTS: "1"
+        run: python -m pytest -q -ra -s --timeout=180 --timeout-method=thread tests_live

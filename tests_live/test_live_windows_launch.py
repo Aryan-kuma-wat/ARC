@@ -1,0 +1,102 @@
+"""
+M6.5 live Windows evidence lane.
+
+These tests perform REAL desktop side effects (they launch notepad.exe) and are meant to run
+only on a disposable CI runner (the `pytest-windows-live` job in .github/workflows/tests.yml).
+They are outside pytest.ini `testpaths`, so `python -m pytest -q` never collects them.
+Do not run them on a personal machine unless you accept a Notepad window being opened and
+closed. Cleanup kills notepad.exe PIDs that appeared during the test, which on a shared
+machine could include a Notepad the user opened meanwhile; hence the explicit opt-in below.
+"""
+
+import csv
+import glob
+import io
+import os
+import stat
+import subprocess
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+IS_WINDOWS = os.name == "nt"
+# Explicit opt-in: set only by the pytest-windows-live CI job. Without it every test here skips,
+# so an accidental local run never launches or kills anything (audit E1).
+LIVE_OPT_IN = os.environ.get("ARC_LIVE_DESKTOP_TESTS") == "1"
+LIVE_ENABLED = IS_WINDOWS and LIVE_OPT_IN
+LIVE_SKIP_REASON = "live Windows lane: requires Windows and ARC_LIVE_DESKTOP_TESTS=1 (CI runner only)"
+
+
+def _notepad_pids():
+    out = subprocess.run(
+        ["tasklist", "/FO", "CSV", "/NH", "/FI", "IMAGENAME eq notepad.exe"],
+        capture_output=True, text=True, timeout=15,
+    ).stdout
+    pids = set()
+    for row in csv.reader(io.StringIO(out)):
+        if len(row) >= 2 and row[0].strip().lower() == "notepad.exe":
+            try:
+                pids.add(int(row[1]))
+            except ValueError:
+                pass
+    return pids
+
+
+def _kill(pids):
+    for pid in pids:
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, timeout=15)
+
+
+@unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
+class TestLiveNotepadLaunchVerification(unittest.TestCase):
+    def setUp(self):
+        self._before = _notepad_pids()
+        self.addCleanup(lambda: _kill(_notepad_pids() - self._before))
+
+    def test_open_notepad_fresh_launch_is_success_with_new_pid(self):
+        from arc_engine import ArcEngine
+        from models import ExecutionStatus
+
+        engine = ArcEngine()
+        engine.state = ArcEngine.STATE_ACTIVE
+        result = engine.process_command_to_result("open notepad")
+        new_pids = _notepad_pids() - self._before
+        print(f"\n[live] status={result.status} category={result.failure_category} "
+              f"before={sorted(self._before)} new={sorted(new_pids)} msg={result.message!r}")
+
+        self.assertTrue(new_pids, "a real notepad process must have been launched")
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+
+    def test_observer_snapshot_is_nonempty_and_parses_real_tasklist(self):
+        from observer import Observer
+
+        procs = Observer()._get_running_processes()
+        self.assertIsInstance(procs, list)
+        self.assertTrue(procs, "real tasklist output must parse to a non-empty list")
+        self.assertTrue(any(img == "system" for _, img in procs) or len(procs) > 5)
+
+
+@unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
+class TestLiveAppExecutionAliasRejected(unittest.TestCase):
+    def test_real_windowsapps_alias_is_rejected_as_reparse_point(self):
+        from executor import validate_trusted_executable_path
+
+        alias_dir = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps")
+        aliases = sorted(glob.glob(os.path.join(alias_dir, "*.exe")))
+        if not aliases:
+            self.skipTest(f"no App Execution Alias found under {alias_dir!r} on this runner")
+        alias = aliases[0]
+        st = os.lstat(alias)
+        attrs = getattr(st, "st_file_attributes", 0)
+        print(f"\n[live] alias={alias!r} attrs=0x{attrs:x} reparse_tag=0x{getattr(st, 'st_reparse_tag', 0):x}")
+        self.assertTrue(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT, "real alias should carry the reparse attribute")
+
+        ok, _, reason = validate_trusted_executable_path(alias, trusted_roots=(alias_dir,))
+        self.assertFalse(ok)
+        self.assertIn("reparse point", reason.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
