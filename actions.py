@@ -44,7 +44,7 @@ from file_resolver import FileResolver
 from web_resolver import WebResolver
 from app_closer import AppCloser
 from close_authorization import dispatch_close_operation, verify_close_authorization
-from executor import Executor, SUPPORTED_FILE_EXTENSIONS, validate_trusted_executable_path
+from executor import Executor, SUPPORTED_FILE_EXTENSIONS, is_valid_uwp_app_id, validate_trusted_executable_path
 import urllib.parse
 
 # Prohibited dangerous / internal URL schemes
@@ -112,14 +112,16 @@ _LAUNCHER_IMAGE_ALIASES: Dict[str, frozenset] = {
 
 
 # M6.6: Store package-family prefixes a known app may legitimately resolve to (as "uwp:<AUMID>").
+# Each entry is a full PackageFamilyName (name + publisher hash) followed by "!", so a look-alike
+# package from another publisher ("microsoft.windowsnotepad_evil!App") does not match (audit G1).
 _ALLOWED_UWP_PACKAGE_PREFIXES: Dict[str, frozenset] = {
-    "calculatorapp.exe": frozenset({"microsoft.windowscalculator_"}),
-    "systemsettings.exe": frozenset({"windows.immersivecontrolpanel_"}),
-    "mspaint.exe": frozenset({"microsoft.paint_"}),
-    "notepad.exe": frozenset({"microsoft.windowsnotepad_"}),
-    "snippingtool.exe": frozenset({"microsoft.screensketch_"}),
-    "teams.exe": frozenset({"msteams_"}),
-    "spotify.exe": frozenset({"spotifyab.spotifymusic_"}),
+    "calculatorapp.exe": frozenset({"microsoft.windowscalculator_8wekyb3d8bbwe!"}),
+    "systemsettings.exe": frozenset({"windows.immersivecontrolpanel_cw5n1h2txyewy!"}),
+    "mspaint.exe": frozenset({"microsoft.paint_8wekyb3d8bbwe!"}),
+    "notepad.exe": frozenset({"microsoft.windowsnotepad_8wekyb3d8bbwe!"}),
+    "snippingtool.exe": frozenset({"microsoft.screensketch_8wekyb3d8bbwe!"}),
+    "teams.exe": frozenset({"msteams_8wekyb3d8bbwe!"}),
+    "spotify.exe": frozenset({"spotifyab.spotifymusic_zpdnekdrzrea0!"}),
 }
 
 
@@ -141,6 +143,9 @@ def _known_app_target_binding_error(app_name: Optional[str], target: str) -> Opt
     lower = cleaned.lower()
     if lower.startswith("uwp:"):
         app_id = lower[4:].strip()
+        # Same syntax check the Executor applies at dispatch, now in Phase 1 (audit G2).
+        if not is_valid_uwp_app_id(cleaned[4:].strip()):
+            return f"Resolved Store app id '{cleaned}' is malformed."
         prefixes = frozenset().union(*(_ALLOWED_UWP_PACKAGE_PREFIXES.get(img, frozenset()) for img in expected))
         if any(app_id.startswith(pfx) for pfx in prefixes):
             return None

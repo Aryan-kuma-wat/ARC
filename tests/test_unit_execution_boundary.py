@@ -703,6 +703,18 @@ class TestResolverAuthenticityImageBinding(unittest.TestCase):
         self.assertIsNotNone(actions_mod._known_app_target_binding_error("calculator", "uwp:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"))
         self.assertIsNone(actions_mod._known_app_target_binding_error("unlisted tool", "C:/trusted/more.com"))
 
+    def test_store_id_publisher_pinned_and_syntax_checked_in_phase1(self):
+        # audit G1/G2 (#10): look-alike publisher and malformed ids rejected before dispatch
+        import actions as actions_mod
+        for bad in (
+            "uwp:Microsoft.WindowsNotepad_evilpublisher!App",
+            "uwp:Microsoft.WindowsNotepad_8wekyb3d8bbwe",
+            "uwp:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App & calc",
+            "uwp:Microsoft.WindowsNotepad_8wekyb3d8bbwe!..\\App",
+        ):
+            with self.subTest(bad=bad):
+                self.assertIsNotNone(actions_mod._known_app_target_binding_error("notepad", bad))
+
     def test_chain_with_com_substitution_has_zero_side_effects(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             real_tmp = os.path.realpath(tmpdir)
