@@ -47,6 +47,7 @@ from close_authorization import dispatch_close_operation, verify_close_authoriza
 from executor import (
     Executor,
     SUPPORTED_FILE_EXTENSIONS,
+    canonicalize_open_target,
     is_valid_uwp_app_id,
     read_shortcut_target_path,
     validate_trusted_executable_path,
@@ -627,6 +628,13 @@ class FileOpenAction(Action):
         
         if not resolved:
             return False, f"Could not find '{path_ref}'. Check the path and try again."
+
+        # M7.2: resolve symlinks/junctions and check the real target (and the picked name) against the
+        # allowlist; from here on the canonical real path is what gets validated, sealed and opened.
+        ok_target, real_resolved, target_reason = canonicalize_open_target(resolved)
+        if not ok_target:
+            return False, target_reason
+        resolved = real_resolved
 
         if self._constructed_resolved_path is not None and resolved != self._constructed_resolved_path:
             return False, "File resolved path changed after initial validation."

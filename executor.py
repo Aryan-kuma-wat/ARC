@@ -272,6 +272,42 @@ def read_shortcut_target_path(lnk_path: str) -> Optional[str]:
         return None
 
 
+def canonicalize_open_target(path: str) -> Tuple[bool, str, str]:
+    """
+    M7.2: resolve a file/folder open target through symlinks and junctions (``os.path.realpath``) and apply
+    the extension allowlist to BOTH the name the user picked and the real target, so a ``report.pdf`` link
+    pointing at ``evil.exe`` (or any non-allowlisted file) is rejected. Returns ``(ok, real_path, reason)``;
+    callers must open ``real_path`` (or a path proven equal to it), never an unresolved link name.
+
+    Folders are allowed (opened with explorer.exe). Windows cloud-file / OneDrive placeholders are reparse
+    points that realpath does not redirect, so they keep working. Limitations: resolve-then-open is not
+    atomic (the target can be swapped after this check; execute_file re-checks immediately before opening),
+    and .lnk shortcut semantics are not involved because .lnk is not an allowlisted extension.
+    """
+    if not path or not isinstance(path, str):
+        return False, "", "Invalid file path."
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError) as exc:
+        return False, "", f"Could not resolve '{path}': {exc}"
+    if os.path.isdir(real):
+        return True, real, ""
+    name_ext = os.path.splitext(path)[1].lower()
+    if not name_ext and not os.path.lexists(path):
+        # Pre-M7.2 validation semantics kept: a not-yet-existing extensionless target may be a folder.
+        # It is not a link (nothing exists to link through); execute_file still refuses to startfile it.
+        return True, real, ""
+    real_ext = os.path.splitext(real)[1].lower()
+    for label, ext in (("name", name_ext), ("link target", real_ext)):
+        if not ext or ext not in SUPPORTED_FILE_EXTENSIONS:
+            shown = ext or "(none)"
+            return False, "", (
+                f"Opening files with extension '{shown}' is not supported for security reasons "
+                f"(checked the {label}: '{real if label == 'link target' else path}')."
+            )
+    return True, real, ""
+
+
 def validate_trusted_executable_path(
     target_path: str,
     trusted_roots: Optional[Sequence[str]] = None,
@@ -459,6 +495,19 @@ class Executor:
             if not file_path or not isinstance(file_path, str):
                 return False, "Invalid file path."
 
+            # M7.2 second-stage defense: re-resolve links immediately before opening, apply the extension
+            # allowlist to the name AND the real target, and open the real target only.
+            ok_target, real_path, reason = canonicalize_open_target(file_path)
+            if not ok_target:
+                return False, f"Execution blocked: {reason}"
+            if os.path.normcase(real_path) != os.path.normcase(os.path.abspath(file_path)):
+                return False, (
+                    f"Execution blocked: '{file_path}' resolves through a link to '{real_path}'; "
+                    "the target changed since validation."
+                )
+
+            # file_path is now proven to be its own real path (no link anywhere on it), so opening it is
+            # opening exactly the checked target.
             # Check if target is a folder BEFORE opening
             if os.path.isdir(file_path):
                 # For folders: use explorer.exe to bring window to foreground
@@ -466,7 +515,6 @@ class Executor:
                 subprocess.Popen(["explorer", file_path], shell=False)
                 return True, f"Opened folder"
 
-            # Second-stage defense: assert supported file extension before os.startfile
             ext = os.path.splitext(file_path)[1].lower()
             if not ext or ext not in SUPPORTED_FILE_EXTENSIONS:
                 return False, f"Execution blocked: opening files with extension '{ext}' is not supported for security reasons."
