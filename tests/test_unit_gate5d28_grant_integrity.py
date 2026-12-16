@@ -833,5 +833,44 @@ class TestDirectEntryPointCounterAudit(BaseM5D28TestCase):
             self.assertEqual(kernel32.TerminateProcess.call_count, 0)
 
 
+class TestEngineFinalizerLockReentrancy(unittest.TestCase):
+    """CI deadlock (PR 6, run 49678782471): an engine's weakref finalizer ran during GC while the same
+    thread held close_authorization._LOCK (grant revocation in authorize_close_execution) and blocked forever."""
+
+    def test_engine_finalizer_under_held_lock_does_not_deadlock(self):
+        import gc
+
+        class _Eng:
+            pass
+
+        done = threading.Event()
+        errors = []
+
+        def _worker():
+            try:
+                eng = _Eng()
+                secret = ca._register_engine_issuer(eng)
+                eid = id(eng)
+                self.assertEqual(ca._REGISTERED_ENGINE_SECRETS.get(eid), secret)
+                with ca._LOCK:
+                    del eng
+                    gc.collect()  # finalizer runs here, in the thread that holds _LOCK
+                self.assertNotEqual(ca._REGISTERED_ENGINE_SECRETS.get(eid), secret)
+            except BaseException as exc:  # surfaced in main thread
+                errors.append(exc)
+            finally:
+                done.set()
+
+        # Same lock type as production, but a private instance: a regression blocks only this
+        # instance and cannot wedge the rest of the suite.
+        private_lock = threading.RLock() if isinstance(ca._LOCK, type(threading.RLock())) else threading.Lock()
+        with patch.object(ca, "_LOCK", private_lock):
+            t = threading.Thread(target=_worker, daemon=True)
+            t.start()
+            finished = done.wait(timeout=10)
+        self.assertTrue(finished, "finalizer deadlocked on close_authorization._LOCK")
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

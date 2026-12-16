@@ -34,7 +34,9 @@ import weakref
 
 
 _ISSUER_SECRET: bytes = secrets.token_bytes(32)
-_LOCK = threading.Lock()
+# RLock: weakref finalizers (engine secret cleanup) can run during GC inside a
+# critical section of the same thread; a plain Lock self-deadlocks there.
+_LOCK = threading.RLock()
 _DISPATCH_LOCK = threading.RLock()
 _T = TypeVar("_T")
 _REGISTERED_ENGINE_SECRETS: Dict[int, bytes] = {}
