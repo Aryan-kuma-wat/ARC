@@ -1020,5 +1020,130 @@ class TestUnknownAppShortcutLaunchesVerifiedTarget(unittest.TestCase):
             self.assertFalse(result.success)
 
 
+class TestFileOpenLinkTarget(unittest.TestCase):
+    """M7.2: a file/folder open target is resolved through links and the REAL target is checked and opened.
+
+    Each test uses a real symlink when the OS allows creating one, otherwise it simulates the link by
+    patching os.path.realpath (same code path, no skip)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.realpath(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self._fake_links = {}
+        real_realpath = os.path.realpath
+
+        def fake_realpath(p, *a, **k):
+            return self._fake_links.get(os.path.abspath(p), None) or real_realpath(p, *a, **k)
+
+        patcher = patch("executor.os.path.realpath", side_effect=fake_realpath)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _file(self, name, data=b"x"):
+        path = os.path.join(self.root, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def _link(self, name, target):
+        link = os.path.join(self.root, name)
+        try:
+            os.symlink(target, link, target_is_directory=os.path.isdir(target))
+        except (OSError, NotImplementedError, AttributeError):
+            with open(link, "wb") as f:  # placeholder file, resolved via the patched realpath
+                f.write(b"x")
+            self._fake_links[os.path.abspath(link)] = target
+        return link
+
+    def _action(self, resolved):
+        resolver = MagicMock()
+        resolver.resolve.return_value = resolved
+        executor = MagicMock()
+        executor.execute_file.return_value = (True, "Opened file")
+        return FileOpenAction(path_ref=os.path.basename(resolved), file_resolver=resolver, executor=executor), executor
+
+    def test_pdf_link_to_executable_rejected_in_validation(self):
+        exe = self._file("evil.exe", b"MZ")
+        link = self._link("report.pdf", exe)
+        action, executor = self._action(link)
+        ok, msg = action.validate()
+        self.assertFalse(ok)
+        self.assertIn("'.exe'", msg)
+        self.assertIn("link target", msg)
+        ok_exec, _, _ = action.execute()
+        self.assertFalse(ok_exec)
+        executor.execute_file.assert_not_called()
+
+    def test_exe_named_link_to_pdf_rejected_by_name(self):
+        pdf = self._file("real.pdf")
+        link = self._link("run.exe", pdf)
+        action, executor = self._action(link)
+        ok, msg = action.validate()
+        self.assertFalse(ok)
+        self.assertIn("'.exe'", msg)
+        executor.execute_file.assert_not_called()
+
+    def test_link_to_allowed_file_opens_real_target(self):
+        txt = self._file("notes.txt")
+        link = self._link("alias.pdf", txt)
+        action, executor = self._action(link)
+        ok, msg = action.validate()
+        self.assertTrue(ok, msg)
+        self.assertEqual(action.resolved_path, txt)
+        ok_exec, _, data = action.execute()
+        self.assertTrue(ok_exec)
+        executor.execute_file.assert_called_once_with(txt)
+        self.assertEqual(data["path"], txt)
+
+    def test_folder_link_resolves_to_real_folder(self):
+        folder = os.path.join(self.root, "realdir")
+        os.mkdir(folder)
+        link = self._link("dirlink", folder)
+        action, _ = self._action(link)
+        ok, msg = action.validate()
+        self.assertTrue(ok, msg)
+        self.assertEqual(action.resolved_path, folder)
+
+    def test_executor_blocks_direct_call_through_link(self):
+        exe = self._file("evil.exe", b"MZ")
+        link = self._link("invoice.pdf", exe)
+        with patch("executor.os.startfile", create=True) as mock_start, \
+             patch("executor.subprocess.Popen") as mock_popen:
+            ok, msg = Executor().execute_file(link)
+        self.assertFalse(ok)
+        self.assertIn("Execution blocked", msg)
+        mock_start.assert_not_called()
+        mock_popen.assert_not_called()
+
+    def test_executor_blocks_link_to_allowed_file_not_canonicalized(self):
+        # Even an allowed target must be passed canonically: a link name at dispatch means the target
+        # changed after validation, so the executor refuses rather than opening something unchecked.
+        txt = self._file("notes.txt")
+        link = self._link("alias.txt", txt)
+        with patch("executor.os.startfile", create=True) as mock_start:
+            ok, msg = Executor().execute_file(link)
+        self.assertFalse(ok)
+        self.assertIn("changed since validation", msg)
+        mock_start.assert_not_called()
+
+    def test_swap_to_link_between_validation_and_dispatch_never_opens(self):
+        pdf = self._file("report.pdf")
+        resolver = MagicMock()
+        resolver.resolve.return_value = pdf
+        action = FileOpenAction(path_ref="report.pdf", file_resolver=resolver, executor=Executor())
+        ok, msg = action.validate()
+        self.assertTrue(ok, msg)
+        exe = self._file("evil.exe", b"MZ")
+        os.remove(pdf)
+        self._link("report.pdf", exe)  # same name now points at an executable
+        with patch("executor.os.startfile", create=True) as mock_start, \
+             patch("executor.subprocess.Popen") as mock_popen:
+            ok_exec, msg_exec, _ = action.execute()
+        self.assertFalse(ok_exec)
+        mock_start.assert_not_called()
+        mock_popen.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
