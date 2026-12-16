@@ -382,6 +382,18 @@ class AppLaunchAction(Action):
                 return False, f"Shortcut target rejected: {reason}", None, None
             if not real_path.lower().endswith(".exe"):
                 return False, f"Shortcut target is not an executable: '{real_path}'.", None, None
+        if isinstance(self.executor, Executor):
+            # M6.9 (audit D1 fail-late): the resolver's roots chose the path above, but the executor that
+            # will dispatch it enforces ITS OWN roots. Apply them here too, so a resolver advertising
+            # widened roots is rejected in Phase 1, before any earlier chain step runs, not at dispatch.
+            ok_exec, exec_real, exec_reason = self.executor.prevalidate_launch_path(real_path)
+            if not ok_exec:
+                return False, f"Resolved application path rejected by executor: {exec_reason}", None, None
+            if exec_real != real_path:
+                return False, (
+                    f"Resolved application path canonicalizes differently for the executor: "
+                    f"'{real_path}' vs '{exec_real}'."
+                ), None, None
         try:
             exec_id = compute_executable_identity(real_path)
         except (OSError, ValueError) as exc:

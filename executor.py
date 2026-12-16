@@ -348,6 +348,17 @@ class Executor:
             tuple(trusted_roots) if trusted_roots is not None else None
         )
 
+    def prevalidate_launch_path(self, path: str) -> Tuple[bool, str, str]:
+        """
+        M6.9: apply THIS executor's own trusted roots to an absolute launch path, so callers can check in
+        Phase 1 (before any chain side effect) the same root rule that ``execute_app`` enforces at
+        dispatch. Returns ``(ok, canonical_path, reason)``. Read-only; launches nothing.
+
+        Limitation: a check, not a lock. The file can change between this call and dispatch (TOCTOU);
+        ``execute_app`` re-validates and re-checks identity immediately before launching.
+        """
+        return validate_trusted_executable_path(path, trusted_roots=self._trusted_roots)
+
     def execute_app(
         self,
         app_path: str,
