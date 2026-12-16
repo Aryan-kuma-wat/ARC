@@ -365,10 +365,13 @@ class AppLaunchAction(Action):
         )
         if not ok_path:
             return False, f"Resolved application path rejected: {reason}", None, None
-        if real_path.lower().endswith(".lnk") and _expected_launch_images(self._constructed_app_name) is not None:
-            # M6.7 (audit H1): for a known app, never hand the shortcut to the shell. Convert it to the
-            # verified .exe target here (Phase 1 and Phase 2) and launch THAT binary via Popen, so what
-            # was checked is exactly what runs; shortcut IDList, arguments and working dir are ignored.
+        if real_path.lower().endswith(".lnk"):
+            # M6.7 (audit H1) / M6.8: never hand a shortcut to the shell, for known AND unknown apps.
+            # Convert it to the verified .exe target here (Phase 1 and Phase 2) and launch THAT binary
+            # via Popen, so what was checked is exactly what runs; shortcut IDList, arguments and
+            # working dir are ignored. A shortcut whose target cannot be read (advertised MSI, IDList-only,
+            # network, unexpanded env var) is rejected (fail closed). Known apps are additionally bound
+            # to their allowlisted images by _known_app_target_binding_error.
             lnk_target = read_shortcut_target_path(real_path)
             if not lnk_target:
                 return False, f"Shortcut target could not be verified: '{real_path}'.", None, None
