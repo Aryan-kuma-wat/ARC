@@ -10,7 +10,7 @@ import re
 import secrets
 import time
 from abc import ABC, abstractmethod
-from typing import Tuple, Dict, Any, Optional, List, Callable, TypeVar
+from typing import Tuple, Dict, Any, Optional, List, Callable, Sequence, TypeVar
 
 _ACTION_VALIDATION_SECRET: bytes = secrets.token_bytes(32)
 
@@ -44,7 +44,13 @@ from file_resolver import FileResolver
 from web_resolver import WebResolver
 from app_closer import AppCloser
 from close_authorization import dispatch_close_operation, verify_close_authorization
-from executor import Executor, SUPPORTED_FILE_EXTENSIONS, is_valid_uwp_app_id, validate_trusted_executable_path
+from executor import (
+    Executor,
+    SUPPORTED_FILE_EXTENSIONS,
+    is_valid_uwp_app_id,
+    read_shortcut_target_path,
+    validate_trusted_executable_path,
+)
 import urllib.parse
 
 # Prohibited dangerous / internal URL schemes
@@ -107,7 +113,8 @@ def tokenize_window_text(text: Any) -> List[str]:
 # M6.6: launcher images that legitimately hand off to the mapped process image
 # (e.g. System32\calc.exe starts the packaged CalculatorApp.exe).
 _LAUNCHER_IMAGE_ALIASES: Dict[str, frozenset] = {
-    "calculatorapp.exe": frozenset({"calc.exe"}),
+    # win32calc.exe: classic Calculator shipped on Windows Server (seen on windows-latest Start Menu).
+    "calculatorapp.exe": frozenset({"calc.exe", "win32calc.exe"}),
 }
 
 
@@ -125,14 +132,20 @@ _ALLOWED_UWP_PACKAGE_PREFIXES: Dict[str, frozenset] = {
 }
 
 
-def _known_app_target_binding_error(app_name: Optional[str], target: str) -> Optional[str]:
+def _known_app_target_binding_error(
+    app_name: Optional[str],
+    target: str,
+    trusted_roots: Optional[Sequence[str]] = None,
+) -> Optional[str]:
     """
     M6.6 resolver authenticity for known apps (fail closed). Returns an error string, or None if allowed.
 
     For an app in the static allowlist the resolved target must be one of:
       - an .exe whose basename is an allowlisted image (mapped process image or launcher alias);
       - a "uwp:" AUMID whose package family starts with an allowlisted prefix for that image;
-      - a .lnk shortcut (documented residual: the shortcut's own target is not inspected here).
+      - a .lnk shortcut whose own local target (MS-SHLLINK LocalBasePath / env block) is readable,
+        is an allowlisted image, and passes trusted-path validation (M6.7). Unreadable, advertised
+        (MSI), network or IDList-only shortcuts are rejected. Shortcut arguments are not inspected.
     Any other form (.com, .scr, .bat, extensionless, "notepad.exe.com", unlisted uwp ids) is rejected.
     Unknown apps (not in the allowlist) are not bound.
     """
@@ -151,6 +164,18 @@ def _known_app_target_binding_error(app_name: Optional[str], target: str) -> Opt
             return None
         return f"Resolved Store app '{cleaned}' is not an allowed package for '{app_name}'."
     if lower.endswith(".lnk"):
+        lnk_target = read_shortcut_target_path(cleaned)
+        if not lnk_target:
+            return f"Shortcut target for '{app_name}' could not be verified: '{cleaned}'."
+        lnk_image = os.path.basename(lnk_target.replace("\\", "/")).lower()
+        if not lnk_target.lower().endswith(".exe") or lnk_image not in expected:
+            return (
+                f"Shortcut for '{app_name}' points to '{lnk_image}', not an allowed image "
+                f"(expected one of {sorted(expected)})."
+            )
+        ok_target, _, target_reason = validate_trusted_executable_path(lnk_target, trusted_roots=trusted_roots)
+        if not ok_target:
+            return f"Shortcut target for '{app_name}' rejected: {target_reason}"
         return None
     image = os.path.basename(cleaned.replace("\\", "/")).lower()
     if lower.endswith(".exe") and image in expected:
@@ -340,6 +365,20 @@ class AppLaunchAction(Action):
         )
         if not ok_path:
             return False, f"Resolved application path rejected: {reason}", None, None
+        if real_path.lower().endswith(".lnk") and _expected_launch_images(self._constructed_app_name) is not None:
+            # M6.7 (audit H1): for a known app, never hand the shortcut to the shell. Convert it to the
+            # verified .exe target here (Phase 1 and Phase 2) and launch THAT binary via Popen, so what
+            # was checked is exactly what runs; shortcut IDList, arguments and working dir are ignored.
+            lnk_target = read_shortcut_target_path(real_path)
+            if not lnk_target:
+                return False, f"Shortcut target could not be verified: '{real_path}'.", None, None
+            ok_path, real_path, reason = validate_trusted_executable_path(
+                lnk_target, trusted_roots=self._trusted_roots_for_resolver()
+            )
+            if not ok_path:
+                return False, f"Shortcut target rejected: {reason}", None, None
+            if not real_path.lower().endswith(".exe"):
+                return False, f"Shortcut target is not an executable: '{real_path}'.", None, None
         try:
             exec_id = compute_executable_identity(real_path)
         except (OSError, ValueError) as exc:
@@ -364,7 +403,9 @@ class AppLaunchAction(Action):
             return False, bind_msg
         # M6.6: a known app may only resolve to its allowlisted executable image. Runs in Phase 1
         # (whole-chain prevalidation), so a substituted binary is rejected before any side effect.
-        binding_error = _known_app_target_binding_error(app_name, canonical_resolved)
+        binding_error = _known_app_target_binding_error(
+            app_name, canonical_resolved, trusted_roots=self._trusted_roots_for_resolver()
+        )
         if binding_error is not None:
             return False, binding_error
         if self._constructed_resolved_path is not None and canonical_resolved != self._constructed_resolved_path:
