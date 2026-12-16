@@ -111,6 +111,51 @@ _LAUNCHER_IMAGE_ALIASES: Dict[str, frozenset] = {
 }
 
 
+# M6.6: Store package-family prefixes a known app may legitimately resolve to (as "uwp:<AUMID>").
+_ALLOWED_UWP_PACKAGE_PREFIXES: Dict[str, frozenset] = {
+    "calculatorapp.exe": frozenset({"microsoft.windowscalculator_"}),
+    "systemsettings.exe": frozenset({"windows.immersivecontrolpanel_"}),
+    "mspaint.exe": frozenset({"microsoft.paint_"}),
+    "notepad.exe": frozenset({"microsoft.windowsnotepad_"}),
+    "snippingtool.exe": frozenset({"microsoft.screensketch_"}),
+    "teams.exe": frozenset({"msteams_"}),
+    "spotify.exe": frozenset({"spotifyab.spotifymusic_"}),
+}
+
+
+def _known_app_target_binding_error(app_name: Optional[str], target: str) -> Optional[str]:
+    """
+    M6.6 resolver authenticity for known apps (fail closed). Returns an error string, or None if allowed.
+
+    For an app in the static allowlist the resolved target must be one of:
+      - an .exe whose basename is an allowlisted image (mapped process image or launcher alias);
+      - a "uwp:" AUMID whose package family starts with an allowlisted prefix for that image;
+      - a .lnk shortcut (documented residual: the shortcut's own target is not inspected here).
+    Any other form (.com, .scr, .bat, extensionless, "notepad.exe.com", unlisted uwp ids) is rejected.
+    Unknown apps (not in the allowlist) are not bound.
+    """
+    expected = _expected_launch_images(app_name)
+    if expected is None:
+        return None
+    cleaned = (target or "").strip()
+    lower = cleaned.lower()
+    if lower.startswith("uwp:"):
+        app_id = lower[4:].strip()
+        prefixes = frozenset().union(*(_ALLOWED_UWP_PACKAGE_PREFIXES.get(img, frozenset()) for img in expected))
+        if any(app_id.startswith(pfx) for pfx in prefixes):
+            return None
+        return f"Resolved Store app '{cleaned}' is not an allowed package for '{app_name}'."
+    if lower.endswith(".lnk"):
+        return None
+    image = os.path.basename(cleaned.replace("\\", "/")).lower()
+    if lower.endswith(".exe") and image in expected:
+        return None
+    return (
+        f"Resolved executable '{image}' is not an allowed image for '{app_name}' "
+        f"(expected one of {sorted(expected)})."
+    )
+
+
 def _expected_launch_images(app_name: Optional[str]) -> Optional[frozenset]:
     """
     Allowlisted executable image names for a known app (M6.6, resolver authenticity).
@@ -314,14 +359,9 @@ class AppLaunchAction(Action):
             return False, bind_msg
         # M6.6: a known app may only resolve to its allowlisted executable image. Runs in Phase 1
         # (whole-chain prevalidation), so a substituted binary is rejected before any side effect.
-        if canonical_resolved.lower().endswith(".exe"):
-            expected_images = _expected_launch_images(app_name)
-            resolved_image = os.path.basename(canonical_resolved.replace("\\", "/")).lower()
-            if expected_images is not None and resolved_image not in expected_images:
-                return False, (
-                    f"Resolved executable '{resolved_image}' is not an allowed image for '{app_name}' "
-                    f"(expected one of {sorted(expected_images)})."
-                )
+        binding_error = _known_app_target_binding_error(app_name, canonical_resolved)
+        if binding_error is not None:
+            return False, binding_error
         if self._constructed_resolved_path is not None and canonical_resolved != self._constructed_resolved_path:
             return False, "Application resolved path changed after initial validation."
         if (

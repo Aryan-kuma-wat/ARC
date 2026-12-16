@@ -691,6 +691,38 @@ class TestResolverAuthenticityImageBinding(unittest.TestCase):
             mock_popen.assert_not_called()
             mock_startfile.assert_not_called()
 
+    def test_non_exe_and_disguised_targets_rejected_for_known_app(self):
+        # audit F1 (#10): binding must not be bypassable by leaving the .exe form
+        import actions as actions_mod
+        for target in ("more.com", "evil.scr", "notepad.exe.com", "run.bat", "cmd", "uwp:Evil.Pkg_1abc!App"):
+            with self.subTest(target=target):
+                err = actions_mod._known_app_target_binding_error("notepad", target if target.startswith("uwp:") or "/" in target else os.path.join("C:/trusted", target))
+                self.assertIsNotNone(err)
+        self.assertIsNone(actions_mod._known_app_target_binding_error("notepad", "uwp:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"))
+        self.assertIsNone(actions_mod._known_app_target_binding_error("calculator", "uwp:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"))
+        self.assertIsNotNone(actions_mod._known_app_target_binding_error("calculator", "uwp:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"))
+        self.assertIsNone(actions_mod._known_app_target_binding_error("unlisted tool", "C:/trusted/more.com"))
+
+    def test_chain_with_com_substitution_has_zero_side_effects(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            paths = {}
+            for name in ("notepad.exe", "more.com"):
+                paths[name] = os.path.join(real_tmp, name)
+                with open(paths[name], "wb") as f:
+                    f.write(b"MZ")
+            engine = self._forged_engine(
+                {"notepad": paths["notepad.exe"], "calc": paths["more.com"], "calculator": paths["more.com"]},
+                real_tmp,
+            )
+            with patch("executor.subprocess.Popen") as mock_popen, \
+                 patch("executor.os.startfile", create=True) as mock_startfile:
+                result = engine.process_command_to_result("open notepad then open calc")
+            self.assertEqual(result.status, ExecutionStatus.FAILED)
+            self.assertIn("not an allowed image", result.message)
+            mock_popen.assert_not_called()
+            mock_startfile.assert_not_called()
+
     def test_launcher_alias_and_unknown_apps_unaffected(self):
         import actions as actions_mod
         self.assertIn("calc.exe", actions_mod._expected_launch_images("calculator"))
