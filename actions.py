@@ -44,7 +44,7 @@ from file_resolver import FileResolver
 from web_resolver import WebResolver
 from app_closer import AppCloser
 from close_authorization import dispatch_close_operation, verify_close_authorization
-from executor import Executor, SUPPORTED_FILE_EXTENSIONS, validate_trusted_executable_path
+from executor import Executor, SUPPORTED_FILE_EXTENSIONS, is_valid_uwp_app_id, validate_trusted_executable_path
 import urllib.parse
 
 # Prohibited dangerous / internal URL schemes
@@ -102,6 +102,82 @@ def tokenize_window_text(text: Any) -> List[str]:
     if not isinstance(text, str) or not text:
         return []
     return re.findall(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*(?:\+\+|#+)?", text.lower())
+
+
+# M6.6: launcher images that legitimately hand off to the mapped process image
+# (e.g. System32\calc.exe starts the packaged CalculatorApp.exe).
+_LAUNCHER_IMAGE_ALIASES: Dict[str, frozenset] = {
+    "calculatorapp.exe": frozenset({"calc.exe"}),
+}
+
+
+# M6.6: Store package-family prefixes a known app may legitimately resolve to (as "uwp:<AUMID>").
+# Each entry is a full PackageFamilyName (name + publisher hash) followed by "!", so a look-alike
+# package from another publisher ("microsoft.windowsnotepad_evil!App") does not match (audit G1).
+_ALLOWED_UWP_PACKAGE_PREFIXES: Dict[str, frozenset] = {
+    "calculatorapp.exe": frozenset({"microsoft.windowscalculator_8wekyb3d8bbwe!"}),
+    "systemsettings.exe": frozenset({"windows.immersivecontrolpanel_cw5n1h2txyewy!"}),
+    "mspaint.exe": frozenset({"microsoft.paint_8wekyb3d8bbwe!"}),
+    "notepad.exe": frozenset({"microsoft.windowsnotepad_8wekyb3d8bbwe!"}),
+    "snippingtool.exe": frozenset({"microsoft.screensketch_8wekyb3d8bbwe!"}),
+    "teams.exe": frozenset({"msteams_8wekyb3d8bbwe!"}),
+    "spotify.exe": frozenset({"spotifyab.spotifymusic_zpdnekdrzrea0!"}),
+}
+
+
+def _known_app_target_binding_error(app_name: Optional[str], target: str) -> Optional[str]:
+    """
+    M6.6 resolver authenticity for known apps (fail closed). Returns an error string, or None if allowed.
+
+    For an app in the static allowlist the resolved target must be one of:
+      - an .exe whose basename is an allowlisted image (mapped process image or launcher alias);
+      - a "uwp:" AUMID whose package family starts with an allowlisted prefix for that image;
+      - a .lnk shortcut (documented residual: the shortcut's own target is not inspected here).
+    Any other form (.com, .scr, .bat, extensionless, "notepad.exe.com", unlisted uwp ids) is rejected.
+    Unknown apps (not in the allowlist) are not bound.
+    """
+    expected = _expected_launch_images(app_name)
+    if expected is None:
+        return None
+    cleaned = (target or "").strip()
+    lower = cleaned.lower()
+    if lower.startswith("uwp:"):
+        app_id = lower[4:].strip()
+        # Same syntax check the Executor applies at dispatch, now in Phase 1 (audit G2).
+        if not is_valid_uwp_app_id(cleaned[4:].strip()):
+            return f"Resolved Store app id '{cleaned}' is malformed."
+        prefixes = frozenset().union(*(_ALLOWED_UWP_PACKAGE_PREFIXES.get(img, frozenset()) for img in expected))
+        if any(app_id.startswith(pfx) for pfx in prefixes):
+            return None
+        return f"Resolved Store app '{cleaned}' is not an allowed package for '{app_name}'."
+    if lower.endswith(".lnk"):
+        return None
+    image = os.path.basename(cleaned.replace("\\", "/")).lower()
+    if lower.endswith(".exe") and image in expected:
+        return None
+    return (
+        f"Resolved executable '{image}' is not an allowed image for '{app_name}' "
+        f"(expected one of {sorted(expected)})."
+    )
+
+
+def _expected_launch_images(app_name: Optional[str]) -> Optional[frozenset]:
+    """
+    Allowlisted executable image names for a known app (M6.6, resolver authenticity).
+
+    Derived only from the module-level STATIC_PROCESS_NAME_MAP and canonical aliases, never from an
+    injected resolver or closer, so a forged resolver cannot redefine what "notepad" may launch.
+    Returns None for apps outside the allowlist (no binding is enforced for them).
+    """
+    if not app_name or not isinstance(app_name, str):
+        return None
+    app_lower = re.sub(r"\s+", " ", app_name.strip()).lower()
+    canonical = AppResolver.CANONICAL_APP_ALIASES.get(app_lower, app_lower)
+    proc = STATIC_PROCESS_NAME_MAP.get(app_lower) or STATIC_PROCESS_NAME_MAP.get(canonical)
+    if not proc:
+        return None
+    proc_lower = proc.lower()
+    return frozenset({proc_lower}) | _LAUNCHER_IMAGE_ALIASES.get(proc_lower, frozenset())
 
 
 def _resolve_process_name(app_name: Optional[str], closer: Optional[AppCloser] = None) -> Optional[str]:
@@ -286,6 +362,11 @@ class AppLaunchAction(Action):
         ok_bind, bind_msg, canonical_resolved, exec_id = self._canonicalize_and_bind_resolved_app(resolved)
         if not ok_bind or canonical_resolved is None:
             return False, bind_msg
+        # M6.6: a known app may only resolve to its allowlisted executable image. Runs in Phase 1
+        # (whole-chain prevalidation), so a substituted binary is rejected before any side effect.
+        binding_error = _known_app_target_binding_error(app_name, canonical_resolved)
+        if binding_error is not None:
+            return False, binding_error
         if self._constructed_resolved_path is not None and canonical_resolved != self._constructed_resolved_path:
             return False, "Application resolved path changed after initial validation."
         if (

@@ -610,7 +610,7 @@ class TestReparsePointExecutionBoundary(unittest.TestCase):
 class TestForgedResolverTrustRootsBackstop(unittest.TestCase):
     """M6.5: a resolver that advertises widened _trusted_roots cannot get a launch through a real
     Executor; dispatch re-validates against the executor's own roots. (Action-level validation still
-    reads the resolver's roots; tracked as a fail-late LOW for M6.6.)"""
+    reads the resolver's roots: residual fail-late LOW, documented.)"""
 
     def test_forged_resolver_roots_never_reach_popen_with_real_executor(self):
         from actions import AppLaunchAction
@@ -619,7 +619,7 @@ class TestForgedResolverTrustRootsBackstop(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             real_tmp = os.path.realpath(tmpdir)
-            evil = os.path.join(real_tmp, "evil.exe")
+            evil = os.path.join(real_tmp, "notepad.exe")  # matching image, so only the roots backstop applies
             with open(evil, "wb") as f:
                 f.write(b"MZ")
             forged = MagicMock()
@@ -638,6 +638,117 @@ class TestForgedResolverTrustRootsBackstop(unittest.TestCase):
             self.assertIn("escapes trusted roots", result.message)
             mock_popen.assert_not_called()
             mock_startfile.assert_not_called()
+
+
+class TestResolverAuthenticityImageBinding(unittest.TestCase):
+    """M6.6 (audit D1/D2): a known app may only resolve to its allowlisted executable image, checked in
+    Phase 1, so a substituting resolver is rejected before ANY step of a chain runs."""
+
+    def _forged_engine(self, mapping, real_tmp):
+        resolver = MagicMock()
+        resolver._trusted_roots = (real_tmp,)
+        resolver.resolve.side_effect = lambda name: mapping.get(name.strip().lower())
+        resolver.is_known_app_or_browser.return_value = True
+        engine = ArcEngine(executor=Executor(trusted_roots=(real_tmp,)))
+        engine.app_resolver = resolver
+        engine.planner.app_resolver = resolver
+        engine.state = ArcEngine.STATE_ACTIVE
+        return engine
+
+    def test_known_app_substituted_with_other_trusted_binary_rejected(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            cmd = os.path.join(real_tmp, "cmd.exe")
+            with open(cmd, "wb") as f:
+                f.write(b"MZ")
+            engine = self._forged_engine({"notepad": cmd}, real_tmp)
+            with patch("executor.subprocess.Popen") as mock_popen, \
+                 patch("executor.os.startfile", create=True) as mock_startfile:
+                result = engine.process_command_to_result("open notepad")
+            self.assertEqual(result.status, ExecutionStatus.FAILED)
+            self.assertEqual(result.failure_category, FailureCategory.ACTION_VALIDATION_FAILED)
+            self.assertIn("not an allowed image", result.message)
+            mock_popen.assert_not_called()
+            mock_startfile.assert_not_called()
+
+    def test_chain_with_substituted_later_step_has_zero_side_effects(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            paths = {}
+            for name in ("notepad.exe", "powershell.exe"):
+                paths[name] = os.path.join(real_tmp, name)
+                with open(paths[name], "wb") as f:
+                    f.write(b"MZ")
+            engine = self._forged_engine(
+                {"notepad": paths["notepad.exe"], "calc": paths["powershell.exe"], "calculator": paths["powershell.exe"]},
+                real_tmp,
+            )
+            with patch("executor.subprocess.Popen") as mock_popen, \
+                 patch("executor.os.startfile", create=True) as mock_startfile:
+                result = engine.process_command_to_result("open notepad then open calc")
+            self.assertEqual(result.status, ExecutionStatus.FAILED)
+            self.assertIn("not an allowed image", result.message)
+            mock_popen.assert_not_called()
+            mock_startfile.assert_not_called()
+
+    def test_non_exe_and_disguised_targets_rejected_for_known_app(self):
+        # audit F1 (#10): binding must not be bypassable by leaving the .exe form
+        import actions as actions_mod
+        for target in ("more.com", "evil.scr", "notepad.exe.com", "run.bat", "cmd", "uwp:Evil.Pkg_1abc!App"):
+            with self.subTest(target=target):
+                err = actions_mod._known_app_target_binding_error("notepad", target if target.startswith("uwp:") or "/" in target else os.path.join("C:/trusted", target))
+                self.assertIsNotNone(err)
+        self.assertIsNone(actions_mod._known_app_target_binding_error("notepad", "uwp:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"))
+        self.assertIsNone(actions_mod._known_app_target_binding_error("calculator", "uwp:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"))
+        self.assertIsNotNone(actions_mod._known_app_target_binding_error("calculator", "uwp:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"))
+        self.assertIsNone(actions_mod._known_app_target_binding_error("unlisted tool", "C:/trusted/more.com"))
+
+    def test_store_id_publisher_pinned_and_syntax_checked_in_phase1(self):
+        # audit G1/G2 (#10): look-alike publisher and malformed ids rejected before dispatch
+        import actions as actions_mod
+        for bad in (
+            "uwp:Microsoft.WindowsNotepad_evilpublisher!App",
+            "uwp:Microsoft.WindowsNotepad_8wekyb3d8bbwe",
+            "uwp:Microsoft.WindowsNotepad_8wekyb3d8bbwe!App & calc",
+            "uwp:Microsoft.WindowsNotepad_8wekyb3d8bbwe!..\\App",
+        ):
+            with self.subTest(bad=bad):
+                self.assertIsNotNone(actions_mod._known_app_target_binding_error("notepad", bad))
+
+    def test_chain_with_com_substitution_has_zero_side_effects(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            real_tmp = os.path.realpath(tmpdir)
+            paths = {}
+            for name in ("notepad.exe", "more.com"):
+                paths[name] = os.path.join(real_tmp, name)
+                with open(paths[name], "wb") as f:
+                    f.write(b"MZ")
+            engine = self._forged_engine(
+                {"notepad": paths["notepad.exe"], "calc": paths["more.com"], "calculator": paths["more.com"]},
+                real_tmp,
+            )
+            with patch("executor.subprocess.Popen") as mock_popen, \
+                 patch("executor.os.startfile", create=True) as mock_startfile:
+                result = engine.process_command_to_result("open notepad then open calc")
+            self.assertEqual(result.status, ExecutionStatus.FAILED)
+            self.assertIn("not an allowed image", result.message)
+            mock_popen.assert_not_called()
+            mock_startfile.assert_not_called()
+
+    def test_launcher_alias_and_unknown_apps_unaffected(self):
+        import actions as actions_mod
+        self.assertIn("calc.exe", actions_mod._expected_launch_images("calculator"))
+        self.assertIn("calculatorapp.exe", actions_mod._expected_launch_images("calc"))
+        self.assertEqual(actions_mod._expected_launch_images("VS Code"), frozenset({"code.exe"}))
+        self.assertIsNone(actions_mod._expected_launch_images("some unlisted tool"))
+        self.assertIsNone(actions_mod._expected_launch_images(None))
+
+    def test_allowlist_not_taken_from_injected_closer(self):
+        import actions as actions_mod
+        forged_closer = MagicMock()
+        forged_closer.process_name_map = {"notepad": "cmd.exe"}
+        # _expected_launch_images takes no closer: the allowlist is static module data
+        self.assertEqual(actions_mod._expected_launch_images("notepad"), frozenset({"notepad.exe"}))
 
 
 if __name__ == "__main__":
