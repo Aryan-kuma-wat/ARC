@@ -291,6 +291,43 @@ class Verifier:
                 unmatched_conditions=[]
             )
 
+        # M6.4.1 launch-delta gate: a running process of the expected name is not proof that
+        # THIS launch worked. Require a new PID absent from the pre-execution baseline.
+        if (
+            action_kind == "app_launch"
+            or getattr(expected_state, "requires_launch_delta_for_success", False) is True
+        ):
+            delta = observation_data.get("app_launch_outcome")
+            if not isinstance(delta, dict) or delta.get("process_telemetry_available") is not True:
+                return VerificationResult(
+                    verified=False,
+                    status=ExecutionStatus.NOT_VERIFIED,
+                    category=FailureCategory.OBSERVATION_FAILED,
+                    details=(
+                        f"Process '{expected_state.process_name}' is running, but pre/post process telemetry "
+                        f"was unavailable to confirm a fresh launch for {action_name}."
+                    ),
+                    telemetry_available=False,
+                    matched_conditions=matched_conditions,
+                    unmatched_conditions=["launch_delta_unavailable"],
+                )
+            if delta.get("new_pid") is not True:
+                return VerificationResult(
+                    verified=False,
+                    status=ExecutionStatus.NOT_VERIFIED,
+                    category=FailureCategory.VERIFICATION_FAILED,
+                    details=(
+                        f"Process '{expected_state.process_name}' was already running before {action_name} and no "
+                        "new process appeared; the launch may have reused the existing instance or done nothing."
+                    ),
+                    telemetry_available=True,
+                    matched_conditions=matched_conditions,
+                    unmatched_conditions=["no_new_process"],
+                )
+            matched_conditions.append(
+                f"New process '{expected_state.process_name}' PID(s) {delta.get('new_pids')} absent from baseline"
+            )
+
         # Full verification match (SUCCESS)
         return VerificationResult(
             verified=True,

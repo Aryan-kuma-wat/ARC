@@ -18,6 +18,7 @@ class TestRegression(unittest.TestCase):
 
     def setUp(self):
         tmp_dir = tempfile.mkdtemp(prefix="arc_hermetic_reg_")
+        self._tmp_dir = tmp_dir
         self.addCleanup(lambda: shutil.rmtree(tmp_dir, ignore_errors=True))
         with open(os.path.join(tmp_dir, "Code.exe"), "wb") as f:
             f.write(b"MZ")
@@ -58,7 +59,7 @@ class TestRegression(unittest.TestCase):
     def test_known_app_launch(self, mock_resolve, mock_exec_app, mock_obs_proc):
         """Test launching known apps continues working"""
         self.engine.state = ArcEngine.STATE_ACTIVE
-        mock_resolve.return_value = "C:\\Program Files\\Microsoft VS Code\\Code.exe"
+        mock_resolve.return_value = os.path.join(self._tmp_dir, "Code.exe")
         mock_exec_app.return_value = (True, "Launched application")
 
         res = self.engine.process_command("open vscode")

@@ -563,6 +563,89 @@ class TestM62WebOpenVerification(unittest.TestCase):
         self.assertEqual(res_mismatch.status, ExecutionStatus.PARTIAL)
 
 
+class TestM641NativeAppLaunchDelta(unittest.TestCase):
+    """M6.4.1: native app launch SUCCESS requires a NEW PID absent from the pre-execution baseline."""
+
+    def _run(self, proc_side_effect, running=True):
+        tmp_dir = os.path.realpath(tempfile.mkdtemp(prefix="arc_m641_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp_dir, ignore_errors=True))
+        np_path = os.path.join(tmp_dir, "notepad.exe")
+        with open(np_path, "wb") as fh:
+            fh.write(b"MZ")
+        resolver = AppResolver(
+            trusted_roots=(tmp_dir,), app_index={"notepad": np_path}, start_menu_roots=[],
+            install_roots=[], path_dirs=[], uwp_index={}, enable_execution_alias=False,
+        )
+        mock_exec = MagicMock(spec=Executor)
+        mock_exec.execute_app.return_value = (True, "Launched application")
+        observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
+        engine = ExecutionEngine(observer=observer, verifier=Verifier())
+        action = AppLaunchAction(app_name="notepad", app_resolver=resolver, executor=mock_exec)
+        plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": "notepad"}), actions=[action], is_valid=True)
+        with patch.object(observer, "_get_running_processes", side_effect=proc_side_effect), \
+             patch.object(observer, "_check_process_running_once", return_value=running):
+            result = engine.execute_plan(plan)
+        return result, mock_exec
+
+    def test_expected_state_requires_launch_delta(self):
+        tmp_dir = os.path.realpath(tempfile.mkdtemp(prefix="arc_m641_es_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp_dir, ignore_errors=True))
+        np_path = os.path.join(tmp_dir, "notepad.exe")
+        with open(np_path, "wb") as fh:
+            fh.write(b"MZ")
+        resolver = AppResolver(
+            trusted_roots=(tmp_dir,), app_index={"notepad": np_path}, start_menu_roots=[],
+            install_roots=[], path_dirs=[], uwp_index={}, enable_execution_alias=False,
+        )
+        es = AppLaunchAction(app_name="notepad", app_resolver=resolver, executor=MagicMock(spec=Executor)).get_expected_state()
+        self.assertEqual(es.action_kind, "app_launch")
+        self.assertTrue(es.requires_launch_delta_for_success)
+        self.assertEqual(es.process_name.lower(), "notepad.exe")
+
+    def test_preexisting_notepad_only_is_not_success(self):
+        result, mock_exec = self._run([[(4242, "notepad.exe")], [(4242, "notepad.exe")]])
+        mock_exec.execute_app.assert_called_once()
+        self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertFalse(result.success)
+
+    def test_store_notepad_handoff_new_pid_is_success(self):
+        # System32 notepad.exe hands off: a NEW pid with image 'Notepad.exe' (lower-cased by tasklist parsing)
+        result, _ = self._run([[(100, "explorer.exe")], [(100, "explorer.exe"), (7777, "notepad.exe")]])
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS)
+
+    def test_new_pid_alongside_preexisting_is_success(self):
+        result, _ = self._run([[(4242, "notepad.exe")], [(4242, "notepad.exe"), (4243, "notepad.exe")]])
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS)
+
+    def test_baseline_unavailable_is_not_verified_never_success(self):
+        result, _ = self._run([None, [(7777, "notepad.exe")]])
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertEqual(result.failure_category, FailureCategory.OBSERVATION_FAILED)
+
+    def test_post_snapshot_unavailable_is_not_verified(self):
+        result, _ = self._run([[], None])
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertEqual(result.failure_category, FailureCategory.OBSERVATION_FAILED)
+
+    def test_no_process_after_launch_still_failed(self):
+        result, _ = self._run([[], []], running=False)
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+
+    def test_verifier_rejects_missing_delta_even_if_flag_cleared_but_kind_set(self):
+        from models import ExpectedState
+        es = ExpectedState(process_name="notepad.exe", action_kind="app_launch", requires_launch_delta_for_success=False)
+        obs = {"telemetry_available": True, "process_running": True, "app_launch_outcome": None}
+        self.assertEqual(Verifier().verify(es, obs, "AppLaunch").status, ExecutionStatus.NOT_VERIFIED)
+
+    def test_verifier_rejects_missing_delta_even_if_kind_cleared_but_flag_set(self):
+        from models import ExpectedState
+        es = ExpectedState(process_name="notepad.exe", action_kind=None, requires_launch_delta_for_success=True)
+        obs = {"telemetry_available": True, "process_running": True,
+               "app_launch_outcome": {"process_telemetry_available": True, "new_pid": False, "new_pids": []}}
+        self.assertEqual(Verifier().verify(es, obs, "AppLaunch").status, ExecutionStatus.NOT_VERIFIED)
+
+
 class TestM62IntentToActionConsistency(unittest.TestCase):
     """M6.2 Phase 5: Explicit classification of every IntentParser goal vs ActionRegistry."""
 

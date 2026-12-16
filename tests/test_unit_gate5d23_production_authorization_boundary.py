@@ -471,6 +471,7 @@ class TestGroupE_UserFacingEntryPointAudit(BaseGate5D23Fixture):
                  patch.object(engine.executor, "execute_app", return_value=(True, "Launched")) as mock_exec_app, \
                  patch.object(engine.execution_engine.observer, "observe_state", return_value={
                      "telemetry_available": True, "process_running": True, "process_checked": "notepad.exe", "timed_out": False,
+                     "app_launch_outcome": {"process_telemetry_available": True, "new_pid": True, "new_pids": [9001]},
                  }):
                 mixed_res = engine.process_command_to_result("open notepad then focus Notepad")
                 self.assertEqual(mixed_res.status, ExecutionStatus.FAILED)
