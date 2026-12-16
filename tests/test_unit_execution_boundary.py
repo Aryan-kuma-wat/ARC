@@ -813,6 +813,11 @@ class TestShortcutTargetBinding(unittest.TestCase):
             with patch.dict(os.environ, {"ARC_M67_ROOT": d}):
                 env_lnk = self._write(d, "c.lnk", _build_lnk(env_target="%ARC_M67_ROOT%" + os.sep + "notepad.exe"))
                 self.assertEqual(read_shortcut_target_path(env_lnk), os.path.join(d, "notepad.exe"))
+                # live-lane finding (#11): real shortcuts quote the env-block target
+                quoted = self._write(d, "q.lnk", _build_lnk(env_target='"%ARC_M67_ROOT%' + os.sep + 'notepad.exe"'))
+                self.assertEqual(read_shortcut_target_path(quoted), os.path.join(d, "notepad.exe"))
+                inner_quote = self._write(d, "iq.lnk", _build_lnk(env_target='%ARC_M67_ROOT%' + os.sep + 'a" b.exe'))
+                self.assertIsNone(read_shortcut_target_path(inner_quote))
 
     def test_parser_fails_closed_on_unverifiable_shortcuts(self):
         from executor import read_shortcut_target_path

@@ -242,7 +242,12 @@ def read_shortcut_target_path(lnk_path: str) -> Optional[str]:
                 # ntpath: shortcut env strings use %VAR% syntax on every host OS
                 import ntpath
                 target = ntpath.expandvars(raw) if raw else None
-        if not target or "%" in target:
+        if target:
+            target = target.strip()
+            # Real shortcuts (e.g. Windows PowerShell) store the env-block target in double quotes.
+            if len(target) >= 2 and target[0] == target[-1] == '"':
+                target = target[1:-1].strip()
+        if not target or "%" in target or '"' in target:
             return None
         return target
     except (struct.error, ValueError, UnicodeDecodeError, IndexError):

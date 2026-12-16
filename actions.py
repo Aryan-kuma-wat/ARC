@@ -113,7 +113,8 @@ def tokenize_window_text(text: Any) -> List[str]:
 # M6.6: launcher images that legitimately hand off to the mapped process image
 # (e.g. System32\calc.exe starts the packaged CalculatorApp.exe).
 _LAUNCHER_IMAGE_ALIASES: Dict[str, frozenset] = {
-    "calculatorapp.exe": frozenset({"calc.exe"}),
+    # win32calc.exe: classic Calculator shipped on Windows Server (seen on windows-latest Start Menu).
+    "calculatorapp.exe": frozenset({"calc.exe", "win32calc.exe"}),
 }
 
 
