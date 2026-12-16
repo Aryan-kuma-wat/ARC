@@ -751,5 +751,133 @@ class TestResolverAuthenticityImageBinding(unittest.TestCase):
         self.assertEqual(actions_mod._expected_launch_images("notepad"), frozenset({"notepad.exe"}))
 
 
+def _build_lnk(target=None, unicode=True, darwin=False, network=False, env_target=None, clsid_ok=True):
+    """Build a minimal MS-SHLLINK file for M6.7 tests."""
+    import struct
+    clsid = bytes.fromhex("0114020000000000c000000000000046") if clsid_ok else b"\x00" * 16
+    flags = 0
+    body = b""
+    if target is not None or network:
+        flags |= 0x2
+        hdr = 0x24 if unicode else 0x1C
+        volume = struct.pack("<IIII", 0x11, 3, 0, 0x10) + b"\x00"
+        base_ansi = (target or "").encode("latin-1", errors="replace") + b"\x00"
+        suffix_ansi = b"\x00"
+        vol_off = hdr
+        base_off = vol_off + len(volume)
+        suffix_off = base_off + len(base_ansi)
+        tail = volume + base_ansi + suffix_ansi
+        base_u_off = suffix_u_off = 0
+        if unicode:
+            base_u = (target or "").encode("utf-16-le") + b"\x00\x00"
+            base_u_off = hdr + len(tail)
+            tail += base_u
+            suffix_u_off = hdr + len(tail)
+            tail += b"\x00\x00"
+        li_flags = 0x2 if network else 0x1
+        fields = struct.pack("<IIIIIII", 0, hdr, li_flags, vol_off, base_off, 0, suffix_off)
+        if unicode:
+            fields += struct.pack("<II", base_u_off, suffix_u_off)
+        li = fields + tail
+        li = struct.pack("<I", len(li)) + li[4:]
+        body += li
+    if darwin:
+        flags |= 0x1000
+    if env_target is not None:
+        flags |= 0x200
+        ansi = env_target.encode("latin-1").ljust(260, b"\x00")
+        uni = env_target.encode("utf-16-le").ljust(520, b"\x00")
+        body += struct.pack("<II", 0x314, 0xA0000001) + ansi + uni
+    body += b"\x00\x00\x00\x00"  # TerminalBlock
+    header = struct.pack("<I", 0x4C) + clsid + struct.pack("<II", flags, 0) + b"\x00" * 24 + struct.pack("<IiIHHII", 0, 0, 1, 0, 0, 0, 0)
+    assert len(header) == 0x4C
+    return header + body
+
+
+class TestShortcutTargetBinding(unittest.TestCase):
+    """M6.7: known apps resolved to a .lnk are accepted only if the shortcut's own target is a readable,
+    allowlisted, trusted executable."""
+
+    def _write(self, d, name, data):
+        path = os.path.join(d, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def test_parser_reads_local_base_path_ansi_unicode_and_env_block(self):
+        from executor import read_shortcut_target_path
+        with tempfile.TemporaryDirectory() as d:
+            tgt = os.path.join(d, "notepad.exe")
+            self.assertEqual(read_shortcut_target_path(self._write(d, "a.lnk", _build_lnk(tgt, unicode=True))), tgt)
+            self.assertEqual(read_shortcut_target_path(self._write(d, "b.lnk", _build_lnk(tgt, unicode=False))), tgt)
+            with patch.dict(os.environ, {"ARC_M67_ROOT": d}):
+                env_lnk = self._write(d, "c.lnk", _build_lnk(env_target="%ARC_M67_ROOT%" + os.sep + "notepad.exe"))
+                self.assertEqual(read_shortcut_target_path(env_lnk), os.path.join(d, "notepad.exe"))
+
+    def test_parser_fails_closed_on_unverifiable_shortcuts(self):
+        from executor import read_shortcut_target_path
+        with tempfile.TemporaryDirectory() as d:
+            tgt = os.path.join(d, "notepad.exe")
+            cases = {
+                "darwin.lnk": _build_lnk(tgt, darwin=True),
+                "network.lnk": _build_lnk(network=True),
+                "clsid.lnk": _build_lnk(tgt, clsid_ok=False),
+                "truncated.lnk": _build_lnk(tgt)[:90],
+                "garbage.lnk": b"not a shortcut at all" * 10,
+                "empty.lnk": b"",
+                "idlist_only.lnk": _build_lnk(),
+                "unexpanded_env.lnk": _build_lnk(env_target="%ARC_M67_UNSET_VAR%\\notepad.exe"),
+            }
+            for name, data in cases.items():
+                with self.subTest(name=name):
+                    self.assertIsNone(read_shortcut_target_path(self._write(d, name, data)))
+            self.assertIsNone(read_shortcut_target_path(os.path.join(d, "missing.lnk")))
+
+    def test_known_app_shortcut_binding(self):
+        import actions as actions_mod
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = os.path.realpath(tmpdir)
+            outside = os.path.realpath(tempfile.mkdtemp())
+            self.addCleanup(lambda: shutil.rmtree(outside, ignore_errors=True))
+            for d, name in ((root, "notepad.exe"), (root, "cmd.exe"), (outside, "notepad.exe")):
+                with open(os.path.join(d, name), "wb") as f:
+                    f.write(b"MZ")
+            good = self._write(root, "Notepad.lnk", _build_lnk(os.path.join(root, "notepad.exe")))
+            to_cmd = self._write(root, "Notepad2.lnk", _build_lnk(os.path.join(root, "cmd.exe")))
+            escape = self._write(root, "Notepad3.lnk", _build_lnk(os.path.join(outside, "notepad.exe")))
+            advertised = self._write(root, "Notepad4.lnk", _build_lnk(os.path.join(root, "notepad.exe"), darwin=True))
+            f = actions_mod._known_app_target_binding_error
+            self.assertIsNone(f("notepad", good, trusted_roots=(root,)))
+            self.assertIn("not an allowed image", f("notepad", to_cmd, trusted_roots=(root,)))
+            self.assertIn("escapes trusted roots", f("notepad", escape, trusted_roots=(root,)))
+            self.assertIn("could not be verified", f("notepad", advertised, trusted_roots=(root,)))
+            # unknown apps are not bound (documented residual)
+            self.assertIsNone(f("some unlisted tool", to_cmd, trusted_roots=(root,)))
+
+    def test_chain_with_shortcut_substitution_has_zero_side_effects(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = os.path.realpath(tmpdir)
+            for name in ("notepad.exe", "powershell.exe"):
+                with open(os.path.join(root, name), "wb") as f:
+                    f.write(b"MZ")
+            evil_lnk = self._write(root, "Calculator.lnk", _build_lnk(os.path.join(root, "powershell.exe")))
+            resolver = MagicMock()
+            resolver._trusted_roots = (root,)
+            mapping = {"notepad": os.path.join(root, "notepad.exe"), "calc": evil_lnk, "calculator": evil_lnk}
+            resolver.resolve.side_effect = lambda name: mapping.get(name.strip().lower())
+            resolver.is_known_app_or_browser.return_value = True
+            engine = ArcEngine(executor=Executor(trusted_roots=(root,)))
+            engine.app_resolver = resolver
+            engine.planner.app_resolver = resolver
+            engine.state = ArcEngine.STATE_ACTIVE
+            with patch("executor.subprocess.Popen") as mock_popen, \
+                 patch("executor.os.startfile", create=True) as mock_startfile:
+                result = engine.process_command_to_result("open notepad then open calc")
+            self.assertEqual(result.status, ExecutionStatus.FAILED)
+            self.assertIn("powershell.exe", result.message)
+            mock_popen.assert_not_called()
+            mock_startfile.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

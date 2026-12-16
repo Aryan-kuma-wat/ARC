@@ -98,5 +98,33 @@ class TestLiveAppExecutionAliasRejected(unittest.TestCase):
         self.assertIn("reparse point", reason.lower())
 
 
+@unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
+class TestLiveStartMenuShortcutParsing(unittest.TestCase):
+    """M6.7: the MS-SHLLINK parser against the runner's real Start Menu shortcuts (read-only)."""
+
+    def test_real_start_menu_shortcuts_parse_or_fail_closed(self):
+        from executor import read_shortcut_target_path
+
+        roots = [
+            os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "Microsoft", "Windows", "Start Menu", "Programs"),
+            os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs"),
+        ]
+        links = []
+        for root in roots:
+            links.extend(glob.glob(os.path.join(root, "**", "*.lnk"), recursive=True))
+        if not links:
+            self.skipTest("no Start Menu shortcuts on this runner")
+        parsed = {}
+        for lnk in links[:200]:
+            parsed[lnk] = read_shortcut_target_path(lnk)  # must never raise
+        resolved = {k: v for k, v in parsed.items() if v}
+        print(f"\n[live] shortcuts={len(parsed)} resolved={len(resolved)} unverifiable={len(parsed) - len(resolved)}")
+        for k, v in list(resolved.items())[:15]:
+            print(f"[live]   {os.path.basename(k)} -> {v}")
+        self.assertTrue(resolved, "expected at least one real shortcut with a readable local target")
+        for v in resolved.values():
+            self.assertTrue(os.path.isabs(v), v)
+
+
 if __name__ == "__main__":
     unittest.main()

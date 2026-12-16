@@ -171,6 +171,84 @@ def _is_unresolved_reparse_point(real_path: str) -> Tuple[bool, str]:
     return False, ""
 
 
+_LNK_CLSID = bytes.fromhex("0114020000000000c000000000000046")
+_LNK_MAX_BYTES = 1 << 20
+
+
+def read_shortcut_target_path(lnk_path: str) -> Optional[str]:
+    """
+    Minimal, read-only MS-SHLLINK parser (M6.7). Returns the shortcut's local target path, or None
+    when it cannot be determined with confidence: malformed file, network (UNC) target, MSI
+    "advertised" shortcut (HasDarwinID), IDList-only shortcut, or anything unexpected.
+
+    Order: LinkInfo LocalBasePath(Unicode) + CommonPathSuffix, else the EnvironmentVariableDataBlock
+    target expanded with ntpath.expandvars (%VAR% syntax). Callers must treat None as "not verifiable" and fail
+    closed. Shortcut arguments are not returned (documented residual). Reading the file and later
+    launching it is not atomic (TOCTOU), like every revalidate-then-act check here.
+    """
+    import struct
+
+    try:
+        with open(lnk_path, "rb") as fh:
+            data = fh.read(_LNK_MAX_BYTES + 1)
+    except OSError:
+        return None
+    if len(data) > _LNK_MAX_BYTES or len(data) < 0x4C:
+        return None
+    try:
+        if struct.unpack_from("<I", data, 0)[0] != 0x4C or data[4:20] != _LNK_CLSID:
+            return None
+        flags = struct.unpack_from("<I", data, 0x14)[0]
+        if flags & 0x1000:  # HasDarwinID: advertised MSI shortcut, real target resolved by MSI at launch
+            return None
+        pos = 0x4C
+        if flags & 0x1:  # HasLinkTargetIDList
+            pos += 2 + struct.unpack_from("<H", data, pos)[0]
+
+        def _cstr(off: int, unicode: bool) -> str:
+            if unicode:
+                end = off
+                while end + 1 < len(data) and data[end:end + 2] != b"\x00\x00":
+                    end += 2
+                return data[off:end].decode("utf-16-le")
+            end = data.index(b"\x00", off)
+            return data[off:end].decode("mbcs" if os.name == "nt" else "latin-1")
+
+        target: Optional[str] = None
+        if flags & 0x2 and not flags & 0x100:  # HasLinkInfo and not ForceNoLinkInfo
+            li = pos
+            li_size, li_hdr, li_flags = struct.unpack_from("<III", data, li)
+            if li_size < 0x1C or li + li_size > len(data):
+                return None
+            if li_flags & 0x2:  # CommonNetworkRelativeLinkAndPathSuffix: network target
+                return None
+            if li_flags & 0x1:  # VolumeIDAndLocalBasePath
+                base_off, _net_off, suffix_off = struct.unpack_from("<III", data, li + 0x10)
+                base_u = suffix_u = 0
+                if li_hdr >= 0x24:
+                    base_u, suffix_u = struct.unpack_from("<II", data, li + 0x1C)
+                base = _cstr(li + base_u, True) if base_u else _cstr(li + base_off, False)
+                suffix = _cstr(li + suffix_u, True) if suffix_u else _cstr(li + suffix_off, False)
+                target = base + suffix if base else None
+            pos = li + li_size
+        if target is None:
+            # ExtraData: EnvironmentVariableDataBlock (signature 0xA0000001), after StringData
+            sig = data.find(struct.pack("<I", 0xA0000001), pos)
+            if sig >= 4 and struct.unpack_from("<I", data, sig - 4)[0] == 0x314:
+                env_u = data[sig + 4 + 260: sig + 4 + 260 + 520]
+                raw = env_u.decode("utf-16-le", errors="strict").split("\x00", 1)[0]
+                if not raw:
+                    raw = data[sig + 4: sig + 4 + 260].split(b"\x00", 1)[0].decode("latin-1")
+                # ntpath: shortcut env strings use %VAR% syntax on every host OS
+                import ntpath
+                target = ntpath.expandvars(raw) if raw else None
+        if not target or "%" in target:
+            return None
+        return target
+    except (struct.error, ValueError, UnicodeDecodeError, IndexError):
+        return None
+
+
 def validate_trusted_executable_path(
     target_path: str,
     trusted_roots: Optional[Sequence[str]] = None,
