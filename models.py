@@ -170,6 +170,10 @@ class ExecutionTrace:
     failure_category: Optional[FailureCategory] = None
     action_traces: List[Dict[str, Any]] = field(default_factory=list)
     verification_results: List[VerificationResult] = field(default_factory=list)
+    # M7.1: False when the command finished without ever reaching ExecutionEngine.execute_plan (rejected
+    # or handled earlier, so no desktop action was dispatched); None for engine traces.
+    dispatched: Optional[bool] = None
+    outcome_message: Optional[str] = None
 
 
 @dataclass

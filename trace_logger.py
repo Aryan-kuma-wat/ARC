@@ -49,6 +49,27 @@ class TraceLogger:
             
         return trace
 
+    def record_no_dispatch(
+        self,
+        raw_command: str,
+        message: str,
+        status: Optional[ExecutionStatus] = None,
+        failure_category: Optional[FailureCategory] = None,
+    ) -> ExecutionTrace:
+        """
+        M7.1: record a command that finished without reaching ExecutionEngine.execute_plan (rejected or
+        handled earlier). ``dispatched`` is False, there are no steps, and ``status`` is the outcome the
+        caller reported when it has one (the string entry point has none, so it is None).
+        """
+        trace = self.start_trace(raw_command if isinstance(raw_command, str) else "", None, [])
+        trace.dispatched = False
+        trace.outcome_message = message if isinstance(message, str) else None
+        trace.end_time = trace.start_time
+        # Unknown outcome (string entry point) is stored as None, never as a guessed status.
+        trace.status = status if isinstance(status, ExecutionStatus) else None
+        trace.failure_category = failure_category if isinstance(failure_category, FailureCategory) else None
+        return trace
+
     def record_step(self, execution_id: str, action_name: str, action_data: Dict[str, Any], verification: Optional[VerificationResult] = None):
         """Append step trace telemetry and verification outcome to an active trace"""
         trace = self._traces.get(execution_id)
