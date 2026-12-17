@@ -162,9 +162,9 @@ class TestM8ChainOutcomes(unittest.TestCase):
         self.launched.append(img)
         if img != self.NEVER_APPEARS:
             self.procs.append((100 + len(self.launched), img))
-            hook = getattr(self, "on_launch", None)
-            if hook is not None:
-                hook(img, 100 + len(self.launched))
+        hook = getattr(self, "on_launch", None)
+        if hook is not None:
+            hook(img, 100 + len(self.launched))
         return MagicMock(pid=100 + len(self.launched))
 
     def _run(self, engine, command, partial_for=()):
@@ -660,8 +660,11 @@ class TestM8ChainOutcomes(unittest.TestCase):
                 observations=[{"action": "AppLaunch", "telemetry": {
                     "app_launch_outcome": {"process_telemetry_available": True, "new_pids": new_pids}}}])
         self.assertEqual(ArcEngine._launch_identity_from_result(res(101, [101, 555])), {"pids": [101], "hwnds": []})
-        # Launcher stub handed off (ARC's PID is gone, another PID appeared): nothing accepted.
-        self.assertEqual(ArcEngine._launch_identity_from_result(res(101, [556])), {"pids": [], "hwnds": []})
+        # M8.3: launcher stub handed off (ARC's PID is gone, exactly one other new PID): that PID is accepted.
+        self.assertEqual(ArcEngine._launch_identity_from_result(res(101, [556])),
+                         {"pids": [556], "hwnds": [], "handoff": True})
+        # Handoff plus a concurrent instance: ambiguous, nothing accepted.
+        self.assertEqual(ArcEngine._launch_identity_from_result(res(101, [556, 557])), {"pids": [], "hwnds": []})
         # No launched PID recorded (shortcut / UWP / mocked executor): nothing accepted.
         self.assertEqual(ArcEngine._launch_identity_from_result(res(None, [101])), {"pids": [], "hwnds": []})
         self.assertEqual(ArcEngine._launch_identity_from_result(res(True, [1])), {"pids": [], "hwnds": []})
@@ -675,3 +678,47 @@ class TestM8ChainOutcomes(unittest.TestCase):
                 self.assertEqual(self.launched, [])
                 self.assertEqual(closes, [])
                 self.assertFalse(result.success)
+
+    # ---- M8.3: Windows 11 launcher stub handoff (System32 notepad.exe -> Store Notepad) -------------------
+
+    def _stub_handoff(self, extra_instance=False):
+        from models import WindowInfo, WindowDisplayState
+        self.NEVER_APPEARS = "notepad.exe"  # the stub ARC started exits before the liveness check
+
+        def handoff(img, pid):
+            if img != "notepad.exe":
+                return
+            targets = [(556, 9556)] + ([(557, 9557)] if extra_instance else [])
+            for store_pid, hwnd in targets:
+                self.procs.append((store_pid, "notepad.exe"))
+                self.window_resolver.add_window(WindowInfo(
+                    hwnd=hwnd, pid=store_pid, title="Untitled - Notepad", class_name="Notepad", is_visible=True,
+                    is_responsive=True, display_state=WindowDisplayState.NORMAL, is_foreground=True))
+                self.window_resolver.set_foreground_hwnd(hwnd)
+        self.on_launch = handoff
+
+    def test_m83_close_it_after_stub_handoff_closes_the_handed_off_window(self):
+        engine, closes = self._engine_with_window(hwnd=4242, title="Calculator")
+        self._stub_handoff()
+        result, traces = self._run(engine, "open notepad then close it")
+        self.assertEqual(closes, [9556])
+        self.assertNotIn("Cannot confirm", result.message)
+        self.assertIs(self._chain_trace(traces).chain_steps[1]["dispatched"], True)
+
+    def test_m83_stub_handoff_with_concurrent_instance_is_refused(self):
+        engine, closes = self._engine_with_window(hwnd=4242, title="Calculator")
+        self._stub_handoff(extra_instance=True)
+        result, traces = self._run(engine, "open notepad then close it")
+        self.assertEqual(closes, [])
+        self.assertIn("Cannot confirm which window step 1 opened", result.message)
+        self.assertIs(self._chain_trace(traces).chain_steps[1]["dispatched"], False)
+
+    def test_m83_handoff_does_not_accept_a_preexisting_window(self):
+        # The single new process is the handed-off one, but the foreground window belongs to a Notepad that
+        # was already open (PID 777): still refused.
+        engine, closes = self._engine_with_window(hwnd=4242, title="Untitled - Notepad")
+        self.NEVER_APPEARS = "notepad.exe"
+        self.on_launch = lambda img, pid: self.procs.append((556, "notepad.exe")) if img == "notepad.exe" else None
+        result, _ = self._run(engine, "open notepad then close it")
+        self.assertEqual(closes, [])
+        self.assertIn("not the app launched earlier in this command", result.message)
