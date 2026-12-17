@@ -52,6 +52,7 @@ from plan_validator import PlanValidator
 from verifier import Verifier
 from window_resolver import MockWindowResolver
 from windows_resolver import WindowsApiResolver
+from tests.hermetic_support import use_executor_trusting
 
 
 def _make_clean_env():
@@ -222,6 +223,7 @@ class TestAuthorizationPolicy(BaseGate5D26TestCase):
                 arc = ArcEngine(window_resolver=self.mock_resolver)
                 arc.app_resolver = herm_res
                 arc.planner.app_resolver = herm_res
+                use_executor_trusting(arc, herm_res)
                 arc.state = ArcEngine.STATE_ACTIVE
                 arc.controller_mode = False
                 arc_res = arc.process_command_to_result("close notepad")
@@ -825,6 +827,7 @@ class TestRegressionSafety(BaseGate5D26TestCase):
                 arc = ArcEngine(window_resolver=self.mock_resolver)
                 arc.app_resolver = herm_res
                 arc.planner.app_resolver = herm_res
+                use_executor_trusting(arc, herm_res)
                 arc.state = ArcEngine.STATE_ACTIVE
                 launch_res = arc.process_command_to_result("open notepad")
                 self.assertEqual(launch_res.status, ExecutionStatus.SUCCESS)

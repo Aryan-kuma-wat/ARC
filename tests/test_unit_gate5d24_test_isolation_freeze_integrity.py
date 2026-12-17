@@ -78,6 +78,7 @@ from tests.conftest import (
 from verifier import Verifier
 from window_resolver import MockWindowResolver
 from windows_resolver import WindowsApiResolver
+from tests.hermetic_support import use_executor_trusting
 
 
 class BaseGate5D24Fixture(unittest.TestCase):
@@ -358,6 +359,7 @@ class TestDevelopmentFreezeIntegrityAudit(BaseGate5D24Fixture):
                 engine = ArcEngine()
                 engine.app_resolver = herm_res
                 engine.planner.app_resolver = herm_res
+                use_executor_trusting(engine, herm_res)
                 engine.state = ArcEngine.STATE_ACTIVE
                 self.assertTrue(engine.controller_mode)
 
@@ -398,6 +400,7 @@ class TestDevelopmentFreezeIntegrityAudit(BaseGate5D24Fixture):
                 engine = ArcEngine()
                 engine.app_resolver = herm_res
                 engine.planner.app_resolver = herm_res
+                use_executor_trusting(engine, herm_res)
                 engine.state = ArcEngine.STATE_ACTIVE
                 res = engine.process_command_to_result("open notepad")
                 self.assertEqual(res.status, ExecutionStatus.SUCCESS)
@@ -481,6 +484,7 @@ class TestDevelopmentFreezeIntegrityAudit(BaseGate5D24Fixture):
             )
             arc_eng.app_resolver = herm_res
             arc_eng.planner.app_resolver = herm_res
+            use_executor_trusting(arc_eng, herm_res)
             arc_eng.state = ArcEngine.STATE_ACTIVE
 
             for cmd in ["close", "close notepad", "close chrome", "open notepad then close it"]:

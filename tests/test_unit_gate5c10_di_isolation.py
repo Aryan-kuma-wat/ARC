@@ -28,7 +28,7 @@ from action_registry import ActionRegistry
 from app_closer import AppCloser
 from app_resolver import AppResolver
 from arc_engine import ArcEngine
-from executor import Executor
+from executor import Executor, validate_trusted_executable_path
 from models import Intent, Plan, ExecutionStatus
 from planner import Planner
 
@@ -56,6 +56,11 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
         for name in ("notepad.exe", "WINWORD.EXE", "chrome.exe"):
             with open(os.path.join(tmp_dir, name), "wb") as f:
                 f.write(b"MZ")
+        # M6.9: Phase 1 now asks the executor to check the resolved path against ITS roots. The spec'd
+        # mock answers with the real validator over the same temp roots the resolver trusts.
+        self.mock_executor.prevalidate_launch_path.side_effect = (
+            lambda p: validate_trusted_executable_path(p, trusted_roots=(tmp_dir,))
+        )
         self.hermetic_app_resolver = AppResolver(
             trusted_roots=(tmp_dir,),
             app_index={

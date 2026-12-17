@@ -55,12 +55,14 @@ def _attach_hermetic_apps(testcase: unittest.TestCase, engine: ArcEngine) -> Arc
     )
     engine.app_resolver = resolver
     engine.planner.app_resolver = resolver
+    use_executor_trusting(engine, resolver)
     return engine
 from app_resolver import AppResolver
 from executor import Executor
 from app_closer import AppCloser
 from verifier import Verifier
 from observer import Observer
+from tests.hermetic_support import use_executor_trusting
 
 
 class BaseGate5C8TestCase(unittest.TestCase):

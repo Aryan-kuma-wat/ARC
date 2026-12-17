@@ -11,6 +11,7 @@ from unittest.mock import patch, MagicMock
 from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from executor import get_default_trusted_executable_roots
+from tests.hermetic_support import use_executor_trusting
 from models import ExecutionResult, ExecutionStatus
 
 
@@ -42,6 +43,7 @@ class TestIntegrationPipeline(unittest.TestCase):
         self.engine = ArcEngine()
         self.engine.app_resolver = resolver
         self.engine.planner.app_resolver = resolver
+        use_executor_trusting(self.engine, resolver)
         self.engine.state = ArcEngine.STATE_ACTIVE
 
     @patch("observer.Observer.is_process_running", return_value=True)

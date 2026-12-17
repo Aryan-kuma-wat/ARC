@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from models import ExecutionResult, ExecutionStatus, VerificationResult
+from tests.hermetic_support import use_executor_trusting
 
 
 def _build_hermetic_app_resolver(testcase: unittest.TestCase) -> AppResolver:
@@ -50,6 +51,7 @@ class TestIntegrationContext(unittest.TestCase):
         self.engine = ArcEngine()
         self.engine.app_resolver = self._hermetic_app_resolver
         self.engine.planner.app_resolver = self._hermetic_app_resolver
+        use_executor_trusting(self.engine, self._hermetic_app_resolver)
         self.engine.process_command("start")  # Activate ARC
 
     @patch("executor.Executor.execute_app")
@@ -67,6 +69,7 @@ class TestIntegrationContext(unittest.TestCase):
             engine = ArcEngine(allow_close=True, window_resolver=wr)
             engine.app_resolver = self._hermetic_app_resolver
             engine.planner.app_resolver = self._hermetic_app_resolver
+            use_executor_trusting(engine, self._hermetic_app_resolver)
             engine.process_command("start")
             engine.controller_mode = False
 

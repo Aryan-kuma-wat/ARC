@@ -426,7 +426,8 @@ class TestExecutionBoundaryIntegration(unittest.TestCase):
             uwp_index={},
             enable_execution_alias=False,
         )
-        self.engine = ArcEngine()
+        # The executor must trust the same roots as the resolver (M6.9 checks both in Phase 1).
+        self.engine = ArcEngine(executor=Executor(trusted_roots=(tmp_dir,)))
         self.engine.app_resolver = resolver
         self.engine.planner.app_resolver = resolver
         self.engine.process_command("start")
@@ -609,8 +610,53 @@ class TestReparsePointExecutionBoundary(unittest.TestCase):
 
 class TestForgedResolverTrustRootsBackstop(unittest.TestCase):
     """M6.5: a resolver that advertises widened _trusted_roots cannot get a launch through a real
-    Executor; dispatch re-validates against the executor's own roots. (Action-level validation still
-    reads the resolver's roots: residual fail-late LOW, documented.)"""
+    Executor; dispatch re-validates against the executor's own roots. M6.9: the executor's roots are
+    also applied in Phase 1, so the rejection happens before ANY chain step runs (audit D1 fail-late)."""
+
+    def test_forged_roots_on_later_step_reject_whole_chain_before_first_launch(self):
+        from actions import AppLaunchAction
+        from execution_engine import ExecutionEngine
+        from models import Intent, Plan
+
+        with tempfile.TemporaryDirectory() as dir_a, tempfile.TemporaryDirectory() as dir_b:
+            root_a, root_b = os.path.realpath(dir_a), os.path.realpath(dir_b)
+            notepad = os.path.join(root_a, "notepad.exe")      # inside the executor's roots
+            calc = os.path.join(root_b, "calc.exe")            # only inside the resolver's widened roots
+            for p in (notepad, calc):
+                with open(p, "wb") as f:
+                    f.write(b"MZ")
+            forged = MagicMock()
+            forged._trusted_roots = (root_a, root_b)
+            forged.resolve.side_effect = lambda name: {"notepad": notepad, "calculator": calc}.get(name)
+            ex = Executor(trusted_roots=(root_a,))
+            acts = [AppLaunchAction(app_name=n, app_resolver=forged, executor=ex) for n in ("notepad", "calculator")]
+            plan = Plan(intent=Intent(goal="OPEN_APP", entities={"target_app": "notepad"}), actions=acts, is_valid=True)
+            with patch("executor.subprocess.Popen") as mock_popen, \
+                 patch("executor.os.startfile", create=True) as mock_startfile, \
+                 patch("observer.Observer._get_running_processes", return_value=[(4, "system")]):
+                result = ExecutionEngine().execute_plan(plan)
+
+            launches = [c for c in mock_popen.call_args_list
+                        if c.args and c.args[0] and c.args[0][0] != "tasklist"]
+            self.assertEqual(launches, [], "step 1 must not launch when step 2 escapes the executor's roots")
+            mock_startfile.assert_not_called()
+            self.assertEqual(result.status, ExecutionStatus.FAILED)
+            self.assertIn("rejected by executor", result.message)
+            self.assertIn("escapes trusted roots", result.message)
+
+    def test_prevalidate_launch_path_uses_executor_roots_only(self):
+        with tempfile.TemporaryDirectory() as dir_a, tempfile.TemporaryDirectory() as dir_b:
+            root_a, root_b = os.path.realpath(dir_a), os.path.realpath(dir_b)
+            inside = os.path.join(root_a, "tool.exe")
+            outside = os.path.join(root_b, "tool.exe")
+            for p in (inside, outside):
+                with open(p, "wb") as f:
+                    f.write(b"MZ")
+            ex = Executor(trusted_roots=(root_a,))
+            self.assertEqual(ex.prevalidate_launch_path(inside)[:2], (True, inside))
+            ok, _, reason = ex.prevalidate_launch_path(outside)
+            self.assertFalse(ok)
+            self.assertIn("escapes trusted roots", reason)
 
     def test_forged_resolver_roots_never_reach_popen_with_real_executor(self):
         from actions import AppLaunchAction
@@ -638,6 +684,132 @@ class TestForgedResolverTrustRootsBackstop(unittest.TestCase):
             self.assertIn("escapes trusted roots", result.message)
             mock_popen.assert_not_called()
             mock_startfile.assert_not_called()
+
+
+class TestM69ExecutorRootsPhase1(unittest.TestCase):
+    """M6.9 adversarial probes: the executor's own trusted roots are applied in Phase 1 and again just
+    before dispatch, and any malformed or failing answer from the executor fails closed."""
+
+    def _two_roots(self):
+        dir_a = tempfile.mkdtemp(prefix="arc_m69_a_")
+        dir_b = tempfile.mkdtemp(prefix="arc_m69_b_")
+        self.addCleanup(lambda: shutil.rmtree(dir_a, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(dir_b, ignore_errors=True))
+        return os.path.realpath(dir_a), os.path.realpath(dir_b)
+
+    @staticmethod
+    def _exe(root, name):
+        path = os.path.join(root, name)
+        with open(path, "wb") as f:
+            f.write(b"MZ")
+        return path
+
+    def _launches(self, mock_popen):
+        return [c for c in mock_popen.call_args_list if c.args and c.args[0] and c.args[0][0] != "tasklist"]
+
+    def test_engine_chain_with_widened_resolver_roots_runs_nothing(self):
+        """Real AppResolver trusting two roots, real Executor trusting one: the natural-language chain
+        is rejected before step 1 launches, because step 2's app lives only in the widened root."""
+        root_a, root_b = self._two_roots()
+        notepad = self._exe(root_a, "notepad.exe")
+        paint = self._exe(root_b, "mspaint.exe")
+        resolver = AppResolver(
+            trusted_roots=(root_a, root_b), app_index={"notepad": notepad, "paint": paint},
+            start_menu_roots=[], install_roots=[], path_dirs=[], uwp_index={}, enable_execution_alias=False,
+        )
+        engine = ArcEngine(executor=Executor(trusted_roots=(root_a,)))
+        engine.app_resolver = resolver
+        engine.planner.app_resolver = resolver
+        engine.state = ArcEngine.STATE_ACTIVE
+        with patch("executor.subprocess.Popen") as mock_popen, \
+             patch("executor.os.startfile", create=True) as mock_startfile, \
+             patch("observer.Observer._get_running_processes", return_value=[(4, "system")]):
+            result = engine.process_command_to_result("open notepad then open paint")
+        self.assertEqual(self._launches(mock_popen), [], "step 1 must not launch when step 2 is rejected")
+        mock_startfile.assert_not_called()
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertIn("rejected by executor", result.message)
+
+    def _spec_executor_action(self, answer=None, side_effect=None):
+        root_a, _ = self._two_roots()
+        notepad = self._exe(root_a, "notepad.exe")
+        resolver = AppResolver(
+            trusted_roots=(root_a,), app_index={"notepad": notepad},
+            start_menu_roots=[], install_roots=[], path_dirs=[], uwp_index={}, enable_execution_alias=False,
+        )
+        ex = MagicMock(spec=Executor)
+        ex.execute_app.return_value = (True, "Launched application")
+        if side_effect is not None:
+            ex.prevalidate_launch_path.side_effect = side_effect
+        else:
+            ex.prevalidate_launch_path.return_value = answer
+        from actions import AppLaunchAction
+        return AppLaunchAction(app_name="notepad", app_resolver=resolver, executor=ex), ex, notepad
+
+    def test_malformed_executor_answers_fail_closed(self):
+        root_probe = "C:\\elsewhere\\notepad.exe"
+        cases = {
+            "unconfigured mock": MagicMock(),
+            "string": "abc",
+            "two-tuple": (True, "x"),
+            "list not tuple": [True, "PATH", ""],
+            "truthy non-bool ok": ("yes", "PATH", ""),
+            "int ok": (1, "PATH", ""),
+            "non-string path": (True, None, ""),
+            "explicit rejection": (False, "PATH", "escapes trusted roots"),
+            "different canonical path": (True, root_probe, ""),
+        }
+        for label, answer in cases.items():
+            with self.subTest(label):
+                action, ex, notepad = self._spec_executor_action()
+                if isinstance(answer, (tuple, list)):
+                    answer = type(answer)(notepad if x == "PATH" else x for x in answer)
+                ex.prevalidate_launch_path.return_value = answer
+                valid, msg = action.validate()
+                self.assertFalse(valid, f"{label}: {msg}")
+                ok, _, _ = action.execute()
+                self.assertFalse(ok)
+                ex.execute_app.assert_not_called()
+
+    def test_executor_check_raising_fails_closed(self):
+        action, ex, _ = self._spec_executor_action(side_effect=RuntimeError("boom"))
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("could not be checked by the executor", msg)
+        ok, _, _ = action.execute()
+        self.assertFalse(ok)
+        ex.execute_app.assert_not_called()
+
+    def test_direct_execute_without_validate_still_applies_executor_roots(self):
+        """Calling .execute() directly (no Phase 1) still runs the executor-roots check."""
+        root_a, root_b = self._two_roots()
+        calc = self._exe(root_b, "notepad.exe")
+        resolver = AppResolver(
+            trusted_roots=(root_a, root_b), app_index={"notepad": calc},
+            start_menu_roots=[], install_roots=[], path_dirs=[], uwp_index={}, enable_execution_alias=False,
+        )
+        from actions import AppLaunchAction
+        action = AppLaunchAction(app_name="notepad", app_resolver=resolver, executor=Executor(trusted_roots=(root_a,)))
+        with patch("executor.subprocess.Popen") as mock_popen, patch("executor.os.startfile", create=True) as sf:
+            ok, msg, _ = action.execute()
+        self.assertFalse(ok)
+        self.assertIn("rejected by executor", msg)
+        self.assertEqual(self._launches(mock_popen), [])
+        sf.assert_not_called()
+
+    def test_executor_answer_changing_after_phase1_is_caught_before_dispatch(self):
+        """Phase 1 passes, then the executor's check starts rejecting (e.g. the file moved out of its
+        roots): the pre-dispatch re-bind runs the check again and nothing is dispatched."""
+        action, ex, notepad = self._spec_executor_action()
+        ex.prevalidate_launch_path.return_value = (True, notepad, "")
+        valid, msg = action.validate()
+        self.assertTrue(valid, msg)
+        ex.prevalidate_launch_path.return_value = (False, notepad, "escapes trusted roots")
+        ok, msg, _ = action.execute()
+        self.assertFalse(ok)
+        self.assertIn("rejected by executor", msg)
+        ex.execute_app.assert_not_called()
+        self.assertGreaterEqual(ex.prevalidate_launch_path.call_count, 2)
 
 
 class TestResolverAuthenticityImageBinding(unittest.TestCase):
