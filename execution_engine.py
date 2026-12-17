@@ -259,6 +259,10 @@ class ExecutionEngine:
         ):
             return False, f"Action '{action_name}' declares destructive attributes inconsistent with ActionSpec."
 
+        return self._authorize_spec(action_name, spec)
+
+    def _authorize_spec(self, action_name: str, spec: ActionSpec) -> Tuple[bool, str]:
+        """Policy decision for a capability spec (shared by is_action_authorized and is_capability_authorized)."""
         is_protected = bool(
             spec.is_protected
             or spec.is_destructive
@@ -285,6 +289,49 @@ class ExecutionEngine:
 
         # Case 2: Default Fail-Closed Policy (All window and close actions denied by default)
         return False, f"Action '{action_name}' (capability '{perm_key}') is not authorized by the engine policy."
+
+    def is_capability_authorized(self, action_name: Any) -> Tuple[bool, str]:
+        """
+        M8.1: policy decision for a capability by registered name, before any action object exists (used to
+        prevalidate chain steps whose plan is deferred, e.g. "close it"). Same snapshot, metadata validation
+        and policy as is_action_authorized; unknown names fail closed. A True answer is necessary, not
+        sufficient: the action built later is still checked by is_action_authorized in execute_plan.
+        """
+        if not isinstance(action_name, str) or not action_name.strip():
+            return False, "Capability name must be a non-empty string."
+        spec = self._lookup_capability_spec(action_name)
+        if spec is None:
+            return False, f"Action '{action_name}' cannot be mapped to an authoritative capability."
+        meta_ok, meta_err = self.action_registry.validate_spec_metadata(spec)
+        if not meta_ok:
+            return False, f"Invalid capability metadata for '{action_name}': {meta_err}"
+        return self._authorize_spec(action_name, spec)
+
+    def prevalidate_plan_authorization(self, plan: Any) -> Tuple[bool, ExecutionStatus, FailureCategory, str]:
+        """
+        M8.1: the policy part of Phase 1 (close freeze + engine authorization) for a plan, with no side
+        effects, so a caller can reject a whole multi-step chain before its first step runs. execute_plan
+        still runs the full Phase 1 and Phase 2 checks on every plan it receives.
+        """
+        try:
+            actions = list(getattr(plan, "actions", None) or [])
+        except Exception as exc:
+            return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+                f"Malformed plan actions ({type(exc).__name__})."
+            )
+        return self._check_freeze_and_authorization(actions)
+
+    def _check_freeze_and_authorization(self, actions: List[Any]) -> Tuple[bool, ExecutionStatus, FailureCategory, str]:
+        freeze_active = (os.environ.get("ANTIGRAVITY_AGENT") is not None) or bool(self.controller_mode)
+        if freeze_active:
+            for act in actions:
+                if self._is_close_operation(act):
+                    return False, ExecutionStatus.BLOCKED, FailureCategory.SAFETY_BLOCKED, "Close actions are disabled in development mode."
+        for act in actions:
+            auth_ok, auth_msg = self.is_action_authorized(act)
+            if not auth_ok:
+                return False, ExecutionStatus.FAILED, FailureCategory.EXECUTION_FAILED, auth_msg
+        return True, ExecutionStatus.SUCCESS, FailureCategory.UNKNOWN, ""
 
     _ENGINE_OPEN_GOALS = frozenset({
         "OPEN_TARGET", "OPEN_APP", "OPEN_FILE", "OPEN_WEBSITE", "OPEN_IN_BROWSER", "CREATE_NEW_FILE"
@@ -902,16 +949,9 @@ class ExecutionEngine:
                                 f"Pre-bound semantic attribute '{key}' was modified during validation."
                             )
 
-        freeze_active = (os.environ.get("ANTIGRAVITY_AGENT") is not None) or bool(self.controller_mode)
-        if freeze_active:
-            for act in actions_snapshot:
-                if self._is_close_operation(act):
-                    return False, ExecutionStatus.BLOCKED, FailureCategory.SAFETY_BLOCKED, "Close actions are disabled in development mode."
-
-        for act in actions_snapshot:
-            auth_ok, auth_msg = self.is_action_authorized(act)
-            if not auth_ok:
-                return False, ExecutionStatus.FAILED, FailureCategory.EXECUTION_FAILED, auth_msg
+        policy_ok, policy_status, policy_cat, policy_msg = self._check_freeze_and_authorization(actions_snapshot)
+        if not policy_ok:
+            return False, policy_status, policy_cat, policy_msg
 
         compat_ok, compat_msg = self._validate_intent_action_compatibility(intent_snapshot, actions_snapshot)
         if not compat_ok:

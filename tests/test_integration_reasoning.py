@@ -171,10 +171,14 @@ class TestIntegrationReasoning(unittest.TestCase):
         clean_env = dict(os.environ)
         clean_env.pop("ANTIGRAVITY_AGENT", None)
         with patch.dict(os.environ, clean_env, clear=True):
-            self.engine.controller_mode = False
-            self.engine.context_store.clear_context()
+            # M8.1: close must be authorized here, or the chain is (correctly) rejected earlier by the
+            # whole-chain authorization check and the unavailable-context path is never reached.
+            engine = _attach_hermetic_apps(self, ArcEngine(allow_close=True))
+            engine.process_command("start")
+            engine.controller_mode = False
+            engine.context_store.clear_context()
 
-            res = self.engine.process_command("close it then open notepad")
+            res = engine.process_command("close it then open notepad")
 
             # Step 2 (open notepad) must NOT have executed
             mock_launch.assert_not_called()

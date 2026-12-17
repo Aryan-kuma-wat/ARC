@@ -279,12 +279,12 @@ class TestM8ChainOutcomes(unittest.TestCase):
 
     # ---- M8 audit regressions (PR 16 audit at 4bd1bad) --------------------------------------------------
 
-    def _engine_with_window(self, hwnd=4242):
+    def _engine_with_window(self, hwnd=4242, title="Calculator"):
         from window_resolver import MockWindowResolver
         from models import WindowInfo, WindowDisplayState
         engine = self._engine()
         mock = MockWindowResolver()
-        mock.add_window(WindowInfo(hwnd=hwnd, pid=777, title="Calculator", class_name="ApplicationFrameWindow",
+        mock.add_window(WindowInfo(hwnd=hwnd, pid=777, title=title, class_name="ApplicationFrameWindow",
                                    is_visible=True, is_responsive=True,
                                    display_state=WindowDisplayState.NORMAL, is_foreground=True))
         mock.set_foreground_hwnd(hwnd)
@@ -384,3 +384,128 @@ class TestM8ChainOutcomes(unittest.TestCase):
         self.assertIs(chain.chain_steps[1]["dispatched"], False)
         self.assertEqual(result.status, ExecutionStatus.PARTIAL)
         self.assertTrue(result.message.endswith("\nAlready done (verified, not undone): open notepad"), result.message)
+
+    # ---- M8.1: a chain with a step the engine policy will deny is rejected before its first side effect ----
+
+    def _assert_rejected_before_launch(self, result, traces):
+        self.assertEqual(self.launched, [])
+        self.assertFalse(result.success)
+        self.assertIn("Nothing was run", result.message)
+        self.assertNotIn("Already done", result.message)
+        self.assertEqual([t for t in traces if getattr(t, "chain_steps", None)], [])
+        self.assertEqual(len(traces), 1)
+        self.assertIs(traces[0].dispatched, False)
+
+    def test_denied_window_step_rejects_chain_before_launch(self):
+        engine, _ = self._engine_with_window(title="Untitled - Notepad")
+        result, traces = self._run(engine, "open notepad then focus Notepad")
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertEqual(result.failure_category, FailureCategory.ACTION_VALIDATION_FAILED)
+        self.assertIn("not authorized", result.message.lower())
+        self.assertIn("Chain stopped at step 2 of 2", result.message)
+        self._assert_rejected_before_launch(result, traces)
+
+    def test_denied_last_step_of_three_rejects_whole_chain(self):
+        engine, _ = self._engine_with_window(title="Untitled - Notepad")
+        result, traces = self._run(engine, "open notepad then open paint then minimize Notepad")
+        self.assertIn("Chain stopped at step 3 of 3", result.message)
+        self._assert_rejected_before_launch(result, traces)
+
+    def test_denied_deferred_contextual_step_rejects_chain_before_launch(self):
+        engine = ArcEngine(executor=Executor(trusted_roots=(self.root,)), allow_close=False)
+        resolver = AppResolver(trusted_roots=(self.root,), app_index=self.apps, start_menu_roots=[],
+                               install_roots=[], path_dirs=[], uwp_index={}, enable_execution_alias=False)
+        engine.app_resolver = resolver
+        engine.planner.app_resolver = resolver
+        engine.state = ArcEngine.STATE_ACTIVE
+        result, traces = self._run(engine, "open notepad then close it")
+        self.assertIn("capability 'close'", result.message)
+        self._assert_rejected_before_launch(result, traces)
+
+    def test_authorized_deferred_step_is_not_rejected_up_front(self):
+        # allow_close=True: the up-front check must not block a chain the policy allows.
+        result, _ = self._run(self._engine(), "open notepad then close it")
+        self.assertEqual(self.launched, ["notepad.exe"])
+        self.assertNotIn("Nothing was run", result.message)
+
+    def test_prevalidation_error_fails_closed(self):
+        engine = self._engine()
+        with patch.object(engine.execution_engine, "prevalidate_plan_authorization",
+                          side_effect=RuntimeError("boom")):
+            result, traces = self._run(engine, "open notepad then open paint")
+        self.assertIn("Authorization prevalidation failed (RuntimeError)", result.message)
+        self._assert_rejected_before_launch(result, traces)
+
+    def test_forged_prevalidation_answer_is_not_trusted_as_success(self):
+        # A truthy non-tuple answer must not unpack into "authorized".
+        engine = self._engine()
+        for forged in ("ok", "abcd", (1, ExecutionStatus.SUCCESS, None, ""), ("yes", None, None, None), None):
+            self.launched = []
+            with self.subTest(forged=forged), \
+                 patch.object(engine.execution_engine, "prevalidate_plan_authorization", return_value=forged):
+                result, traces = self._run(engine, "open notepad then open paint")
+                self._assert_rejected_before_launch(result, traces)
+
+    def test_execute_plan_still_rechecks_authorization(self):
+        # Prevalidation is additive: a step that slips past it (here forced to pass) is still denied by
+        # ExecutionEngine Phase 1 before dispatch.
+        engine, _ = self._engine_with_window(title="Untitled - Notepad")
+        with patch.object(engine, "_prevalidate_chain_step_authorization",
+                          return_value=(True, ExecutionStatus.SUCCESS, "")):
+            result, _ = self._run(engine, "focus Notepad then open notepad")
+        self.assertEqual(self.launched, [])
+        self.assertIn("not authorized", result.message.lower())
+
+    def test_capability_check_fails_closed_on_bad_names(self):
+        ee = self._engine().execution_engine
+        for bad in (None, "", "   ", 7, "NoSuchCapability"):
+            ok, _ = ee.is_capability_authorized(bad)
+            self.assertFalse(ok, bad)
+        self.assertFalse(ee.is_capability_authorized("WindowFocus")[0])
+        self.assertTrue(ee.is_capability_authorized("AppClose")[0])  # allow_close=True
+        self.assertTrue(ee.is_capability_authorized("AppLaunch")[0])  # not a protected capability
+
+    def test_plan_prevalidation_never_dispatches(self):
+        from actions import WindowFocusAction
+        ee = self._engine().execution_engine
+        act = WindowFocusAction.__new__(WindowFocusAction)
+        with patch.object(WindowFocusAction, "execute", side_effect=AssertionError("dispatched")) as ex:
+            plan = MagicMock(actions=[act])
+            ok, status, _cat, msg = ee.prevalidate_plan_authorization(plan)
+        self.assertFalse(ok)
+        ex.assert_not_called()
+
+    def test_audit_m81_low1_unclassifiable_deferred_goal_rejected_up_front(self):
+        # A forged parser returns an unregistered goal for the contextual step: it must reject the chain
+        # before step 1 runs, not be skipped by the up-front check.
+        from models import Intent
+        engine = self._engine()
+        real_parse = engine.intent_parser.parse
+
+        def forged_parse(cmd, *a, **k):
+            intent = real_parse(cmd, *a, **k)
+            if "close it" in cmd.lower():
+                return Intent(goal="FORGED_GOAL", entities={"target": "it"})
+            return intent
+
+        with patch.object(engine.intent_parser, "parse", side_effect=forged_parse), \
+             patch.object(engine, "_is_direct_command", return_value=True):
+            result, traces = self._run(engine, "open notepad then close it")
+        self.assertEqual(self.launched, [])
+        self.assertFalse(result.success)
+        self.assertNotIn("Already done", result.message)
+
+    def test_audit_m81_info_deferred_close_needs_both_close_capabilities(self):
+        # "close it" can become AppClose or WindowClose; if either is denied the chain is rejected up front.
+        engine = self._engine()
+        real = engine.execution_engine.is_capability_authorized
+
+        def split(name):
+            if name == "WindowClose":
+                return False, "Action 'WindowClose' (capability 'close') is not authorized by the engine policy."
+            return real(name)
+
+        with patch.object(engine.execution_engine, "is_capability_authorized", side_effect=split):
+            result, traces = self._run(engine, "open notepad then close it")
+        self.assertIn("WindowClose", result.message)
+        self._assert_rejected_before_launch(result, traces)
