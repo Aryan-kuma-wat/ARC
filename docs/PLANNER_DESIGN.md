@@ -161,7 +161,10 @@ The report also gives per-category tables, p50 and p95 latency, and tokens per c
 - **M9 (W3):** registry-generated schema and rules plus an agreement test; response schema in the transport; drop
   `reasoning_summary`; fix the `_is_direct_command` shape check; adversarial tests (malformed JSON, unknown goal,
   extra keys, injected context strings, a bad step 3 with zero side effects, a transport error mid-chain).
-- **M9.1 (W4):** routing (every non-direct goal goes to the LLM), R6, and engine-level zero-side-effect tests. Audit.
+- **M9.1 (W4):** R6 and engine-level zero-side-effect tests. Audit.
+- **Routing (moved after M10 by the owner, 2026-12-17):** today `_check_action_goal_integrity` rejects any unknown
+  leading verb, so free phrasing never reaches a plan. That check stays until the M10 permission prompt exists.
+  After that it is relaxed for unknown verbs, limited to non-destructive goals.
 - **M9.2 (W5):** eval set, harness, recordings and replay test. Run the gate and decide on the provider.
 
 ## Owner decisions
