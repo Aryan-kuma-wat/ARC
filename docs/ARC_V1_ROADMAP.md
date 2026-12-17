@@ -26,11 +26,10 @@ Labels: **[F]** fact checked in the repo, **[E]** estimate or assumption.
 - The LLM **proposes**; it never executes. Every LLM plan becomes typed `Intent`s checked against `ActionRegistry` and goes through the same `plan_validator` and two-phase engine as today. Schema-invalid output is rejected, not repaired by guessing.
 - Planner work starts by **2027-01-04**.
 
-## M6.9 executor-roots decision: shelve
+## M6.9 executor-roots decision: finish this week
 
-[F] Branch `claude/m69-phase1-executor-roots` (`0ff7f99`) is WIP on top of M6.8, behind seven merged milestones (M7 to M8.4), and fails 78 tests. Its finding, audit D1, is rated **LOW** and is fail-late, not a bypass: the executor still enforces its own roots at dispatch, so the bad launch is refused; the gap is that earlier chain steps may already have run.
-[E] Finishing it means rebasing onto M8.x and rewriting 78 hermetic fixtures, about 3-5 days. Under the cap policy that is not worth spending before the planner.
-**Recommendation:** shelve the branch untouched, add D1 to the LOW batch, revisit in W17.
+[F] The old WIP branch (`claude/m69-phase1-executor-roots`, 78 failing tests) is superseded. M6.9 was redone on current `main` as [PR 21](https://github.com/Aryan-kuma-wat/ARC/pull/21) (`claude/m69-launch-path-prevalidation`, +283/-7, fixtures fixed through one helper) and is in audit. Its finding, audit D1, is LOW and fail-late (the executor still refuses the launch at dispatch; earlier chain steps may already have run).
+**Recommendation:** land PR 21 in W0 if the audit has no HIGH/MEDIUM; otherwise one remediation pass in W1, then stop. Do not let it push the planner start past 2027-01-04. Delete the old WIP branch only with owner approval.
 
 ## Weekly milestones
 
@@ -40,8 +39,8 @@ Weeks run Monday to Sunday. [E] Dec 21 to Jan 3 assumes reduced capacity (holida
 
 | Wk | Dates | Milestone | Acceptance criteria |
 |---|---|---|---|
-| W0 | Dec 17-20 | Roadmap + LOW backlog | Roadmap merged on approval; LOW batch list created (M8.4 LOW-1, M6.9 D1). |
-| W1 | Dec 21-27 | Workflow spec | 8-10 target workflows written as example goals with expected plan and expected verified result; each marked existing-action or needs-new-action. |
+| W0 | Dec 17-20 | M6.9 + roadmap | PR 21 audited (0 HIGH/MEDIUM) and merged on approval; roadmap merged on approval; LOW batch list created (M8.4 LOW-1). |
+| W1 | Dec 21-27 | Workflow spec (+ M6.9 remediation if needed) | Any PR 21 HIGH/MEDIUM closed first (max 2 days). 8-10 target workflows written as example goals with expected plan and expected verified result; each marked existing-action or needs-new-action. |
 | W2 | Dec 28-Jan 3 | Planner design | Design doc: plan JSON schema generated from `ActionRegistry`, prompt contract, reject rules, deterministic fast path kept. Reviewed by Claude before code. |
 | W3 | Jan 4-10 | **M9 LLM planner core** | Goal -> LLM -> schema-validated `Intent` list -> existing `plan_validator`. Malformed, unknown-action and extra-field outputs rejected (adversarial tests). Transport mocked in `tests/`. |
 | W4 | Jan 11-17 | M9.1 Planner in the engine | LLM path replaces the keyword trigger for non-trivial goals; deterministic parser stays first for exact commands. Whole-chain prevalidation and zero-side-effect-on-reject tests pass through the LLM path. Audit. |
@@ -62,7 +61,7 @@ Weeks run Monday to Sunday. [E] Dec 21 to Jan 3 assumes reduced capacity (holida
 | W14 | Mar 22-28 | Installer hardening | Signed or documented-unsigned build; first-run setup (API key, approved roots); upgrade over previous build works. |
 | W15 | Mar 29-Apr 4 | Docs | README rewritten (install, workflows, limits); architecture doc with security boundary and threat model; honest limitations section. |
 | W16 | Apr 5-11 | Full audit | Independent audit of everything since M8.4; findings classified. |
-| W17 | Apr 12-18 | LOW batch + remediation | Audit HIGH/MEDIUM closed; LOW batch (incl. M6.9 D1) fixed or explicitly deferred with reason. |
+| W17 | Apr 12-18 | LOW batch + remediation | Audit HIGH/MEDIUM closed; LOW batch fixed or explicitly deferred with reason. |
 | W18 | Apr 19-25 | Demo video | 3-5 min recording of real workflows, including a reject and a permission deny. |
 | W19 | Apr 26-30 | **v1 release** | Tagged release, installer attached, CI green, release notes. |
 
