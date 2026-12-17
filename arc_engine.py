@@ -1707,6 +1707,8 @@ class ArcEngine:
         summary += f"Reason: {failed_msg}"
         return summary
 
+    _DEFERRED_CLOSE_CAPABILITIES = ("AppClose", "WindowClose")
+
     def _prevalidate_chain_step_authorization(self, plan: Any, intents: Any) -> Tuple[bool, ExecutionStatus, str]:
         """
         M8.1: can this chain step pass the engine's authorization policy? Fails closed on any error.
@@ -1729,14 +1731,28 @@ class ArcEngine:
             for intent in intents or []:
                 goal = getattr(intent, "goal", None)
                 info = self.action_registry.classify_intent_goal(goal)
+                classification = info.get("classification")
                 action_name = info.get("action")
-                if info.get("classification") != "supported" or action_name in (None, "OpenTargetResolution"):
+                if classification == "system":
                     continue
-                answer = engine.is_capability_authorized(action_name)
-                if not (isinstance(answer, tuple) and len(answer) == 2 and answer[0] is True):
-                    msg = answer[1] if isinstance(answer, tuple) and len(answer) == 2 and isinstance(answer[1], str) \
-                        else "Authorization prevalidation returned a malformed answer."
-                    return False, ExecutionStatus.FAILED, msg
+                if classification != "supported":
+                    # Audit LOW-1: a deferred goal that is not a supported capability is rejected now,
+                    # never skipped (allowlist, not denylist).
+                    return False, ExecutionStatus.FAILED, (
+                        f"Deferred step goal '{goal}' is not a supported capability."
+                    )
+                if action_name in (None, "OpenTargetResolution"):
+                    continue
+                # Audit INFO: a deferred close ("close it") can run as an app close or a window close, so
+                # every capability it can become must be authorized now, whether or not they share a permission.
+                candidates = self._DEFERRED_CLOSE_CAPABILITIES if action_name in self._DEFERRED_CLOSE_CAPABILITIES \
+                    else (action_name,)
+                for candidate in candidates:
+                    answer = engine.is_capability_authorized(candidate)
+                    if not (isinstance(answer, tuple) and len(answer) == 2 and answer[0] is True):
+                        msg = answer[1] if isinstance(answer, tuple) and len(answer) == 2 and isinstance(answer[1], str) \
+                            else "Authorization prevalidation returned a malformed answer."
+                        return False, ExecutionStatus.FAILED, msg
             return True, ExecutionStatus.SUCCESS, ""
         except Exception as exc:
             return False, ExecutionStatus.FAILED, f"Authorization prevalidation failed ({type(exc).__name__})."

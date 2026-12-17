@@ -474,3 +474,38 @@ class TestM8ChainOutcomes(unittest.TestCase):
             ok, status, _cat, msg = ee.prevalidate_plan_authorization(plan)
         self.assertFalse(ok)
         ex.assert_not_called()
+
+    def test_audit_m81_low1_unclassifiable_deferred_goal_rejected_up_front(self):
+        # A forged parser returns an unregistered goal for the contextual step: it must reject the chain
+        # before step 1 runs, not be skipped by the up-front check.
+        from models import Intent
+        engine = self._engine()
+        real_parse = engine.intent_parser.parse
+
+        def forged_parse(cmd, *a, **k):
+            intent = real_parse(cmd, *a, **k)
+            if "close it" in cmd.lower():
+                return Intent(goal="FORGED_GOAL", entities={"target": "it"})
+            return intent
+
+        with patch.object(engine.intent_parser, "parse", side_effect=forged_parse), \
+             patch.object(engine, "_is_direct_command", return_value=True):
+            result, traces = self._run(engine, "open notepad then close it")
+        self.assertEqual(self.launched, [])
+        self.assertFalse(result.success)
+        self.assertNotIn("Already done", result.message)
+
+    def test_audit_m81_info_deferred_close_needs_both_close_capabilities(self):
+        # "close it" can become AppClose or WindowClose; if either is denied the chain is rejected up front.
+        engine = self._engine()
+        real = engine.execution_engine.is_capability_authorized
+
+        def split(name):
+            if name == "WindowClose":
+                return False, "Action 'WindowClose' (capability 'close') is not authorized by the engine policy."
+            return real(name)
+
+        with patch.object(engine.execution_engine, "is_capability_authorized", side_effect=split):
+            result, traces = self._run(engine, "open notepad then close it")
+        self.assertIn("WindowClose", result.message)
+        self._assert_rejected_before_launch(result, traces)
