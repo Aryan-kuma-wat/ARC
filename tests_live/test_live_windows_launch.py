@@ -1,7 +1,8 @@
 """
 M6.5 live Windows evidence lane.
 
-These tests perform REAL desktop side effects (they launch notepad.exe) and are meant to run
+These tests perform REAL desktop side effects (they launch notepad.exe and, since M8.4, close Notepad
+windows through ARC's "close it") and are meant to run
 only on a disposable CI runner (the `pytest-windows-live` job in .github/workflows/tests.yml).
 They are outside pytest.ini `testpaths`, so `python -m pytest -q` never collects them.
 Do not run them on a personal machine unless you accept a Notepad window being opened and
@@ -180,22 +181,68 @@ class TestLiveContextualClose(unittest.TestCase):
         self.assertTrue(_wait_until(lambda: not (_notepad_pids() - self._before)),
                         f"launched notepad still running: {sorted(_notepad_pids() - self._before)}")
 
+    def _start_guard(self):
+        guard = subprocess.Popen([os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "notepad.exe")])
+        # Kill through the Popen handle (not taskkill by PID), so a reused PID is never hit.
+        self.addCleanup(lambda: guard.poll() is None and guard.kill())
+        self.assertTrue(_wait_until(lambda: _alive(guard.pid), 10), "guard notepad did not start")
+        return guard
+
+    def _chain_trace(self, engine, before_traces):
+        chains = [t for t in engine.get_trace_history()[before_traces:] if getattr(t, "chain_steps", None)]
+        self.assertEqual(len(chains), 1)
+        return chains[0]
+
     def test_close_it_never_closes_a_notepad_that_was_already_open(self):
         from models import ExecutionStatus
 
-        guard = subprocess.Popen([os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "notepad.exe")])
-        self.addCleanup(lambda: _kill({guard.pid}))
-        self.assertTrue(_wait_until(lambda: _alive(guard.pid), 10), "guard notepad did not start")
-        time.sleep(1.0)  # let its window appear, so it can be the foreground candidate
+        guard = self._start_guard()
+        time.sleep(1.0)  # let its window appear
         guard_pids = _notepad_pids() - self._before
 
         engine = self._engine()
         before_traces = len(engine.get_trace_history())
         result = engine.process_command_to_result("open notepad then close it")
         self._report("guard + open notepad then close it", engine, before_traces, result)
+        chain = self._chain_trace(engine, before_traces)
         for pid in guard_pids | self._before:
             self.assertTrue(_alive(pid), f"notepad {pid} that was open before the chain was closed")
-        self.assertNotEqual(result.status, ExecutionStatus.FAILED, result.message)
+        self.assertTrue(_alive(guard.pid))
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+        self.assertEqual(chain.chain_steps[0]["status"], ExecutionStatus.SUCCESS)
+        self.assertTrue(chain.chain_steps[1]["dispatched"], "close it was not dispatched")
+        # The chain's own Notepad (any new PID other than the guard) is gone.
+        self.assertTrue(_wait_until(lambda: not (_notepad_pids() - self._before - guard_pids)),
+                        f"chain's notepad still running: {sorted(_notepad_pids() - self._before - guard_pids)}")
+
+    def test_close_it_refuses_when_the_foreground_window_is_a_preexisting_notepad(self):
+        # The guard Notepad (real window, real PID) is what the foreground observation returns when "close it"
+        # resolves. Forcing the real foreground is not reliable on a CI desktop, so only that one read-only
+        # observation is pinned to the guard's real WindowInfo; launch, binding check and resolver are real.
+        import dataclasses
+        from models import ExecutionStatus
+
+        guard = self._start_guard()
+        engine = self._engine()
+        resolver = engine.window_resolver
+        self.assertTrue(_wait_until(lambda: bool(resolver.find_windows_for_process(guard.pid)), 10),
+                        "guard notepad window did not appear")
+        guard_win = dataclasses.replace(resolver.find_windows_for_process(guard.pid)[0], is_foreground=True)
+        closes = []
+        real_close = resolver.close_window
+        resolver.close_window = lambda h: (closes.append(h), real_close(h))[1]
+        resolver.get_foreground_window = lambda: guard_win
+
+        before_traces = len(engine.get_trace_history())
+        result = engine.process_command_to_result("open notepad then close it")
+        self._report("foreground=guard, open notepad then close it", engine, before_traces, result)
+        chain = self._chain_trace(engine, before_traces)
+        self.assertEqual(closes, [], "close_window must never be called")
+        self.assertTrue(_alive(guard.pid), "guard notepad was closed")
+        self.assertEqual(chain.chain_steps[0]["status"], ExecutionStatus.SUCCESS)
+        self.assertFalse(chain.chain_steps[1]["dispatched"])
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL, result.message)
+        self.assertIn("not the app launched earlier in this command", result.message)
 
 
 @unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
