@@ -481,7 +481,7 @@ class TestGroupE_UserFacingEntryPointAudit(BaseGate5D23Fixture):
                 self.assertIsNotNone(mixed_res.failure_category)
                 self.assertIn("not authorized", mixed_res.message.lower())
                 self.assertIn("Already done (verified, not undone): open notepad", mixed_res.message)
-                self.assertLessEqual(mock_exec_app.call_count, 1)
+                self.assertEqual(mock_exec_app.call_count, 1)
 
             # M6.3 integrates the 7 window goals at goal-validation level (still denied at ExecutionEngine),
             # while unintegrated goals remain rejected at _validate_intents_supported.

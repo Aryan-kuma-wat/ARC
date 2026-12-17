@@ -276,3 +276,74 @@ class TestM8ChainOutcomes(unittest.TestCase):
         report = render_trace(self._chain_trace(traces))
         self.assertIn("2. exit : DONE (ARC state change, no desktop action)", report)
         self.assertIn("3. open paint : NOT RUN", report)
+
+    # ---- M8 audit regressions (PR 16 audit at 4bd1bad) --------------------------------------------------
+
+    def _engine_with_window(self, hwnd=4242):
+        from window_resolver import MockWindowResolver
+        from models import WindowInfo, WindowDisplayState
+        engine = self._engine()
+        mock = MockWindowResolver()
+        mock.add_window(WindowInfo(hwnd=hwnd, pid=777, title="Calculator", class_name="ApplicationFrameWindow",
+                                   is_visible=True, is_responsive=True,
+                                   display_state=WindowDisplayState.NORMAL, is_foreground=True))
+        mock.set_foreground_hwnd(hwnd)
+        engine.window_resolver = mock
+        for holder in (engine.execution_engine, engine.context_resolver, getattr(engine, "planner", None)):
+            if holder is not None and hasattr(holder, "window_resolver"):
+                holder.window_resolver = mock
+        closes = []
+        real_close = mock.close_window
+        mock.close_window = lambda h: (closes.append(h), real_close(h))[1]
+        return engine, closes
+
+    def test_audit_high1_contextual_step_held_after_partial_even_with_steps_between(self):
+        # HIGH-1: an independent step between the partly verified step and "close it" must not make the
+        # pronoun step look independent. A mock desktop with a closable window proves nothing is closed.
+        engine, closes = self._engine_with_window()
+        result, traces = self._run(engine, "open calculator then start then close it", partial_for=("calculator",))
+        self.assertEqual(closes, [])
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertIn("Not run: close it", result.message)
+        self.assertIn("Already done (partly verified, not undone): open calculator", result.message)
+        chain = self._chain_trace(traces)
+        self.assertEqual([s["status"] for s in chain.chain_steps],
+                         [ExecutionStatus.PARTIAL, ExecutionStatus.SUCCESS, None])
+        self.assertIs(chain.chain_steps[2]["dispatched"], False)
+        self.assertIn("3. close it : NOT RUN", render_trace(chain))
+
+    def test_audit_high1_contextual_step_held_after_partial_then_verified_step(self):
+        # Fail closed: any partly verified step earlier in the chain holds every later contextual step.
+        engine, closes = self._engine_with_window()
+        result, _ = self._run(engine, "open calculator then open notepad then close it",
+                              partial_for=("calculator",))
+        self.assertEqual(self.launched, ["partial:calculator", "notepad.exe"])
+        self.assertEqual(closes, [])
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertIn("Not run: close it", result.message)
+
+    def test_audit_medium2_failure_after_partial_step_is_partial_and_names_it(self):
+        self.NEVER_APPEARS = "mspaint.exe"
+        result, traces = self._run(self._engine(), "open calculator then open paint", partial_for=("calculator",))
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertEqual(result.failure_category, FailureCategory.TIMEOUT)
+        self.assertIn("Already done (partly verified, not undone): open calculator", result.message)
+        self.assertEqual(self._chain_trace(traces).status, ExecutionStatus.PARTIAL)
+
+    def test_audit_low3_partial_chain_ended_by_exit_reports_skipped_steps(self):
+        result, _ = self._run(self._engine(), "open calculator then exit then open paint",
+                              partial_for=("calculator",))
+        self.assertNotIn("mspaint.exe", self.launched)
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertNotIn("Ran all", result.message)
+        self.assertIn("Ran 2 of 3 steps", result.message)
+        self.assertIn("Not run (ARC was told to exit): open paint", result.message)
+
+    def test_audit_low4_step_rejected_before_dispatch_is_not_traced_as_dispatched(self):
+        # No window resolver on this engine, so "close it" is rejected before any action is dispatched.
+        result, traces = self._run(self._engine(), "open notepad then close it")
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        chain = self._chain_trace(traces)
+        self.assertIs(chain.chain_steps[0]["dispatched"], True)
+        self.assertIs(chain.chain_steps[1]["dispatched"], False)
+        self.assertEqual(chain.chain_steps[1]["trace_ids"], [])
