@@ -163,7 +163,14 @@ class GeminiHttpTransport(ReasoningTransport):
             raise TransportError("Reasoning payload must be a dictionary.")
 
         system_instruction = payload.get("instructions")
-        user_content = {k: v for k, v in payload.items() if k != "instructions"}
+        # M9: 'response_schema' goes to generationConfig for constrained decoding, never into
+        # the prompt text. The caller still validates the response locally.
+        response_schema = payload.get("response_schema")
+        if response_schema is not None and not isinstance(response_schema, dict):
+            raise TransportError("Reasoning payload 'response_schema' must be a dictionary.")
+        user_content = {
+            k: v for k, v in payload.items() if k not in ("instructions", "response_schema")
+        }
         prompt_text = json.dumps(user_content, indent=2) if user_content else json.dumps(payload, indent=2)
 
         req_body: Dict[str, Any] = {
@@ -178,6 +185,8 @@ class GeminiHttpTransport(ReasoningTransport):
                 "responseMimeType": "application/json"
             }
         }
+        if response_schema:
+            req_body["generationConfig"]["responseJsonSchema"] = response_schema
 
         if system_instruction and isinstance(system_instruction, str) and system_instruction.strip():
             req_body["systemInstruction"] = {

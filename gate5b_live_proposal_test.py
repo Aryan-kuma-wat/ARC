@@ -202,14 +202,11 @@ def run_gate5b_live_proposal_test() -> None:
         sys.exit(15)
     print(f"[PASS] Check 6: Normalized target_app is 'notepad'.")
 
-    # Check 7: Reasoning summary is a non-empty string
-    if not isinstance(proposal.reasoning_summary, str) or not proposal.reasoning_summary.strip():
-        print("[FAIL] 'reasoning_summary' is missing or empty.")
+    # Check 7 (M9): reasoning_summary left the output contract and must be absent
+    if proposal.reasoning_summary is not None:
+        print("[FAIL] 'reasoning_summary' must not be present (removed in M9).")
         sys.exit(16)
-    summary_preview = proposal.reasoning_summary.strip()
-    if len(summary_preview) > 150:
-        summary_preview = summary_preview[:147] + "..."
-    print(f"[PASS] Check 7: Reasoning summary present: \"{summary_preview}\"")
+    print("[PASS] Check 7: No reasoning_summary in the validated proposal.")
 
     # Check 8: Passed authoritative validation without errors
     print("[PASS] Check 8: Proposal successfully passed all authoritative validation rules.")
@@ -217,7 +214,6 @@ def run_gate5b_live_proposal_test() -> None:
     # 7. Sanitized proposal summary display
     print("\n--- Sanitized Validated Proposal ---")
     print(f"Status:            {proposal.status.value}")
-    print(f"Reasoning Summary: {proposal.reasoning_summary.strip()}")
     print(f"Intent Count:      {len(proposal.proposed_intents)}")
     for idx, it in enumerate(proposal.proposed_intents, start=1):
         print(f"  Intent #{idx}: Goal={it.goal}, Entities={it.entities}")

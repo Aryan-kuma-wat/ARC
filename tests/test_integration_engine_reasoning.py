@@ -89,7 +89,6 @@ class TestIntegrationEngineReasoning(unittest.TestCase):
 
         canned_response = json.dumps({
             "status": "PROPOSED",
-            "reasoning_summary": "Decomposed setup goal into app launch intents.",
             "intents": [
                 {"goal": "OPEN_APP", "entities": {"target_app": "notepad"}},
                 {"goal": "OPEN_APP", "entities": {"target_app": "calc"}}
@@ -129,7 +128,6 @@ class TestIntegrationEngineReasoning(unittest.TestCase):
 
         canned_response = json.dumps({
             "status": "PROPOSED",
-            "reasoning_summary": "App launch proposal.",
             "intents": [
                 {"goal": "OPEN_APP", "entities": {"target_app": "notepad"}}
             ]
@@ -451,12 +449,10 @@ class TestIntegrationEngineReasoning(unittest.TestCase):
 
         response_step1 = json.dumps({
             "status": "PROPOSED",
-            "reasoning_summary": "Step 1 setup.",
             "intents": [{"goal": "OPEN_APP", "entities": {"target_app": "notepad"}}]
         })
         response_step2 = json.dumps({
             "status": "PROPOSED",
-            "reasoning_summary": "Step 2 setup.",
             "intents": [{"goal": "OPEN_APP", "entities": {"target_app": "calc"}}]
         })
         self.transport.responses = [response_step1, response_step2]
@@ -531,7 +527,6 @@ class TestIntegrationEngineReasoning(unittest.TestCase):
         )
         self.transport.default_response = json.dumps({
             "status": "PROPOSED",
-            "reasoning_summary": "App launch.",
             "intents": [{"goal": "OPEN_APP", "entities": {"target_app": "notepad"}}]
         })
 

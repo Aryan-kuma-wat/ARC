@@ -222,7 +222,6 @@ class TestGeminiReasonerGate3Integration(unittest.TestCase):
         """A valid model proposal is parsed into a structured ReasoningProposal."""
         valid_response = json.dumps({
             "status": "PROPOSED",
-            "reasoning_summary": "Open notes and browser",
             "intents": [
                 {"goal": "OPEN_APP", "entities": {"target_app": "notepad"}},
                 {"goal": "OPEN_WEBSITE", "entities": {"website": "https://python.org"}}
