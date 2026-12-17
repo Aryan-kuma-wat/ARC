@@ -70,6 +70,41 @@ class TraceLogger:
         trace.failure_category = failure_category if isinstance(failure_category, FailureCategory) else None
         return trace
 
+    def record_chain(
+        self,
+        raw_command: str,
+        planned_commands: List[str],
+        step_log: List[Dict[str, Any]],
+        status: Optional[ExecutionStatus],
+        failure_category: Optional[FailureCategory] = None,
+    ) -> ExecutionTrace:
+        """
+        M8: summary trace for a chain that reached execution. Lists every planned step: executed ones with
+        their status and the engine traces they created, the rest as not run (status None).
+        """
+        trace = self.start_trace(raw_command if isinstance(raw_command, str) else "", "CHAIN",
+                                 [str(c) for c in planned_commands])
+        steps: List[Dict[str, Any]] = []
+        for n, command in enumerate(planned_commands, 1):
+            entry = next((s for s in step_log if s.get("index") == n), None)
+            if entry is None:
+                steps.append({"index": n, "command": str(command), "status": None, "category": None,
+                              "dispatched": False, "trace_ids": []})
+            else:
+                steps.append({
+                    "index": n,
+                    "command": str(command),
+                    "status": entry.get("status") if isinstance(entry.get("status"), ExecutionStatus) else None,
+                    "category": entry.get("category") if isinstance(entry.get("category"), FailureCategory) else None,
+                    "dispatched": bool(entry.get("dispatched")),
+                    "trace_ids": [str(t) for t in entry.get("trace_ids") or []],
+                })
+        trace.chain_steps = steps
+        trace.end_time = time.time()
+        trace.status = status if isinstance(status, ExecutionStatus) else None
+        trace.failure_category = failure_category if isinstance(failure_category, FailureCategory) else None
+        return trace
+
     def record_step(self, execution_id: str, action_name: str, action_data: Dict[str, Any], verification: Optional[VerificationResult] = None):
         """Append step trace telemetry and verification outcome to an active trace"""
         trace = self._traces.get(execution_id)

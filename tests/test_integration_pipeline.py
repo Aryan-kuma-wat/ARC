@@ -117,3 +117,270 @@ class TestIntegrationPipeline(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------------------------------------
+# M8: honest multi-step (chain) outcomes
+# ---------------------------------------------------------------------------------------------------------
+
+from executor import Executor  # noqa: E402
+from models import FailureCategory  # noqa: E402
+from trace_report import render_trace, trace_to_dict  # noqa: E402
+
+
+class TestM8ChainOutcomes(unittest.TestCase):
+    """A chain that changed the desktop is never reported as FAILED; every planned step is accounted for;
+    after a partly verified step only independent steps continue (owner decision)."""
+
+    NEVER_APPEARS = "calc.exe"
+
+    def setUp(self):
+        tmp = tempfile.mkdtemp(prefix="arc_m8_")
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        self.root = os.path.realpath(tmp)
+        self.apps = {}
+        for name, img in (("notepad", "notepad.exe"), ("calculator", "calc.exe"), ("paint", "mspaint.exe")):
+            path = os.path.join(self.root, img)
+            with open(path, "wb") as f:
+                f.write(b"MZ")
+            self.apps[name] = path
+        self.procs = [(4, "system")]
+        self.launched = []
+
+    def _engine(self):
+        resolver = AppResolver(trusted_roots=(self.root,), app_index=self.apps, start_menu_roots=[],
+                                  install_roots=[], path_dirs=[], uwp_index={}, enable_execution_alias=False)
+        engine = ArcEngine(executor=Executor(trusted_roots=(self.root,)), allow_close=True)
+        engine.app_resolver = resolver
+        engine.planner.app_resolver = resolver
+        engine.state = ArcEngine.STATE_ACTIVE
+        return engine
+
+    def _fake_popen(self, argv, *a, **k):
+        img = os.path.basename(argv[0]).lower()
+        self.launched.append(img)
+        if img != self.NEVER_APPEARS:
+            self.procs.append((100 + len(self.launched), img))
+        return MagicMock(pid=100 + len(self.launched))
+
+    def _run(self, engine, command, partial_for=()):
+        real = engine._execute_plan_safely
+
+        def maybe_partial(plan):
+            name = getattr(plan.actions[0], "_constructed_app_name", None) if plan.actions else None
+            if name in partial_for:
+                self.launched.append(f"partial:{name}")
+                return ExecutionResult(status=ExecutionStatus.PARTIAL, message=f"{name} partly verified")
+            return real(plan)
+
+        before = len(engine.get_trace_history())
+        with patch("executor.subprocess.Popen", side_effect=self._fake_popen), \
+             patch("observer.Observer._get_running_processes", side_effect=lambda *a, **k: list(self.procs)), \
+             patch("observer.Observer.is_process_running",
+                       side_effect=lambda name, *a, **k: any(i == str(name).lower() for _, i in self.procs)), \
+             patch("observer.time.sleep"), patch("arc_engine.time.sleep"), \
+             patch.object(engine, "_execute_plan_safely", side_effect=maybe_partial):
+            result = engine.process_command_to_result(command)
+        return result, engine.get_trace_history()[before:]
+
+    def _chain_trace(self, traces):
+        chains = [t for t in traces if getattr(t, "chain_steps", None) is not None]
+        self.assertEqual(len(chains), 1, [t.execution_id for t in traces])
+        return chains[0]
+
+    def test_failure_after_verified_step_is_partial_not_failed(self):
+        result, traces = self._run(self._engine(), "open notepad then open calculator then open paint")
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertEqual(result.failure_category, FailureCategory.TIMEOUT)
+        self.assertIn("Already done (verified, not undone): open notepad", result.message)
+        self.assertIn("Not run: open paint", result.message)
+        self.assertNotIn("mspaint.exe", self.launched)
+        chain = self._chain_trace(traces)
+        report = render_trace(chain)
+        self.assertIn("1. open notepad : VERIFIED", report)
+        self.assertIn("2. open calculator : FAILED (TIMEOUT)", report)
+        self.assertIn("3. open paint : NOT RUN", report)
+        exported = trace_to_dict(chain)
+        self.assertEqual([s["label"] for s in exported["chain_steps"]],
+                         ["VERIFIED", "FAILED (TIMEOUT)", "NOT RUN"])
+        self.assertEqual(len(exported["chain_steps"][0]["trace_ids"]), 1)
+
+    def test_failure_at_first_step_keeps_step_status(self):
+        result, traces = self._run(self._engine(), "open calculator then open notepad")
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertNotIn("Already done", result.message)
+        self.assertIn("Not run: open notepad", result.message)
+        self.assertNotIn("notepad.exe", self.launched)
+        self.assertIn("2. open notepad : NOT RUN", render_trace(self._chain_trace(traces)))
+
+    def test_all_verified_chain_is_success_with_chain_trace(self):
+        result, traces = self._run(self._engine(), "open notepad then open paint")
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS)
+        chain = self._chain_trace(traces)
+        self.assertEqual(chain.status, ExecutionStatus.SUCCESS)
+        self.assertEqual([s["status"] for s in chain.chain_steps], [ExecutionStatus.SUCCESS, ExecutionStatus.SUCCESS])
+
+    def test_partial_step_continues_to_independent_step_and_chain_is_partial(self):
+        result, traces = self._run(self._engine(), "open calculator then open notepad",
+                                   partial_for=("calculator",))
+        self.assertEqual(self.launched, ["partial:calculator", "notepad.exe"])
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertIn("[PARTIAL] Ran all 2 steps", result.message)
+        self.assertIn("open calculator", result.message)
+        report = render_trace(self._chain_trace(traces))
+        self.assertIn("1. open calculator : PARTIAL", report)
+        self.assertIn("2. open notepad : VERIFIED", report)
+
+    def test_partial_step_stops_before_dependent_contextual_step(self):
+        result, traces = self._run(self._engine(), "open notepad then close it",
+                                   partial_for=("notepad",))
+        self.assertEqual(self.launched, ["partial:notepad"])
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertIn("Not run: close it", result.message)
+        self.assertIn("2. close it : NOT RUN", render_trace(self._chain_trace(traces)))
+
+    def test_not_verified_step_still_stops_the_chain(self):
+        engine = self._engine()
+
+        def not_verified(plan):
+            return ExecutionResult(status=ExecutionStatus.NOT_VERIFIED, message="unverified",
+                             failure_category=FailureCategory.OBSERVATION_FAILED)
+
+        with patch("executor.subprocess.Popen", side_effect=self._fake_popen), \
+             patch("arc_engine.time.sleep"), \
+             patch.object(engine, "_execute_plan_safely", side_effect=not_verified) as mock_exec:
+            result = engine.process_command_to_result("open notepad then open paint")
+        self.assertEqual(mock_exec.call_count, 1)
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertIn("Not run: open paint", result.message)
+
+    def test_chain_trace_recording_failure_never_changes_outcome(self):
+        engine = self._engine()
+        with patch.object(engine.execution_engine.trace_logger, "record_chain", side_effect=RuntimeError("x")):
+            result, _ = self._run(engine, "open notepad then open calculator")
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+
+    def test_rejected_chain_records_no_chain_trace(self):
+        # Phase 1/2 rejections never reached execution: M7.1 records one NOT DISPATCHED trace instead.
+        result, traces = self._run(self._engine(), "open notepad then open javascript:alert(1) in chrome")
+        self.assertEqual(self.launched, [])
+        self.assertEqual(len(traces), 1)
+        self.assertIsNone(getattr(traces[0], "chain_steps", None))
+        self.assertIs(traces[0].dispatched, False)
+
+    def test_exit_step_reports_skipped_steps(self):
+        result, traces = self._run(self._engine(), "open notepad then exit then open paint")
+        self.assertEqual(self.launched, ["notepad.exe"])
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS)
+        self.assertIn("Not run (ARC was told to exit): open paint", result.message)
+        report = render_trace(self._chain_trace(traces))
+        self.assertIn("2. exit : DONE (ARC state change, no desktop action)", report)
+        self.assertIn("3. open paint : NOT RUN", report)
+
+    # ---- M8 audit regressions (PR 16 audit at 4bd1bad) --------------------------------------------------
+
+    def _engine_with_window(self, hwnd=4242):
+        from window_resolver import MockWindowResolver
+        from models import WindowInfo, WindowDisplayState
+        engine = self._engine()
+        mock = MockWindowResolver()
+        mock.add_window(WindowInfo(hwnd=hwnd, pid=777, title="Calculator", class_name="ApplicationFrameWindow",
+                                   is_visible=True, is_responsive=True,
+                                   display_state=WindowDisplayState.NORMAL, is_foreground=True))
+        mock.set_foreground_hwnd(hwnd)
+        engine.window_resolver = mock
+        for holder in (engine.execution_engine, engine.context_resolver, getattr(engine, "planner", None)):
+            if holder is not None and hasattr(holder, "window_resolver"):
+                holder.window_resolver = mock
+        closes = []
+        real_close = mock.close_window
+        mock.close_window = lambda h: (closes.append(h), real_close(h))[1]
+        return engine, closes
+
+    def test_audit_high1_contextual_step_held_after_partial_even_with_steps_between(self):
+        # HIGH-1: an independent step between the partly verified step and "close it" must not make the
+        # pronoun step look independent. A mock desktop with a closable window proves nothing is closed.
+        engine, closes = self._engine_with_window()
+        result, traces = self._run(engine, "open calculator then start then close it", partial_for=("calculator",))
+        self.assertEqual(closes, [])
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertIn("Not run: close it", result.message)
+        self.assertIn("Already done (partly verified, not undone): open calculator", result.message)
+        chain = self._chain_trace(traces)
+        self.assertEqual([s["status"] for s in chain.chain_steps],
+                         [ExecutionStatus.PARTIAL, ExecutionStatus.SUCCESS, None])
+        self.assertIs(chain.chain_steps[2]["dispatched"], False)
+        self.assertIn("3. close it : NOT RUN", render_trace(chain))
+
+    def test_audit_high1_contextual_step_held_after_partial_then_verified_step(self):
+        # Fail closed: any partly verified step earlier in the chain holds every later contextual step.
+        engine, closes = self._engine_with_window()
+        result, _ = self._run(engine, "open calculator then open notepad then close it",
+                              partial_for=("calculator",))
+        self.assertEqual(self.launched, ["partial:calculator", "notepad.exe"])
+        self.assertEqual(closes, [])
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertIn("Not run: close it", result.message)
+
+    def test_audit_medium2_failure_after_partial_step_is_partial_and_names_it(self):
+        self.NEVER_APPEARS = "mspaint.exe"
+        result, traces = self._run(self._engine(), "open calculator then open paint", partial_for=("calculator",))
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertEqual(result.failure_category, FailureCategory.TIMEOUT)
+        self.assertIn("Already done (partly verified, not undone): open calculator", result.message)
+        self.assertEqual(self._chain_trace(traces).status, ExecutionStatus.PARTIAL)
+
+    def test_audit_low3_partial_chain_ended_by_exit_reports_skipped_steps(self):
+        result, _ = self._run(self._engine(), "open calculator then exit then open paint",
+                              partial_for=("calculator",))
+        self.assertNotIn("mspaint.exe", self.launched)
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertNotIn("Ran all", result.message)
+        self.assertIn("Ran 2 of 3 steps", result.message)
+        self.assertIn("Not run (ARC was told to exit): open paint", result.message)
+
+    def test_audit_low4_step_rejected_before_dispatch_is_not_traced_as_dispatched(self):
+        # No window resolver on this engine, so "close it" is rejected before any action is dispatched.
+        result, traces = self._run(self._engine(), "open notepad then close it")
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        chain = self._chain_trace(traces)
+        self.assertIs(chain.chain_steps[0]["dispatched"], True)
+        self.assertIs(chain.chain_steps[1]["dispatched"], False)
+        self.assertEqual(chain.chain_steps[1]["trace_ids"], [])
+
+    def test_audit_low5_forged_status_is_failed_not_reported_as_not_run(self):
+        engine = self._engine()
+
+        def forged(plan):
+            return ExecutionResult(status="SUCCESS", message="ran (forged status)")
+
+        with patch("arc_engine.time.sleep"), patch.object(engine, "_execute_plan_safely", side_effect=forged) as m:
+            result = engine.process_command_to_result("open notepad then open paint")
+        self.assertEqual(m.call_count, 1)
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertNotIn("Not run: open notepad", result.message)
+        self.assertIn("Not run: open paint", result.message)
+        chain = [t for t in engine.get_trace_history() if getattr(t, "chain_steps", None)][-1]
+        self.assertEqual(chain.chain_steps[0]["status"], ExecutionStatus.FAILED)
+
+    def test_audit_info6_held_step_is_not_reported_as_failed(self):
+        result, _ = self._run(self._engine(), "open calculator then close it", partial_for=("calculator",))
+        self.assertIn("Held: close it", result.message)
+        self.assertNotIn("Failed: close it", result.message)
+        self.assertIn("Chain stopped before step 2 of 2", result.message)
+
+    def test_audit_info7_selection_prompt_step_is_not_listed_as_done(self):
+        from models import StepExecutionResult
+        engine = self._engine()
+
+        def prompt_only(command, step_index=1):
+            engine.pending_selection = [("a.txt", True, False), ("b.txt", True, False)]
+            return StepExecutionResult(message="Found 2 matches", success=True,
+                                       execution_status=ExecutionStatus.SUCCESS)
+
+        with patch.object(engine, "_execute_single_action_structured", side_effect=prompt_only):
+            result, traces = self._run(engine, "open notepad then close it then open calculator")
+        chain = self._chain_trace(traces)
+        self.assertIs(chain.chain_steps[1]["dispatched"], False)
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertTrue(result.message.endswith("\nAlready done (verified, not undone): open notepad"), result.message)

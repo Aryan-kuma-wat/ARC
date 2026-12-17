@@ -174,6 +174,9 @@ class ExecutionTrace:
     # or handled earlier, so no desktop action was dispatched); None for engine traces.
     dispatched: Optional[bool] = None
     outcome_message: Optional[str] = None
+    # M8: set only on chain summary traces: one dict per planned step (index, command, status, category,
+    # dispatched, trace_ids); steps that never ran have status None and dispatched False.
+    chain_steps: Optional[List[Dict[str, Any]]] = None
 
 
 @dataclass

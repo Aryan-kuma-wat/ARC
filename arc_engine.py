@@ -1508,24 +1508,60 @@ class ArcEngine:
             all_action_results = []
             all_observations = []
             all_verification_results = []
+            # M8: per-step record for honest chain status, the chain summary and the chain trace.
+            step_log: List[Dict[str, Any]] = []
+            # M8 (audit HIGH-1): once any step was only partly verified, no later deferred contextual step
+            # ("close it") may run, however many independent steps sit in between: its target is resolved
+            # from context that the partly verified step may have left wrong.
+            partial_seen = False
+
+            def _chain_stop(step_status, step_category, error=None):
+                status = self._chain_stop_status(step_log, step_status)
+                if step_log and step_log[-1].get("held"):
+                    # INFO-6: a held step never ran, so it is not reported as "Failed".
+                    message = self._format_held_stop(executed_results, total_actions)
+                else:
+                    message = self._format_partial_failure(executed_results, total_actions)
+                message += self._format_chain_step_summary(step_log, actions)
+                self._record_chain_trace(actions, step_log, status, step_category)
+                return ExecutionResult(
+                    status=status,
+                    message=message,
+                    failure_category=step_category,
+                    action_results=all_action_results,
+                    observations=all_observations,
+                    verification_results=all_verification_results,
+                    error=error,
+                )
 
             for i, (action_cmd, pre_plan, pre_intents) in enumerate(prepared_steps, 1):
                 step_msg = f"[Step {i}/{total_actions}] {action_cmd}"
                 print(step_msg)
+                step_before = self._engine_trace_ids()
 
                 # If plan was deferred because it was contextual (e.g. "close it")
                 if pre_plan is None:
+                    if partial_seen:
+                        held_msg = ("Not run: this step depends on an earlier step that could only be partly "
+                                    "verified.")
+                        executed_results.append((action_cmd, held_msg))
+                        self._log_chain_step(step_log, i, action_cmd, None, None, step_before, dispatched=False,
+                                             held=True)
+                        return _chain_stop(ExecutionStatus.PARTIAL, None)
+                    selection_before = getattr(self, "pending_selection", None)
                     step_res = self._execute_single_action_structured(action_cmd, step_index=i)
+                    selection_after = getattr(self, "pending_selection", None)
+                    # INFO-7: a step that only asked the user to pick a file dispatched nothing, so it must
+                    # never be listed as "Already done (verified)".
+                    prompted_only = selection_after is not None and selection_after is not selection_before
                     executed_results.append((action_cmd, step_res.message))
+                    step_status = step_res.execution_status or (
+                        ExecutionStatus.SUCCESS if step_res.success else ExecutionStatus.FAILED
+                    )
+                    self._log_chain_step(step_log, i, action_cmd, step_status, step_res.failure_category,
+                                         step_before, dispatched=False if prompted_only else None)
                     if not step_res.success:
-                        return ExecutionResult(
-                            status=step_res.execution_status or ExecutionStatus.FAILED,
-                            message=self._format_partial_failure(executed_results, total_actions),
-                            failure_category=step_res.failure_category,
-                            action_results=all_action_results,
-                            observations=all_observations,
-                            verification_results=all_verification_results
-                        )
+                        return _chain_stop(step_status, step_res.failure_category)
                     if i < total_actions:
                         time.sleep(0.5)
                     continue
@@ -1536,19 +1572,21 @@ class ArcEngine:
                 # Require activation for commands other than activate/exit
                 if self.state == self.STATE_INACTIVE and goal not in [IntentParser.INTENT_ACTIVATE, IntentParser.INTENT_EXIT]:
                     executed_results.append((action_cmd, "ARC is offline. Type 'start' to activate."))
-                    return ExecutionResult(
-                        status=ExecutionStatus.FAILED,
-                        message=self._format_partial_failure(executed_results, total_actions),
-                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
-                    )
+                    self._log_chain_step(step_log, i, action_cmd, ExecutionStatus.FAILED,
+                                         FailureCategory.ACTION_VALIDATION_FAILED, step_before, dispatched=False)
+                    return _chain_stop(ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
 
                 if goal == IntentParser.INTENT_ACTIVATE:
                     self.state = self.STATE_ACTIVE
                     executed_results.append((action_cmd, "ARC online. Awaiting commands."))
+                    self._log_chain_step(step_log, i, action_cmd, ExecutionStatus.SUCCESS, None, step_before,
+                                         dispatched=False)
                     continue
                 if goal == IntentParser.INTENT_EXIT:
                     self.state = self.STATE_INACTIVE
                     executed_results.append((action_cmd, "Shutting down. Goodbye."))
+                    self._log_chain_step(step_log, i, action_cmd, ExecutionStatus.SUCCESS, None, step_before,
+                                         dispatched=False)
                     break
 
                 res = self._execute_plan_safely(pre_plan)
@@ -1556,17 +1594,23 @@ class ArcEngine:
                 all_observations.extend(res.observations)
                 all_verification_results.extend(res.verification_results)
                 executed_results.append((action_cmd, res.message))
+                self._log_chain_step(step_log, i, action_cmd, res.status or ExecutionStatus.FAILED,
+                                     res.failure_category, step_before)
+
+                if res.status == ExecutionStatus.PARTIAL:
+                    # M8 (owner decision): a step that ran but was only partly verified (e.g. a website whose
+                    # exact URL cannot be confirmed) does not stop the chain for independent steps: they were
+                    # fully planned and validated in Phase 2 without reference to this step's outcome. Any
+                    # later deferred contextual step ("close it") is held (see partial_seen above).
+                    partial_seen = True
+                    if pre_intents:
+                        self.context_store.update_from_execution(res, pre_intents[0])
+                    if i < total_actions:
+                        time.sleep(0.5)
+                    continue
 
                 if not res.success or res.status != ExecutionStatus.SUCCESS:
-                    return ExecutionResult(
-                        status=res.status or ExecutionStatus.FAILED,
-                        message=self._format_partial_failure(executed_results, total_actions),
-                        failure_category=res.failure_category,
-                        action_results=all_action_results,
-                        observations=all_observations,
-                        verification_results=all_verification_results,
-                        error=res.error
-                    )
+                    return _chain_stop(res.status or ExecutionStatus.FAILED, res.failure_category, error=res.error)
 
                 # Phase 4: Context Update from execution
                 if pre_intents:
@@ -1575,9 +1619,38 @@ class ArcEngine:
                 if i < total_actions:
                     time.sleep(0.5)
 
+            partial_steps = [s for s in step_log if s["status"] == ExecutionStatus.PARTIAL]
+            if partial_steps:
+                # Every step ran, but at least one could only be partly verified: never report SUCCESS.
+                self._record_chain_trace(actions, step_log, ExecutionStatus.PARTIAL, None)
+                skipped_after_exit = list(actions[len(step_log):])
+                ran = (f"Ran all {total_actions} steps" if not skipped_after_exit
+                       else f"Ran {len(step_log)} of {total_actions} steps")
+                message = (
+                    f"\n[PARTIAL] {ran}; "
+                    f"{len(partial_steps)} could only be partly verified: "
+                    + "; ".join(s["command"] for s in partial_steps)
+                )
+                if skipped_after_exit:
+                    # LOW-3: the exit skip is reported on the PARTIAL path too.
+                    message += "\nNot run (ARC was told to exit): " + "; ".join(skipped_after_exit)
+                return ExecutionResult(
+                    status=ExecutionStatus.PARTIAL,
+                    message=message,
+                    action_results=all_action_results,
+                    observations=all_observations,
+                    verification_results=all_verification_results,
+                )
+            self._record_chain_trace(actions, step_log, ExecutionStatus.SUCCESS, None)
+            success_message = self._format_chain_success(executed_results)
+            skipped_after_exit = list(actions[len(step_log):])
+            if skipped_after_exit:
+                # An 'exit' step ended the chain on purpose; say which steps it skipped instead of
+                # implying the whole chain ran.
+                success_message += "\nNot run (ARC was told to exit): " + "; ".join(skipped_after_exit)
             return ExecutionResult(
                 status=ExecutionStatus.SUCCESS,
-                message=self._format_chain_success(executed_results),
+                message=success_message,
                 action_results=all_action_results,
                 observations=all_observations,
                 verification_results=all_verification_results
@@ -1597,6 +1670,17 @@ class ArcEngine:
         total = len(results)
         return f"\n[SUCCESS] Completed {total} action{'s' if total > 1 else ''} successfully"
 
+    @staticmethod
+    def _format_held_stop(results: list, total: int) -> str:
+        """Header for a chain that stopped *before* a step it held (M8): nothing failed at that step."""
+        held_action, held_msg = results[-1]
+        completed = len(results) - 1
+        summary = f"\n[WARNING] Chain stopped before step {len(results)} of {total}\n"
+        summary += f"Completed: {completed} action{'s' if completed != 1 else ''}\n"
+        summary += f"Held: {held_action}\n"
+        summary += f"Reason: {held_msg}"
+        return summary
+
     def _format_partial_failure(self, results: list, total: int, failed_step_index: Optional[int] = None) -> str:
         completed = len(results) - 1 if failed_step_index is None else 0
         failed_action, failed_msg = results[-1]
@@ -1606,6 +1690,92 @@ class ArcEngine:
         summary += f"Failed: {failed_action}\n"
         summary += f"Reason: {failed_msg}"
         return summary
+
+    # ---- M8: honest chain outcomes -------------------------------------------------------------------
+
+    _DISPATCH_IMPLYING_STATUSES = (ExecutionStatus.SUCCESS, ExecutionStatus.PARTIAL, ExecutionStatus.NOT_VERIFIED)
+
+    def _log_chain_step(self, step_log: list, index: int, command: str, status: Any, category: Any,
+                        before_ids: set, dispatched: Optional[bool] = None, held: bool = False) -> None:
+        """
+        Record one chain step. trace_ids are the engine traces the step created (none for ARC state changes
+        such as 'start'). ``dispatched=False`` is passed for steps that never reach the engine (state changes,
+        held steps). Otherwise it is derived (audit LOW-4): the engine records an action step on a trace only
+        once the action was dispatched (execute() attempted, M7 J1), so a step whose new engine traces hold no
+        action step was rejected before dispatch. If the step created no engine trace at all, an outcome that
+        only exists after dispatch (SUCCESS / PARTIAL / NOT_VERIFIED) counts as dispatched; the error is then
+        towards "the desktop may have changed", never towards hiding a change.
+
+        ``held=True`` marks a step the chain deliberately did not run (its status is None). Any other step
+        whose result carries a status that is not an ExecutionStatus (forged or malformed result) is logged
+        as FAILED, never as "not run" (audit LOW-5).
+        """
+        if held:
+            status, category, dispatched = None, None, False
+        elif not isinstance(status, ExecutionStatus):
+            status = ExecutionStatus.FAILED
+        try:
+            new_traces = [t for t in self.execution_engine.trace_logger.get_history()
+                          if t.execution_id not in before_ids]
+        except Exception:
+            new_traces = []
+        new_ids = [t.execution_id for t in new_traces]
+        if dispatched is None:
+            engine_traces = [t for t in new_traces
+                             if getattr(t, "dispatched", None) is not False and not getattr(t, "chain_steps", None)]
+            if engine_traces:
+                dispatched = any(getattr(t, "action_traces", None) for t in engine_traces)
+            else:
+                dispatched = status in self._DISPATCH_IMPLYING_STATUSES
+        step_log.append({
+            "index": index,
+            "command": command,
+            "status": status if isinstance(status, ExecutionStatus) else None,
+            "category": category if isinstance(category, FailureCategory) else None,
+            "dispatched": bool(dispatched),
+            "held": bool(held),
+            "trace_ids": [] if held else new_ids,
+        })
+
+    @staticmethod
+    def _chain_stop_status(step_log: list, step_status: Any) -> ExecutionStatus:
+        """
+        Status of a chain that stopped early. If an earlier step already ran a desktop action that was
+        verified or partly verified, the chain changed the desktop, so it is PARTIAL, never FAILED: a FAILED
+        result would tell the caller nothing happened while, e.g., Notepad is now open (audit MEDIUM-2 added
+        partly verified steps). Otherwise the stopping step's status.
+        """
+        earlier = step_log[:-1]
+        if any(s["dispatched"] and s["status"] in (ExecutionStatus.SUCCESS, ExecutionStatus.PARTIAL)
+               for s in earlier):
+            return ExecutionStatus.PARTIAL
+        return step_status if isinstance(step_status, ExecutionStatus) else ExecutionStatus.FAILED
+
+    @staticmethod
+    def _format_chain_step_summary(step_log: list, actions: list) -> str:
+        """Per-step lines appended to a stopped chain's message: what is done, what stopped it, what never ran."""
+        earlier = step_log[:-1]
+        done = [s["command"] for s in earlier if s["dispatched"] and s["status"] == ExecutionStatus.SUCCESS]
+        partly = [s["command"] for s in earlier if s["dispatched"] and s["status"] == ExecutionStatus.PARTIAL]
+        not_run = [s["command"] for s in step_log if s.get("held")] + list(actions[len(step_log):])
+        out = ""
+        if done:
+            out += "\nAlready done (verified, not undone): " + "; ".join(done)
+        if partly:
+            out += "\nAlready done (partly verified, not undone): " + "; ".join(partly)
+        if not_run:
+            out += "\nNot run: " + "; ".join(not_run)
+        return out
+
+    def _record_chain_trace(self, actions: list, step_log: list, status: ExecutionStatus,
+                            category: Optional[FailureCategory]) -> None:
+        """Record the chain-level trace (one per chain that reached execution). Never changes the outcome."""
+        try:
+            self.execution_engine.trace_logger.record_chain(
+                " then ".join(actions), list(actions), step_log, status, category
+            )
+        except Exception:
+            pass
 
     def _looks_like_website(self, target: str) -> bool:
         t_lower = target.lower()

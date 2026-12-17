@@ -183,6 +183,18 @@ def trace_to_dict(trace: ExecutionTrace) -> Dict[str, Any]:
         "dispatched": False if _not_dispatched(trace) else None,
         "outcome_message": _json_safe(getattr(trace, "outcome_message", None)),
         "rejected_before_execution": _rejected_before_execution(trace),
+        "chain_steps": None if _chain_steps(trace) is None else [
+            {
+                "index": _json_safe(st.get("index")),
+                "command": _json_safe(st.get("command")),
+                "status": _enum_value(st.get("status")),
+                "category": _enum_value(st.get("category")),
+                "dispatched": bool(st.get("dispatched")),
+                "trace_ids": _json_safe(list(st.get("trace_ids") or [])),
+                "label": _chain_step_label(st),
+            }
+            for st in _chain_steps(trace) if isinstance(st, dict)
+        ],
         "not_run_actions": _json_safe(_not_run_actions(trace)),
         "start_time": _json_safe(trace.start_time),
         "end_time": _json_safe(trace.end_time) if trace.end_time else None,
@@ -197,8 +209,43 @@ def traces_to_export(traces: Iterable[ExecutionTrace]) -> Dict[str, Any]:
     return {"schema_version": TRACE_SCHEMA_VERSION, "exported_at": time.time(), "traces": items}
 
 
+def _chain_steps(trace: ExecutionTrace) -> Optional[List[Dict[str, Any]]]:
+    steps = getattr(trace, "chain_steps", None)
+    return steps if isinstance(steps, list) else None
+
+
+def _chain_step_label(step: Dict[str, Any]) -> str:
+    status = step.get("status")
+    if status is None and not step.get("dispatched") and not step.get("trace_ids"):
+        return "NOT RUN"
+    label = status_label(status)
+    if step.get("category") is not None:
+        label += f" ({_enum_value(step.get('category'))})"
+    if not step.get("dispatched") and status == ExecutionStatus.SUCCESS:
+        label = "DONE (ARC state change, no desktop action)"
+    return label
+
+
+def render_chain_trace(trace: ExecutionTrace) -> str:
+    steps = _chain_steps(trace) or []
+    lines = [f"Chain {_clean(trace.execution_id)} ({len(steps)} steps)"]
+    if trace.raw_command:
+        lines.append(f"  Command : {_clean(trace.raw_command)}")
+    outcome = status_label(trace.status)
+    if trace.failure_category is not None:
+        outcome += f" ({_enum_value(trace.failure_category)})"
+    lines.append(f"  Outcome : {outcome}")
+    for step in steps:
+        ids = step.get("trace_ids") or []
+        ref = f"  [{', '.join(_clean(t) for t in ids)}]" if ids else ""
+        lines.append(f"    {step.get('index')}. {_clean(step.get('command'))} : {_chain_step_label(step)}{ref}")
+    return "\n".join(lines)
+
+
 def render_trace(trace: ExecutionTrace) -> str:
     """Human-readable, read-only report of one trace."""
+    if _chain_steps(trace) is not None:
+        return render_chain_trace(trace)
     lines = [f"Trace {_clean(trace.execution_id)}"]
     if trace.raw_command:
         lines.append(f"  Command : {_clean(trace.raw_command)}")

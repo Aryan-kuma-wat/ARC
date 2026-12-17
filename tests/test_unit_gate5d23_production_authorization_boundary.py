@@ -474,10 +474,14 @@ class TestGroupE_UserFacingEntryPointAudit(BaseGate5D23Fixture):
                      "app_launch_outcome": {"process_telemetry_available": True, "new_pid": True, "new_pids": [9001]},
                  }):
                 mixed_res = engine.process_command_to_result("open notepad then focus Notepad")
-                self.assertEqual(mixed_res.status, ExecutionStatus.FAILED)
+                # M8: step 1 really launched (and verified) Notepad before step 2 was denied, so the chain
+                # changed the desktop and is PARTIAL, never FAILED; the denial itself is unchanged.
+                self.assertEqual(mixed_res.status, ExecutionStatus.PARTIAL)
                 self.assertFalse(mixed_res.success)
+                self.assertIsNotNone(mixed_res.failure_category)
                 self.assertIn("not authorized", mixed_res.message.lower())
-                self.assertLessEqual(mock_exec_app.call_count, 1)
+                self.assertIn("Already done (verified, not undone): open notepad", mixed_res.message)
+                self.assertEqual(mock_exec_app.call_count, 1)
 
             # M6.3 integrates the 7 window goals at goal-validation level (still denied at ExecutionEngine),
             # while unintegrated goals remain rejected at _validate_intents_supported.
