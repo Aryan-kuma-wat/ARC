@@ -83,6 +83,29 @@ class TestLiveNotepadLaunchVerification(unittest.TestCase):
         self.assertEqual(exported["status"], "SUCCESS")
         self.assertTrue(exported["steps"] and exported["steps"][-1]["verification"]["verified"])
 
+    def test_two_step_chain_runs_both_steps_with_chain_trace(self):
+        # M8: a real two-step chain; each step must produce its own new notepad PID and the chain trace
+        # must list both steps as verified.
+        from arc_engine import ArcEngine
+        from models import ExecutionStatus
+        from trace_report import render_trace
+
+        engine = ArcEngine()
+        engine.state = ArcEngine.STATE_ACTIVE
+        before_traces = len(engine.get_trace_history())
+        result = engine.process_command_to_result("open notepad then open notepad")
+        new_pids = _notepad_pids() - self._before
+        traces = engine.get_trace_history()[before_traces:]
+        chains = [t for t in traces if getattr(t, "chain_steps", None) is not None]
+        print(f"\n[live] chain status={result.status} new={sorted(new_pids)} msg={result.message!r}")
+        for t in traces:
+            print(render_trace(t))
+        self.assertEqual(len(chains), 1)
+        self.assertGreaterEqual(len(new_pids), 2, "each step must launch its own notepad process")
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+        self.assertEqual([s["status"] for s in chains[0].chain_steps],
+                         [ExecutionStatus.SUCCESS, ExecutionStatus.SUCCESS])
+
     def test_observer_snapshot_is_nonempty_and_parses_real_tasklist(self):
         from observer import Observer
 
