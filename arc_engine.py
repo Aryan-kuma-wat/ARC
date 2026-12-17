@@ -1029,7 +1029,7 @@ class ArcEngine:
         return True, ""
 
     def _execute_single_action_structured(self, command: str, step_index: int = 1,
-                                          expected_identity: Optional[Dict[str, List[int]]] = None
+                                          expected_identity: Optional[Dict[str, Any]] = None
                                           ) -> StepExecutionResult:
         """
         Execute a single action returning structured StepExecutionResult.
@@ -1553,7 +1553,7 @@ class ArcEngine:
             # Phase 3: Sequential Execution (reached ONLY when 100% of steps are prepared)
             self._chain_context = ExecutionContext()
             # M8.2: identity of what each verified step opened or acted on (index -> {"pids", "hwnds"}).
-            launch_identity: Dict[int, Dict[str, List[int]]] = {}
+            launch_identity: Dict[int, Dict[str, Any]] = {}
             executed_results = []
             all_action_results = []
             all_observations = []
@@ -1834,7 +1834,7 @@ class ArcEngine:
         return None
 
     @staticmethod
-    def _launch_identity_from_result(res: Any) -> Optional[Dict[str, List[int]]]:
+    def _launch_identity_from_result(res: Any) -> Optional[Dict[str, Any]]:
         """
         Identity of what a verified step opened or acted on: {"pids": verified new PIDs of an app launch,
         "hwnds": the window a window action succeeded on}. None when the step was not SUCCESS or reported
@@ -1868,14 +1868,23 @@ class ArcEngine:
                 # verified new PIDs (alive after the settle check). Another instance that started during the
                 # launch window is also "new" but is never accepted. A launcher stub that handed off to
                 # another process (Win11 Store Notepad, UWP apps) leaves no accepted PID: fail closed.
-                pids = [launched_pid] if launched_pid is not None and launched_pid in new_pids else []
-                return {"pids": pids, "hwnds": []}
+                if launched_pid is not None and launched_pid in new_pids:
+                    return {"pids": [launched_pid], "hwnds": []}
+                if launched_pid is not None and len(new_pids) == 1:
+                    # Audit LOW-7 (Win11): the process ARC started was a launcher stub that handed off and
+                    # exited (System32 notepad.exe -> Store Notepad). Accept the handed-off process only when
+                    # it is the single verified new process of the expected image; two or more (a concurrent
+                    # instance) stay ambiguous and are refused. Residual: if the stub handed off to an
+                    # existing process while an unrelated instance started, that instance is the single new
+                    # PID; the launch verification itself has the same blind spot (observer M6.4.3 limits).
+                    return {"pids": list(new_pids), "hwnds": [], "handoff": True}
+                return {"pids": [], "hwnds": []}
         except Exception:
             return None
         return None
 
     @staticmethod
-    def _check_bound_target(intent: Any, expected_identity: Dict[str, List[int]]) -> Tuple[bool, str]:
+    def _check_bound_target(intent: Any, expected_identity: Dict[str, Any]) -> Tuple[bool, str]:
         """
         M8.2: a contextual step bound to an earlier step may only act on the window that step acted on (HWND
         match) or a window owned by a process that step launched (PID match). A name or title match is not
