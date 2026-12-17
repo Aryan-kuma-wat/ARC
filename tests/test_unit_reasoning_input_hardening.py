@@ -1151,3 +1151,30 @@ class TestM9RoutingAndTransportFailureChains(unittest.TestCase):
             response = self.engine.process_command("open calc and set up notepad")
         self.assertIn("Chain stopped at step 2 of 2", response)
         mock_launch.assert_not_called()
+
+    @patch("executor.Executor.execute_app")
+    @patch("app_closer.AppCloser.close_app")
+    def test_destructive_close_proposal_on_later_step_runs_nothing(self, mock_close, mock_launch):
+        """
+        Audit M9 LOW-1: a destructive CLOSE_APP proposal reached through the planner on step 2
+        (a genuinely non-direct command) rejects the whole chain with zero side effects, even with
+        close authorized, for both a substituted and a matching target.
+        """
+        mock_launch.return_value = (True, "launched")
+        mock_close.return_value = (True, "closed")
+        engine = _make_hermetic_engine(self, allow_close=True)
+        engine.process_command("start")
+        engine.controller_mode = False
+        engine.context_store.get_context().active_app = "notepad"
+
+        for target in ("spotify", "notepad"):
+            engine.reasoner.transport = DummyTransport(response_text=json.dumps({
+                "status": "PROPOSED",
+                "intents": [{"goal": "CLOSE_APP", "entities": {"target_app": target}}],
+            }))
+            with patch.dict("os.environ", {}, clear=True):
+                response = engine.process_command("open calc and set up notepad")
+            self.assertIn("Chain stopped at step 2 of 2", response, target)
+            self.assertIn("conflicts with user open/launch command", response, target)
+        mock_launch.assert_not_called()
+        mock_close.assert_not_called()
