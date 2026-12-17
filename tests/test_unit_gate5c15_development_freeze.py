@@ -383,7 +383,12 @@ class TestGate5C15NormalModePreservation(BaseGate5C15TestCase):
         self.mock_app_exec.reset_mock()
         self.mock_close.reset_mock()
         self.mock_app_exec.side_effect = _launch_fg
-        result = eng_win.process_command_to_result("Open Notepad, then close it")
+        # M8.2: "close it" is bound to step 1's launch, so the launch must report the PID (2001) that owns
+        # the window _launch_fg adds; the verifier is mocked, the launch observation is not.
+        with patch("observer.Observer._observe_app_launch_outcome", return_value={
+            "process_telemetry_available": True, "already_running": False, "candidate_pids": [2001],
+            "new_pids": [2001], "new_pid": True}):
+            result = eng_win.process_command_to_result("Open Notepad, then close it")
         self.assertEqual(result.status, ExecutionStatus.SUCCESS, f"Failed: {result.message}")
         self.assertIn("Completed 2 actions successfully", result.message)
         self.assertEqual(self.mock_app_exec.call_count, 1)

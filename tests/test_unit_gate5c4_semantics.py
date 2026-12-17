@@ -305,7 +305,11 @@ class TestGate5C4Regressions(BaseGate5C4TestCase):
             return (True, "launched")
 
         mock_launch.side_effect = _launch_with_fg
-        with patch.object(eng.execution_engine.observer, "is_process_running", return_value=True):
+        # M8.2: "close it" is bound to step 1's launch; report the PID (2001) owning the launched window.
+        with patch.object(eng.execution_engine.observer, "is_process_running", return_value=True), \
+             patch.object(eng.execution_engine.observer, "observe_state", return_value={
+                 "telemetry_available": True, "process_running": True,
+                 "app_launch_outcome": {"process_telemetry_available": True, "new_pid": True, "new_pids": [2001]}}):
             response = eng.process_command("Open Notepad, then close it")
         self.assertIn("Completed 2 actions successfully", response)
         self.assertIsNone(wr.get_window_by_hwnd(101))

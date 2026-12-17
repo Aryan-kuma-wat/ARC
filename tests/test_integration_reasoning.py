@@ -214,7 +214,12 @@ class TestIntegrationReasoning(unittest.TestCase):
                 return (True, "Notepad launched")
 
             mock_launch.side_effect = _launch_with_fg
-            mock_observe.return_value = {"telemetry_available": True, "process_running": True}
+            # M8.2: "close it" is bound to the app launched by step 1, so the launch must report the PID
+            # that owns the window being closed (2001, the window added by _launch_with_fg).
+            mock_observe.return_value = {
+                "telemetry_available": True, "process_running": True, "process_checked": "notepad.exe",
+                "app_launch_outcome": {"process_telemetry_available": True, "new_pid": True, "new_pids": [2001]},
+            }
             mock_verify.return_value = VerificationResult(
                 verified=True, status=ExecutionStatus.SUCCESS, category=None, details="Verified"
             )

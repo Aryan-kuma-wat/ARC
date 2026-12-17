@@ -1028,8 +1028,16 @@ class ArcEngine:
 
         return True, ""
 
-    def _execute_single_action_structured(self, command: str, step_index: int = 1) -> StepExecutionResult:
-        """Execute a single action returning structured StepExecutionResult"""
+    def _execute_single_action_structured(self, command: str, step_index: int = 1,
+                                          expected_identity: Optional[Dict[str, List[int]]] = None
+                                          ) -> StepExecutionResult:
+        """
+        Execute a single action returning structured StepExecutionResult.
+
+        ``expected_identity`` (M8.2, chains only): {"pids", "hwnds"} of what the step this contextual step
+        refers to launched or acted on. When given, the resolved target must be a foreground-bound window
+        with one of those HWNDs or PIDs, or the step is rejected before planning.
+        """
         intent = self.intent_parser.parse(command)
         goal = intent.goal
 
@@ -1141,6 +1149,16 @@ class ArcEngine:
                     failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
                     resolution_status=res_result.status
                 )
+            if expected_identity is not None:
+                bound_ok, bound_msg = self._check_bound_target(r_intent, expected_identity)
+                if not bound_ok:
+                    return StepExecutionResult(
+                        message=bound_msg,
+                        success=False,
+                        execution_status=ExecutionStatus.FAILED,
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                        resolution_status=ResolutionStatus.UNAVAILABLE,
+                    )
             resolved_intents.append(r_intent)
 
         if not resolved_intents:
@@ -1518,8 +1536,24 @@ class ArcEngine:
                                           else FailureCategory.ACTION_VALIDATION_FAILED),
                     )
 
+            # Phase 2c (M8.2): bind every contextual step ("close it") to the earlier step it refers to,
+            # before the first side effect. A pronoun may only refer to an app this chain launches; any
+            # other antecedent (website, file, explicit close/window step) rejects the chain now.
+            bindings, bind_err = self._bind_chain_contextual_steps(prepared_steps)
+            if bind_err is not None:
+                bad_index, bad_msg = bind_err
+                results = [(prepared_steps[bad_index - 1][0], bad_msg)]
+                return ExecutionResult(
+                    status=ExecutionStatus.FAILED,
+                    message=self._format_partial_failure(results, total_actions, failed_step_index=bad_index)
+                    + "\nNothing was run: the chain was rejected before its first step.",
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                )
+
             # Phase 3: Sequential Execution (reached ONLY when 100% of steps are prepared)
             self._chain_context = ExecutionContext()
+            # M8.2: identity of what each verified step opened or acted on (index -> {"pids", "hwnds"}).
+            launch_identity: Dict[int, Dict[str, List[int]]] = {}
             executed_results = []
             all_action_results = []
             all_observations = []
@@ -1564,8 +1598,23 @@ class ArcEngine:
                         self._log_chain_step(step_log, i, action_cmd, None, None, step_before, dispatched=False,
                                              held=True)
                         return _chain_stop(ExecutionStatus.PARTIAL, None)
+                    expected_identity = None
+                    if i in bindings:
+                        antecedent = bindings[i]
+                        expected_identity = launch_identity.get(antecedent)
+                        if not expected_identity or not (expected_identity.get("pids") or expected_identity.get("hwnds")):
+                            # The antecedent ran, but ARC has no verified PID for what it opened, so the
+                            # window this step would act on cannot be tied to it: refuse before dispatch.
+                            msg = (f"Cannot confirm which window step {antecedent} opened, so '{action_cmd}' "
+                                   f"was not run. Name the target explicitly.")
+                            executed_results.append((action_cmd, msg))
+                            self._log_chain_step(step_log, i, action_cmd, ExecutionStatus.FAILED,
+                                                 FailureCategory.ACTION_VALIDATION_FAILED, step_before,
+                                                 dispatched=False)
+                            return _chain_stop(ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
                     selection_before = getattr(self, "pending_selection", None)
-                    step_res = self._execute_single_action_structured(action_cmd, step_index=i)
+                    step_res = self._execute_single_action_structured(action_cmd, step_index=i,
+                                                                      expected_identity=expected_identity)
                     selection_after = getattr(self, "pending_selection", None)
                     # INFO-7: a step that only asked the user to pick a file dispatched nothing, so it must
                     # never be listed as "Already done (verified)".
@@ -1631,6 +1680,9 @@ class ArcEngine:
                 # Phase 4: Context Update from execution
                 if pre_intents:
                     self.context_store.update_from_execution(res, pre_intents[0])
+                identity = self._launch_identity_from_result(res)
+                if identity is not None:
+                    launch_identity[i] = identity
 
                 if i < total_actions:
                     time.sleep(0.5)
@@ -1708,6 +1760,125 @@ class ArcEngine:
         return summary
 
     _DEFERRED_CLOSE_CAPABILITIES = ("AppClose", "WindowClose")
+
+    # ---- M8.2: contextual chain steps bound to the step they refer to ------------------------------------
+
+    def _bind_chain_contextual_steps(self, prepared_steps: list):
+        """
+        Map each deferred contextual step (1-based index) to the app-launch step it refers to: the nearest
+        earlier step that is not an ARC state change ('start'); a contextual antecedent passes its own
+        binding on. A contextual step with no earlier step stays unbound (it refers to context from before
+        the chain, which is fixed when the chain starts). Returns (bindings, None) or ({}, (index, reason)).
+        """
+        bindings: Dict[int, int] = {}
+        for k, (cmd_k, plan_k, intents_k) in enumerate(prepared_steps, 1):
+            if plan_k is not None:
+                continue
+            goal_k = getattr(intents_k[0], "goal", None) if intents_k else None
+            if goal_k not in (self._CLOSE_ACTION_FAMILY | self._WINDOW_ACTION_FAMILY):
+                # Only steps that act on a window or close something are bound; a contextual open
+                # ("open it") keeps its existing context resolution.
+                continue
+            j = k - 1
+            while j >= 1 and self._is_chain_state_step(prepared_steps[j - 1]):
+                j -= 1
+            if j < 1:
+                continue
+            cmd_j, plan_j, _intents_j = prepared_steps[j - 1]
+            if plan_j is None:
+                if j in bindings:
+                    bindings[k] = bindings[j]
+                    continue
+                return {}, (k, f"'{cmd_k}' refers to step {j} ('{cmd_j}'), which itself has no app it refers "
+                               f"to in this chain. Name the target explicitly.")
+            if self._antecedent_kind(plan_j) is not None:
+                bindings[k] = j
+                continue
+            return {}, (k, f"'{cmd_k}' refers to step {j} ('{cmd_j}'), but 'it' can only refer to an app "
+                           f"launched, or a window focused, moved or resized, earlier in the same command. "
+                           f"Name the target explicitly.")
+        return bindings, None
+
+    @staticmethod
+    def _is_chain_state_step(step) -> bool:
+        _cmd, plan, intents = step
+        if plan is None or not intents:
+            return False
+        return getattr(intents[0], "goal", None) == IntentParser.INTENT_ACTIVATE
+
+    @staticmethod
+    def _antecedent_kind(plan: Any) -> Optional[str]:
+        """'launch' for a single AppLaunchAction plan, 'window' for a single non-close window action
+        (exact type, no subclasses), otherwise None: nothing else can be what 'it' refers to."""
+        from actions import (AppLaunchAction, WindowFocusAction, WindowMinimizeAction, WindowMaximizeAction,
+                             WindowRestoreAction, WindowMoveAction, WindowResizeAction)
+        try:
+            acts = list(getattr(plan, "actions", None) or [])
+        except Exception:
+            return None
+        if len(acts) != 1:
+            return None
+        kind = type(acts[0])
+        if kind is AppLaunchAction:
+            return "launch"
+        if kind in (WindowFocusAction, WindowMinimizeAction, WindowMaximizeAction, WindowRestoreAction,
+                    WindowMoveAction, WindowResizeAction):
+            return "window"
+        return None
+
+    @staticmethod
+    def _launch_identity_from_result(res: Any) -> Optional[Dict[str, List[int]]]:
+        """
+        Identity of what a verified step opened or acted on: {"pids": verified new PIDs of an app launch,
+        "hwnds": the window a window action succeeded on}. None when the step was not SUCCESS or reported
+        neither.
+        """
+        try:
+            if getattr(res, "status", None) != ExecutionStatus.SUCCESS:
+                return None
+            for item in reversed(list(getattr(res, "action_results", None) or [])):
+                data = item.get("data") if isinstance(item, dict) else None
+                if isinstance(data, dict) and data.get("status") == "SUCCESS":
+                    hwnd = data.get("hwnd")
+                    if isinstance(hwnd, int) and not isinstance(hwnd, bool) and hwnd > 0:
+                        return {"pids": [], "hwnds": [hwnd]}
+            for entry in reversed(list(getattr(res, "observations", None) or [])):
+                if not isinstance(entry, dict):
+                    continue
+                # ExecutionEngine records {"action": name, "telemetry": observer_dict}.
+                obs = entry.get("telemetry") if isinstance(entry.get("telemetry"), dict) else entry
+                outcome = obs.get("app_launch_outcome")
+                if not isinstance(outcome, dict):
+                    continue
+                pids = [p for p in (outcome.get("new_pids") or []) if isinstance(p, int) and not isinstance(p, bool)]
+                return {"pids": pids, "hwnds": []}
+        except Exception:
+            return None
+        return None
+
+    @staticmethod
+    def _check_bound_target(intent: Any, expected_identity: Dict[str, List[int]]) -> Tuple[bool, str]:
+        """
+        M8.2: a contextual step bound to an earlier step may only act on the window that step acted on (HWND
+        match) or a window owned by a process that step launched (PID match). A name or title match is not
+        enough: another instance of the same app may already have been open. Window revalidation at dispatch
+        (HWND, PID, still foreground) still applies; this check is resolution-time and not atomic with
+        dispatch (Win32 TOCTOU, documented).
+        """
+        pids = set(expected_identity.get("pids") or [])
+        hwnds = set(expected_identity.get("hwnds") or [])
+        binding = getattr(intent, "_foreground_binding", None)
+        pid = getattr(binding, "pid", None) if binding is not None else None
+        hwnd = getattr(binding, "hwnd", None) if binding is not None else None
+        title = getattr(binding, "title", None) if binding is not None else None
+        if binding is None or not isinstance(pid, int) or isinstance(pid, bool) \
+                or not isinstance(hwnd, int) or isinstance(hwnd, bool):
+            return False, ("'it' must resolve to the window of the app launched earlier in this command, "
+                           "but no window identity was bound. Name the target explicitly.")
+        if hwnd not in hwnds and pid not in pids:
+            return False, (f"'it' resolved to the foreground window '{title}' (PID {pid}), which is not the app "
+                           f"launched earlier in this command. This step was not run.")
+        return True, ""
 
     def _prevalidate_chain_step_authorization(self, plan: Any, intents: Any) -> Tuple[bool, ExecutionStatus, str]:
         """
