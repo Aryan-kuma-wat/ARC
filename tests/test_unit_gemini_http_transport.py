@@ -491,3 +491,30 @@ class TestGeminiHttpTransport(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestM9ResponseSchemaFormatting(unittest.TestCase):
+    """M9: the response schema goes to generationConfig, never into the prompt text."""
+
+    def setUp(self):
+        self.transport = GeminiHttpTransport(api_key="test-key")
+        self.schema = {"type": "object", "properties": {"status": {"type": "string"}}}
+
+    def test_schema_placed_in_generation_config_not_prompt(self):
+        body = self.transport._format_gemini_request({
+            "instructions": "rules", "user_goal": "open notepad", "response_schema": self.schema,
+        })
+        self.assertEqual(body["generationConfig"]["responseJsonSchema"], self.schema)
+        self.assertEqual(body["generationConfig"]["responseMimeType"], "application/json")
+        prompt = body["contents"][0]["parts"][0]["text"]
+        self.assertNotIn("response_schema", prompt)
+        self.assertIn("open notepad", prompt)
+
+    def test_no_schema_key_when_absent(self):
+        body = self.transport._format_gemini_request({"instructions": "rules", "user_goal": "x"})
+        self.assertNotIn("responseJsonSchema", body["generationConfig"])
+
+    def test_non_dict_schema_rejected(self):
+        for bad in ("{}", ["a"], 5):
+            with self.assertRaises(TransportError):
+                self.transport._format_gemini_request({"user_goal": "x", "response_schema": bad})

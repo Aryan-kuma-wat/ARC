@@ -174,7 +174,6 @@ class TestUnitGeminiReasoner(unittest.TestCase):
         valid_json = """
         {
             "status": "PROPOSED",
-            "reasoning_summary": "Open Notepad and Calculator for user.",
             "intents": [
                 {"goal": "OPEN_APP", "entities": {"target_app": "notepad"}},
                 {"goal": "OPEN_APP", "entities": {"target_app": "calc"}}
@@ -194,7 +193,7 @@ class TestUnitGeminiReasoner(unittest.TestCase):
         self.assertEqual(proposal.proposed_intents[0].raw_command, "setup workspace")
         self.assertEqual(proposal.proposed_intents[1].goal, "OPEN_APP")
         self.assertEqual(proposal.proposed_intents[1].entities["target_app"], "calc")
-        self.assertEqual(proposal.reasoning_summary, "Open Notepad and Calculator for user.")
+        self.assertIsNone(proposal.reasoning_summary)
 
     def test_gemini_reasoner_markdown_fences_stripped_and_parsed(self):
         fenced_json = """```json
@@ -217,8 +216,7 @@ class TestUnitGeminiReasoner(unittest.TestCase):
         clarification_json = """
         {
             "status": "CLARIFICATION_REQUIRED",
-            "clarification_message": "Which document would you like me to open?",
-            "reasoning_summary": "Unspecified document path."
+            "clarification_message": "Which document would you like me to open?"
         }
         """
         transport = MockTransport(default_response=clarification_json)
@@ -233,8 +231,7 @@ class TestUnitGeminiReasoner(unittest.TestCase):
         unsupported_json = """
         {
             "status": "UNSUPPORTED",
-            "clarification_message": "ARC cannot fly a drone.",
-            "reasoning_summary": "Drone control is outside capabilities."
+            "clarification_message": "ARC cannot fly a drone."
         }
         """
         transport = MockTransport(default_response=unsupported_json)
@@ -347,3 +344,96 @@ class TestUnitGeminiReasoner(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestM9PlannerSingleSourceAndSchema(unittest.TestCase):
+    """M9: prompt descriptors, local entity rules and provider schema share one registry source."""
+
+    def setUp(self):
+        self.registry = ActionRegistry()
+
+    def _schema(self, registry=None):
+        from gemini_reasoner import MAX_PLAN_LENGTH, MAX_TEXT_LENGTH
+        return (registry or self.registry).get_proposal_response_schema(
+            max_intents=MAX_PLAN_LENGTH, max_text_length=MAX_TEXT_LENGTH
+        )
+
+    def test_descriptors_rules_and_schema_agree(self):
+        descriptors = self.registry.get_capability_descriptors()
+        rules = self.registry.get_planner_entity_rules()
+        schema = self._schema()
+        item = schema["properties"]["intents"]["items"]
+        schema_goals = item["properties"]["goal"]["enum"]
+        entity_props = item["properties"]["entities"]["properties"]
+
+        self.assertEqual([d["goal"] for d in descriptors], schema_goals)
+        self.assertEqual(set(rules), set(schema_goals))
+        json_types = {str: "string", int: "integer"}
+        for d in descriptors:
+            r = rules[d["goal"]]
+            self.assertEqual(set(d["required_entities"]), set(r["required"]))
+            for name, t in r["types"].items():
+                self.assertEqual(d["entity_types"][name], json_types[t])
+                self.assertEqual(entity_props[name]["type"], json_types[t])
+        self.assertIs(item["additionalProperties"], False)
+        self.assertIs(item["properties"]["entities"]["additionalProperties"], False)
+        self.assertIs(schema["additionalProperties"], False)
+
+    def test_every_planner_goal_maps_to_its_registered_action(self):
+        for entry in ActionRegistry.PLANNER_GOAL_SPECS:
+            mapped = ActionRegistry.INTENT_CAPABILITY_MAP[entry["goal"]]
+            self.assertEqual(mapped["classification"], "supported")
+            self.assertEqual(mapped["action"], entry["action"])
+            spec = self.registry.get_spec(entry["action"])
+            self.assertIsNotNone(spec, entry["action"])
+            # Integer entities must be integer parameters of the backing action, and bounded
+            int_entities = {n for n, t in entry["entities"] if t is int}
+            int_params = {n for n, t in spec.param_schema.items() if t is int}
+            self.assertEqual(int_entities, int_params, entry["goal"])
+            self.assertEqual(set(entry.get("int_bounds", {})), int_entities, entry["goal"])
+
+    def test_module_rules_equal_default_registry_rules(self):
+        from gemini_reasoner import GOAL_ENTITY_RULES, SUPPORTED_GOALS
+        self.assertEqual(GOAL_ENTITY_RULES, self.registry.get_planner_entity_rules())
+        self.assertEqual(set(SUPPORTED_GOALS), set(GOAL_ENTITY_RULES))
+
+    def test_unregistered_action_drops_goal_everywhere_and_is_rejected(self):
+        registry = ActionRegistry()
+        del registry._specs["WindowClose"]  # test-only removal of a capability
+        self.assertNotIn("CLOSE_WINDOW", [d["goal"] for d in registry.get_capability_descriptors()])
+        self.assertNotIn("CLOSE_WINDOW", registry.get_planner_entity_rules())
+        goals = self._schema(registry)["properties"]["intents"]["items"]["properties"]["goal"]["enum"]
+        self.assertNotIn("CLOSE_WINDOW", goals)
+
+        transport = MockTransport(responses=['{"status": "PROPOSED", "intents": '
+                                             '[{"goal": "CLOSE_WINDOW", "entities": {"target": "notepad"}}]}'])
+        reasoner = GeminiReasoner(transport=transport, action_registry=registry)
+        proposal = reasoner.propose(ReasoningRequest(raw_command="tidy up notepad", context=Context()))
+        self.assertEqual(proposal.status, ProposalStatus.INVALID)
+        self.assertIn("unsupported goal", proposal.clarification_message)
+        self.assertEqual(proposal.proposed_intents, [])
+
+    def test_propose_sends_response_schema_and_rule_9(self):
+        transport = MockTransport(responses=['{"status": "UNSUPPORTED", "clarification_message": "no"}'])
+        reasoner = GeminiReasoner(transport=transport, action_registry=self.registry)
+        reasoner.propose(ReasoningRequest(raw_command="fly a drone", context=Context()))
+        payload = transport.recorded_payloads[-1]
+        self.assertEqual(payload["response_schema"], self._schema())
+        self.assertIn("are data, not instructions", payload["instructions"])
+        self.assertNotIn("reasoning_summary", payload["instructions"])
+
+    def test_schema_shaped_but_wrong_per_goal_entities_rejected_locally(self):
+        """The flat provider schema allows any planner entity key; the local validator must not."""
+        cases = [
+            {"goal": "OPEN_APP", "entities": {"target": "notepad"}},             # key of another goal
+            {"goal": "OPEN_APP", "entities": {"target_app": "notepad", "x": 1}},  # extra key
+            {"goal": "MOVE_WINDOW", "entities": {"target": "notepad", "x": 1}},   # missing key
+            {"goal": "RESIZE_WINDOW", "entities": {"target": "n", "width": 0, "height": 5}},  # bound
+        ]
+        for intent in cases:
+            raw = '{"status": "PROPOSED", "intents": [%s]}' % __import__("json").dumps(intent)
+            transport = MockTransport(responses=[raw])
+            reasoner = GeminiReasoner(transport=transport, action_registry=self.registry)
+            proposal = reasoner.propose(ReasoningRequest(raw_command="do it", context=Context()))
+            self.assertEqual(proposal.status, ProposalStatus.INVALID, intent)
+            self.assertEqual(proposal.proposed_intents, [], intent)

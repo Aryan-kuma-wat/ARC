@@ -22,7 +22,6 @@ class TestUnitProposalValidation(unittest.TestCase):
         raw = """
         {
             "status": "PROPOSED",
-            "reasoning_summary": "Open Notepad application.",
             "intents": [
                 {
                     "goal": "OPEN_APP",
@@ -36,7 +35,7 @@ class TestUnitProposalValidation(unittest.TestCase):
         proposal = parse_and_validate_proposal(raw, raw_command="launch notepad")
         self.assertEqual(proposal.status, ProposalStatus.PROPOSED)
         self.assertEqual(len(proposal.proposed_intents), 1)
-        self.assertEqual(proposal.reasoning_summary, "Open Notepad application.")
+        self.assertIsNone(proposal.reasoning_summary)
 
         intent = proposal.proposed_intents[0]
         self.assertIsInstance(intent, Intent)
@@ -48,7 +47,6 @@ class TestUnitProposalValidation(unittest.TestCase):
         raw = """
         {
             "status": "PROPOSED",
-            "reasoning_summary": "Prepare development workspace.",
             "intents": [
                 {"goal": "OPEN_APP", "entities": {"target_app": "notepad"}},
                 {"goal": "OPEN_APP", "entities": {"target_app": "calc"}},
@@ -105,8 +103,7 @@ class TestUnitProposalValidation(unittest.TestCase):
         raw = """
         {
             "status": "CLARIFICATION_REQUIRED",
-            "clarification_message": "Which document would you like me to open?",
-            "reasoning_summary": "User did not specify a document name."
+            "clarification_message": "Which document would you like me to open?"
         }
         """
         proposal = parse_and_validate_proposal(raw)
@@ -116,17 +113,13 @@ class TestUnitProposalValidation(unittest.TestCase):
             proposal.clarification_message,
             "Which document would you like me to open?"
         )
-        self.assertEqual(
-            proposal.reasoning_summary,
-            "User did not specify a document name."
-        )
+        self.assertIsNone(proposal.reasoning_summary)
 
     def test_valid_unsupported(self):
         raw = """
         {
             "status": "UNSUPPORTED",
-            "clarification_message": "ARC cannot fly drones. ARC only supports desktop operations.",
-            "reasoning_summary": "Drone flight is outside capability registry."
+            "clarification_message": "ARC cannot fly drones. ARC only supports desktop operations."
         }
         """
         proposal = parse_and_validate_proposal(raw)
@@ -167,7 +160,6 @@ class TestUnitProposalValidation(unittest.TestCase):
     def test_missing_status_key_rejected(self):
         raw = """
         {
-            "reasoning_summary": "No status key provided",
             "intents": [{"goal": "OPEN_APP", "entities": {"target_app": "notepad"}}]
         }
         """
@@ -406,16 +398,17 @@ class TestUnitProposalValidation(unittest.TestCase):
             self.assertIn("forbidden control characters", proposal.clarification_message)
 
     def test_summary_and_clarification_length_and_control_chars_rejected(self):
-        # Summary too long
-        long_summary = "a" * (MAX_TEXT_LENGTH + 1)
-        raw1 = json.dumps({
-            "status": "PROPOSED",
-            "reasoning_summary": long_summary,
-            "intents": [{"goal": "OPEN_APP", "entities": {"target_app": "notepad"}}]
-        })
-        proposal1 = parse_and_validate_proposal(raw1)
-        self.assertEqual(proposal1.status, ProposalStatus.INVALID)
-        self.assertIn("exceeds maximum length", proposal1.clarification_message)
+        # M9: reasoning_summary left the output contract; any value is an unexpected root key
+        for summary in ("ok", "a" * (MAX_TEXT_LENGTH + 1)):
+            raw1 = json.dumps({
+                "status": "PROPOSED",
+                "reasoning_summary": summary,
+                "intents": [{"goal": "OPEN_APP", "entities": {"target_app": "notepad"}}]
+            })
+            proposal1 = parse_and_validate_proposal(raw1)
+            self.assertEqual(proposal1.status, ProposalStatus.INVALID)
+            self.assertIn("Unexpected root key", proposal1.clarification_message)
+            self.assertEqual(proposal1.proposed_intents, [])
 
         # Clarification message too long
         long_clarify = "a" * (MAX_TEXT_LENGTH + 1)

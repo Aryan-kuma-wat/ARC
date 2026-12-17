@@ -249,7 +249,6 @@ class TestEngineExecutionAndProposalHandoff(unittest.TestCase):
 
         canned_response = json.dumps({
             "status": "PROPOSED",
-            "reasoning_summary": "Decomposed workspace setup into notepad launch.",
             "intents": [
                 {"goal": "OPEN_APP", "entities": {"target_app": "notepad"}}
             ]
@@ -287,7 +286,6 @@ class TestEngineExecutionAndProposalHandoff(unittest.TestCase):
 
         canned_response = json.dumps({
             "status": "PROPOSED",
-            "reasoning_summary": "Two-step launch plan.",
             "intents": [
                 {"goal": "OPEN_APP", "entities": {"target_app": "notepad"}},
                 {"goal": "OPEN_APP", "entities": {"target_app": "calc"}}

@@ -69,7 +69,6 @@ class DefaultEngineTransport(MockTransport):
         if user_goal in ["prepare dev environment", "setup workspace", "prepare project for demonstration"]:
             return json.dumps({
                 "status": "PROPOSED",
-                "reasoning_summary": "Decomposed project setup goal into app launch intents.",
                 "intents": [
                     {"goal": "OPEN_APP", "entities": {"target_app": "notepad"}},
                     {"goal": "OPEN_APP", "entities": {"target_app": "calc"}}
@@ -525,15 +524,6 @@ class ArcEngine:
             return False
         if self._is_missing_required_entity(intent):
             return False
-
-        # If a custom test reasoning transport has been injected (e.g. DummyTransport),
-        # allow shutdown reasoning proposals to be evaluated for target conflict reconciliation
-        transport = getattr(self.reasoner, "transport", None)
-        if transport is not None and not isinstance(transport, DefaultEngineTransport):
-            if hasattr(transport, "response_text"):
-                raw = (intent.raw_command or "").strip().lower()
-                if "shut down" in raw or "shutdown" in raw:
-                    return False
 
         # Contextual pronoun reference (e.g. "open it", "close it")
         target_entity = (

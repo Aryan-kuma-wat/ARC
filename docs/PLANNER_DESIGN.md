@@ -52,7 +52,9 @@ on the provider side, but it is **not trusted**: the local parser re-validates e
 }
 ```
 
-- `intents`: 1 to 5 items, only when `PROPOSED`. Each item is a `oneOf` per goal with `additionalProperties: false`.
+- `intents`: 1 to 5 items, only when `PROPOSED`. Per-goal exactness (keys, types, bounds) is enforced by the local
+  parser. **M9 note:** the provider schema is flat (goal enum plus the union of entity keys, no per-goal `anyOf`, no
+  numeric bounds), because Gemini documents 400 errors for schemas with many `anyOf` branches or numeric bounds.
 - Entities: strings 1 to 255 chars, no control characters; integers bounded as in `GOAL_ENTITY_RULES`.
 - Drop `reasoning_summary` from the output contract. It is never used for decisions, and it costs output tokens.
 - The LLM never emits HWNDs, PIDs, absolute paths it invented, URLs it composed, or shell text. `WebSearch` (W8)
