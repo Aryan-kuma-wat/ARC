@@ -2396,8 +2396,9 @@ class ArcEngine:
         if is_abstract:
             embedded_targets = self._extract_concrete_targets_from_abstract_command(cmd_clean)
             if not embedded_targets:
-                # Mode C2: Genuinely unconstrained abstract workflow without concrete targets
-                return True, None
+                # Mode C2: Genuinely unconstrained abstract workflow without concrete targets.
+                # M9.1 R6: no target binds the proposal here, so it may hold only non-destructive goals.
+                return self._mode_c2_non_destructive_only(proposal)
 
         # 3. User Target Extraction
         user_raw_target = None
@@ -2569,7 +2570,36 @@ class ArcEngine:
                     )
             return True, None
 
-        # Mode C2 fallback
+        # Mode C2 fallback: nothing above bound the proposal to a target (M9.1 R6).
+        return self._mode_c2_non_destructive_only(proposal)
+
+    def _mode_c2_non_destructive_only(
+        self, proposal: ReasoningProposal
+    ) -> Tuple[bool, Optional[str]]:
+        """
+        M9.1 rule R6. A proposal that reaches a Mode C2 return was not checked against any
+        user-named target, so it may contain only non-destructive goals. A goal counts as
+        destructive when its registered action is a close action, is marked destructive, or
+        requires the 'close' permission. A goal that does not map to a registered action fails
+        closed (treated as destructive). This is a planning-time check; authorization, the freeze
+        policy and Phase 1/Phase 2 revalidation still apply to every action afterwards.
+        """
+        for p_intent in proposal.proposed_intents:
+            goal = str(getattr(p_intent, "goal", "") or "")
+            entry = self.action_registry.classify_intent_goal(goal)
+            action_name = entry.get("action")
+            spec = self.action_registry.get_spec(action_name) if action_name else None
+            if (
+                entry.get("classification") != "supported"
+                or spec is None
+                or spec.is_destructive
+                or spec.required_permission == "close"
+                or self.action_registry.is_close_action(action_name)
+            ):
+                return False, (
+                    f"Proposed action '{goal}' is not allowed for a goal that names no target. "
+                    "Destructive actions need an explicitly named target."
+                )
         return True, None
 
     def _present_selection(self, results, target: str) -> str:
