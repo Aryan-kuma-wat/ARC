@@ -115,6 +115,89 @@ class TestLiveNotepadLaunchVerification(unittest.TestCase):
         self.assertTrue(any(img == "system" for _, img in procs) or len(procs) > 5)
 
 
+def _alive(pid):
+    out = subprocess.run(
+        ["tasklist", "/FO", "CSV", "/NH", "/FI", f"PID eq {int(pid)}"],
+        capture_output=True, text=True, timeout=15,
+    ).stdout
+    return any(len(r) >= 2 and r[1].strip() == str(int(pid)) for r in csv.reader(io.StringIO(out)))
+
+
+def _wait_until(predicate, seconds=10.0, step=0.25):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(step)
+    return predicate()
+
+
+@unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
+class TestLiveContextualClose(unittest.TestCase):
+    """
+    M8.4: real-desktop evidence for M8.2/M8.3. "close it" in a chain may only close the window of the
+    Notepad that the same chain launched; a Notepad that was already open must survive. Close is
+    authorized only for these engines (allow_close on both the engine policy and the native resolver).
+    """
+
+    def setUp(self):
+        self._before = _notepad_pids()
+        self.addCleanup(lambda: _kill(_notepad_pids() - self._before))
+
+    def _engine(self):
+        from arc_engine import ArcEngine
+        from windows_resolver import WindowsApiResolver
+
+        engine = ArcEngine(allow_close=True, window_resolver=WindowsApiResolver(allow_close=True))
+        engine.state = ArcEngine.STATE_ACTIVE
+        return engine
+
+    def _report(self, label, engine, before_traces, result):
+        from trace_report import render_trace
+
+        print(f"\n[live] {label}: status={result.status} category={result.failure_category} "
+              f"msg={result.message!r}")
+        for t in engine.get_trace_history()[before_traces:]:
+            print(render_trace(t))
+
+    def test_close_it_closes_only_the_notepad_the_chain_launched(self):
+        from models import ExecutionStatus
+
+        engine = self._engine()
+        before_traces = len(engine.get_trace_history())
+        result = engine.process_command_to_result("open notepad then close it")
+        self._report("open notepad then close it", engine, before_traces, result)
+        chains = [t for t in engine.get_trace_history()[before_traces:] if getattr(t, "chain_steps", None)]
+        self.assertEqual(len(chains), 1)
+        launch_traces = chains[0].chain_steps[0]["trace_ids"]
+        self.assertEqual(chains[0].chain_steps[0]["status"], ExecutionStatus.SUCCESS, result.message)
+        self.assertTrue(launch_traces)
+        # Whatever the outcome, every Notepad that existed before the chain is still running.
+        for pid in self._before:
+            self.assertTrue(_alive(pid), f"pre-existing notepad {pid} was closed")
+        self.assertIn(result.status, (ExecutionStatus.SUCCESS, ExecutionStatus.NOT_VERIFIED), result.message)
+        self.assertTrue(chains[0].chain_steps[1]["dispatched"], "close it was not dispatched")
+        self.assertTrue(_wait_until(lambda: not (_notepad_pids() - self._before)),
+                        f"launched notepad still running: {sorted(_notepad_pids() - self._before)}")
+
+    def test_close_it_never_closes_a_notepad_that_was_already_open(self):
+        from models import ExecutionStatus
+
+        guard = subprocess.Popen([os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "notepad.exe")])
+        self.addCleanup(lambda: _kill({guard.pid}))
+        self.assertTrue(_wait_until(lambda: _alive(guard.pid), 10), "guard notepad did not start")
+        time.sleep(1.0)  # let its window appear, so it can be the foreground candidate
+        guard_pids = _notepad_pids() - self._before
+
+        engine = self._engine()
+        before_traces = len(engine.get_trace_history())
+        result = engine.process_command_to_result("open notepad then close it")
+        self._report("guard + open notepad then close it", engine, before_traces, result)
+        for pid in guard_pids | self._before:
+            self.assertTrue(_alive(pid), f"notepad {pid} that was open before the chain was closed")
+        self.assertNotEqual(result.status, ExecutionStatus.FAILED, result.message)
+
+
 @unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
 class TestLiveAppExecutionAliasRejected(unittest.TestCase):
     def test_real_windowsapps_alias_is_rejected_as_reparse_point(self):
