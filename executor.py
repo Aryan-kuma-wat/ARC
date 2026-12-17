@@ -383,6 +383,7 @@ class Executor:
         self._trusted_roots: Optional[Tuple[str, ...]] = (
             tuple(trusted_roots) if trusted_roots is not None else None
         )
+        self.last_launch_pid: Optional[int] = None
 
     def execute_app(
         self,
@@ -476,7 +477,11 @@ class Executor:
                 return True, "Launched application"
 
             # Direct executable launching (preserves spaces & Unicode via argv list)
-            subprocess.Popen([launch_target], shell=False)
+            proc = subprocess.Popen([launch_target], shell=False)
+            # M8.2: PID of the process ARC itself started (direct launches only; None for shortcuts, UWP and
+            # URL handoffs). Best-effort evidence for binding "close it": same-process code can change it.
+            pid = getattr(proc, "pid", None)
+            self.last_launch_pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
             return True, "Launched application"
         except Exception as e:
             return False, f"Failed to launch application: {str(e)}"

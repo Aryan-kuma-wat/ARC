@@ -124,7 +124,7 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------------------------------------------
 
 from executor import Executor  # noqa: E402
-from models import FailureCategory  # noqa: E402
+from models import FailureCategory, VerificationResult  # noqa: E402
 from trace_report import render_trace, trace_to_dict  # noqa: E402
 
 
@@ -147,10 +147,11 @@ class TestM8ChainOutcomes(unittest.TestCase):
         self.procs = [(4, "system")]
         self.launched = []
 
-    def _engine(self):
+    def _engine(self, **engine_kwargs):
         resolver = AppResolver(trusted_roots=(self.root,), app_index=self.apps, start_menu_roots=[],
                                   install_roots=[], path_dirs=[], uwp_index={}, enable_execution_alias=False)
-        engine = ArcEngine(executor=Executor(trusted_roots=(self.root,)), allow_close=True)
+        engine_kwargs.setdefault("allow_close", True)
+        engine = ArcEngine(executor=Executor(trusted_roots=(self.root,)), **engine_kwargs)
         engine.app_resolver = resolver
         engine.planner.app_resolver = resolver
         engine.state = ArcEngine.STATE_ACTIVE
@@ -161,6 +162,9 @@ class TestM8ChainOutcomes(unittest.TestCase):
         self.launched.append(img)
         if img != self.NEVER_APPEARS:
             self.procs.append((100 + len(self.launched), img))
+            hook = getattr(self, "on_launch", None)
+            if hook is not None:
+                hook(img, 100 + len(self.launched))
         return MagicMock(pid=100 + len(self.launched))
 
     def _run(self, engine, command, partial_for=()):
@@ -279,10 +283,10 @@ class TestM8ChainOutcomes(unittest.TestCase):
 
     # ---- M8 audit regressions (PR 16 audit at 4bd1bad) --------------------------------------------------
 
-    def _engine_with_window(self, hwnd=4242, title="Calculator"):
+    def _engine_with_window(self, hwnd=4242, title="Calculator", **engine_kwargs):
         from window_resolver import MockWindowResolver
         from models import WindowInfo, WindowDisplayState
-        engine = self._engine()
+        engine = self._engine(**engine_kwargs)
         mock = MockWindowResolver()
         mock.add_window(WindowInfo(hwnd=hwnd, pid=777, title=title, class_name="ApplicationFrameWindow",
                                    is_visible=True, is_responsive=True,
@@ -295,7 +299,21 @@ class TestM8ChainOutcomes(unittest.TestCase):
         closes = []
         real_close = mock.close_window
         mock.close_window = lambda h: (closes.append(h), real_close(h))[1]
+        self.window_resolver = mock
         return engine, closes
+
+    def _launched_window_hook(self, title="Untitled - Notepad", image="notepad.exe"):
+        """Make the fake launch of ``image`` open a foreground window owned by the launched PID."""
+        from models import WindowInfo, WindowDisplayState
+
+        def hook(img, pid):
+            if img == image:
+                hwnd = 9000 + pid
+                self.window_resolver.add_window(WindowInfo(
+                    hwnd=hwnd, pid=pid, title=title, class_name="Notepad", is_visible=True, is_responsive=True,
+                    display_state=WindowDisplayState.NORMAL, is_foreground=True))
+                self.window_resolver.set_foreground_hwnd(hwnd)
+        self.on_launch = hook
 
     def test_audit_high1_contextual_step_held_after_partial_even_with_steps_between(self):
         # HIGH-1: an independent step between the partly verified step and "close it" must not make the
@@ -373,7 +391,7 @@ class TestM8ChainOutcomes(unittest.TestCase):
         from models import StepExecutionResult
         engine = self._engine()
 
-        def prompt_only(command, step_index=1):
+        def prompt_only(command, step_index=1, **_kwargs):
             engine.pending_selection = [("a.txt", True, False), ("b.txt", True, False)]
             return StepExecutionResult(message="Found 2 matches", success=True,
                                        execution_status=ExecutionStatus.SUCCESS)
@@ -509,3 +527,151 @@ class TestM8ChainOutcomes(unittest.TestCase):
             result, traces = self._run(engine, "open notepad then close it")
         self.assertIn("WindowClose", result.message)
         self._assert_rejected_before_launch(result, traces)
+
+    # ---- M8.2: a contextual step acts only on what the step it refers to opened or acted on -------------
+
+    def test_m82_close_it_closes_the_window_step_1_launched(self):
+        engine, closes = self._engine_with_window(hwnd=4242, title="Calculator")
+        self._launched_window_hook()
+        result, traces = self._run(engine, "open notepad then close it")
+        # The close is dispatched to the launched window (HWND 9101, PID 101). This harness has no window
+        # telemetry, so the close itself is honestly NOT_VERIFIED and the chain PARTIAL.
+        self.assertEqual(closes, [9101])
+        self.assertNotIn("not the app launched", result.message)
+        self.assertIs(self._chain_trace(traces).chain_steps[1]["dispatched"], True)
+
+    def test_m82_close_it_refuses_a_preexisting_window_of_the_same_app(self):
+        # A Notepad window that was already open (PID 777) is in the foreground after the launch: same app,
+        # same title, but not what step 1 launched. It must not be closed.
+        engine, closes = self._engine_with_window(hwnd=4242, title="Untitled - Notepad")
+        result, traces = self._run(engine, "open notepad then close it")
+        self.assertEqual(closes, [])
+        self.assertEqual(self.launched, ["notepad.exe"])
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertIn("not the app launched earlier in this command", result.message)
+        chain = self._chain_trace(traces)
+        self.assertIs(chain.chain_steps[1]["dispatched"], False)
+
+    def test_m82_close_it_after_website_is_rejected_before_anything_runs(self):
+        engine, closes = self._engine_with_window()
+        result, traces = self._run(engine, "open google.com then close it")
+        self.assertEqual(closes, [])
+        self.assertEqual(self.launched, [])
+        self.assertFalse(result.success)
+        # The binder itself rejects any antecedent that is not an app launch or a non-close window action.
+        from models import Intent
+        bindings, err = engine._bind_chain_contextual_steps([
+            ("open google.com", MagicMock(actions=[MagicMock()]), [Intent(goal="OPEN_WEBSITE", entities={})]),
+            ("close it", None, [Intent(goal="CLOSE", entities={"target": "it"})]),
+        ])
+        self.assertEqual(bindings, {})
+        self.assertEqual(err[0], 2)
+        self.assertIn("'it' can only refer to an app", err[1])
+
+    def test_m82_close_it_after_explicit_close_is_rejected_before_anything_runs(self):
+        engine, closes = self._engine_with_window()
+        result, _ = self._run(engine, "close calculator then close it")
+        self.assertEqual(closes, [])
+        self.assertEqual(self.launched, [])
+        self.assertFalse(result.success)
+        self.assertIn("Nothing was run", result.message)
+
+    def test_m82_binding_skips_start_and_passes_through_contextual_steps(self):
+        engine, closes = self._engine_with_window(hwnd=4242, title="Calculator", allow_maximize=True)
+        self._launched_window_hook()
+        ok = VerificationResult(verified=True, status=ExecutionStatus.SUCCESS, category=None, details="ok")
+        with patch("verifier.Verifier.verify", return_value=ok):
+            result, _ = self._run(engine, "open notepad then start then maximize it then close it")
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+        self.assertEqual(closes, [9101])
+        bindings, err = engine._bind_chain_contextual_steps([
+            ("open notepad", MagicMock(actions=[]), [MagicMock(goal="OPEN_APP")]),
+        ])
+        self.assertIsNone(err)
+
+    def test_m82_no_verified_launch_pid_refuses_the_bound_step(self):
+        # Step 1 is reported SUCCESS without any new-PID evidence (forged/odd result): the bound step cannot
+        # be tied to it and is refused before dispatch.
+        engine, closes = self._engine_with_window(hwnd=4242, title="Untitled - Notepad")
+        real = engine._execute_plan_safely
+
+        def no_pid_success(plan):
+            if plan.actions and getattr(plan.actions[0], "_constructed_app_name", None) == "notepad":
+                return ExecutionResult(status=ExecutionStatus.SUCCESS, message="ok (no pid)")
+            return real(plan)
+
+        with patch("arc_engine.time.sleep"), patch.object(engine, "_execute_plan_safely", side_effect=no_pid_success):
+            result = engine.process_command_to_result("open notepad then close it")
+        self.assertEqual(closes, [])
+        self.assertIn("Cannot confirm which window step 1 opened", result.message)
+
+    def test_m82_bound_target_check_fails_closed_on_forged_bindings(self):
+        from types import SimpleNamespace
+        from models import Intent, EphemeralForegroundIdentity
+        identity = {"pids": [101], "hwnds": []}
+        self.assertFalse(ArcEngine._check_bound_target(Intent(goal="CLOSE", entities={"target": "x"}), identity)[0])
+        for hwnd, pid in ((True, 101), (5, True), ("5", 101), (5, "101"), (5, 999), (None, 101), (5, None)):
+            forged = SimpleNamespace(hwnd=hwnd, pid=pid, title="t")  # duck-typed, bypasses dataclass checks
+            intent = Intent(goal="CLOSE", entities={"target": "t"}, _foreground_binding=forged)
+            self.assertFalse(ArcEngine._check_bound_target(intent, identity)[0], (hwnd, pid))
+        self.assertFalse(ArcEngine._check_bound_target(
+            Intent(goal="CLOSE", entities={"target": "t"},
+                   _foreground_binding=SimpleNamespace(hwnd=True, pid=True, title="t")), {"pids": [1], "hwnds": [1]})[0])
+        ok_fg = EphemeralForegroundIdentity(hwnd=5, pid=101, title="t", observed_at_monotonic=0.0)
+        self.assertTrue(ArcEngine._check_bound_target(
+            Intent(goal="CLOSE", entities={"target": "t"}, _foreground_binding=ok_fg), identity)[0])
+
+    def test_m82_contextual_open_is_not_bound(self):
+        # Only window/close steps are bound; "open it" keeps its existing context resolution.
+        engine = self._engine()
+        bindings, err = engine._bind_chain_contextual_steps([
+            ("open notepad", MagicMock(actions=[]), [MagicMock(goal="OPEN_APP")]),
+            ("open it", None, [MagicMock(goal="OPEN_TARGET")]),
+        ])
+        self.assertEqual((bindings, err), ({}, None))
+
+    def test_m82_audit_low1_concurrent_instance_of_same_app_is_never_the_target(self):
+        # While ARC launches Notepad (PID 101), another Notepad (PID 555) starts and takes the foreground.
+        # Both PIDs are "new" to the launch check; only the process ARC started may be closed.
+        from models import WindowInfo, WindowDisplayState
+        engine, closes = self._engine_with_window(hwnd=4242, title="Calculator")
+
+        def other_instance(img, pid):
+            if img == "notepad.exe":
+                self.procs.append((555, "notepad.exe"))
+                self.window_resolver.add_window(WindowInfo(
+                    hwnd=5555, pid=555, title="Untitled - Notepad", class_name="Notepad", is_visible=True,
+                    is_responsive=True, display_state=WindowDisplayState.NORMAL, is_foreground=True))
+                self.window_resolver.set_foreground_hwnd(5555)
+        self.on_launch = other_instance
+        result, traces = self._run(engine, "open notepad then close it")
+        self.assertEqual(closes, [])
+        self.assertIn("not the app launched earlier in this command", result.message)
+        self.assertIs(self._chain_trace(traces).chain_steps[1]["dispatched"], False)
+
+    def test_m82_audit_low1_only_launched_pid_counts_as_identity(self):
+        def res(launched, new_pids):
+            data = {"app_path": "x", "app_name": "notepad"}
+            if launched is not None:
+                data["launched_pid"] = launched
+            return ExecutionResult(
+                status=ExecutionStatus.SUCCESS, message="ok",
+                action_results=[{"action": "AppLaunch", "success": True, "message": "", "data": data}],
+                observations=[{"action": "AppLaunch", "telemetry": {
+                    "app_launch_outcome": {"process_telemetry_available": True, "new_pids": new_pids}}}])
+        self.assertEqual(ArcEngine._launch_identity_from_result(res(101, [101, 555])), {"pids": [101], "hwnds": []})
+        # Launcher stub handed off (ARC's PID is gone, another PID appeared): nothing accepted.
+        self.assertEqual(ArcEngine._launch_identity_from_result(res(101, [556])), {"pids": [], "hwnds": []})
+        # No launched PID recorded (shortcut / UWP / mocked executor): nothing accepted.
+        self.assertEqual(ArcEngine._launch_identity_from_result(res(None, [101])), {"pids": [], "hwnds": []})
+        self.assertEqual(ArcEngine._launch_identity_from_result(res(True, [1])), {"pids": [], "hwnds": []})
+
+    def test_m82_audit_low2_name_based_contextual_close_is_rejected_before_launch(self):
+        for phrase in ("close the last app", "close that app", "close the app I just opened"):
+            self.launched = []
+            engine, closes = self._engine_with_window()
+            with self.subTest(phrase=phrase):
+                result, _ = self._run(engine, f"open notepad then {phrase}")
+                self.assertEqual(self.launched, [])
+                self.assertEqual(closes, [])
+                self.assertFalse(result.success)

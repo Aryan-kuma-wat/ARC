@@ -406,6 +406,10 @@ class TestNormalModeAffirmativeExecution(BaseGate5C17TestCase):
         win_engine.controller_mode = False
 
         def _launch_fg(*args, **kwargs):
+
+            # M8.2: the real Executor records the PID it started; this mocked launch reports 2001.
+
+            win_engine.executor.last_launch_pid = 2001
             wr.add_window(WindowInfo(
                 hwnd=101, pid=2001, title="Untitled - Notepad", class_name="Notepad",
                 is_visible=True, is_responsive=True, display_state=WindowDisplayState.NORMAL,
@@ -414,6 +418,13 @@ class TestNormalModeAffirmativeExecution(BaseGate5C17TestCase):
             return (True, "launched")
 
         self.mock_app_exec.side_effect = _launch_fg
+        # M8.2: "shut it down" is bound to step 1's launch, so the launch must report the PID (2001) owning
+        # the window _launch_fg adds; the verifier is mocked, the launch observation is not.
+        launch_patcher = patch("observer.Observer._observe_app_launch_outcome", return_value={
+            "process_telemetry_available": True, "already_running": False, "candidate_pids": [2001],
+            "new_pids": [2001], "new_pid": True})
+        launch_patcher.start()
+        self.addCleanup(launch_patcher.stop)
 
         self.mock_app_exec.reset_mock()
         self.mock_close.reset_mock()

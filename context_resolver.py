@@ -6,7 +6,7 @@ Action-aware deterministic pronoun and reference resolver.
 import os
 import re
 import time
-from typing import Tuple, List, Optional
+from typing import Any, Tuple, List, Optional
 from models import (
     Intent, Context, ContextResolutionResult, ResolutionStatus,
     EphemeralForegroundIdentity, WindowDisplayState, WindowInfo,
@@ -458,20 +458,7 @@ class ContextResolver:
         raw_ref = target_entity.strip().lower() if target_entity else "it"
         is_last_explicit = self._is_last_explicit_ref(raw_ref)
         is_active_explicit = self._is_active_explicit_ref(raw_ref)
-        is_generic_close_pronoun = (
-            goal in ["CLOSE", "CLOSE_TAB"]
-            and bool(target_entity)
-            and raw_ref in ("it", "that", "this")
-        )
-        needs_live_foreground = (
-            (goal in self._WINDOW_MANAGEMENT_GOALS and not (is_last_explicit and not is_active_explicit))
-            or (
-                goal in ["CLOSE", "CLOSE_TAB"]
-                and "window" in raw_ref
-                and not (is_last_explicit and not is_active_explicit)
-            )
-            or is_generic_close_pronoun
-        )
+        needs_live_foreground = self._needs_live_foreground(goal, raw_ref, bool(target_entity))
         if needs_live_foreground:
             return self._resolve_window_foreground(
                 intent=intent,
@@ -535,6 +522,39 @@ class ContextResolver:
             resolved_entity=resolved_val,
             candidates=[resolved_val]
         )
+
+    def _needs_live_foreground(self, goal: Any, raw_ref: str, has_target: bool) -> bool:
+        """Whether a contextual reference is resolved by binding the live foreground window (HWND/PID)."""
+        is_last_explicit = self._is_last_explicit_ref(raw_ref)
+        is_active_explicit = self._is_active_explicit_ref(raw_ref)
+        is_generic_close_pronoun = goal in ["CLOSE", "CLOSE_TAB"] and has_target and raw_ref in ("it", "that", "this")
+        return bool(
+            (goal in self._WINDOW_MANAGEMENT_GOALS and not (is_last_explicit and not is_active_explicit))
+            or (
+                goal in ["CLOSE", "CLOSE_TAB"]
+                and "window" in raw_ref
+                and not (is_last_explicit and not is_active_explicit)
+            )
+            or is_generic_close_pronoun
+        )
+
+    def binds_live_foreground_window(self, intent: Any) -> bool:
+        """
+        M8.2: True when this intent's contextual target would be resolved to the live foreground window
+        (an HWND/PID binding), False when it would be resolved from stored context by name (e.g. "close the
+        last app"). Read-only; used to reject, before a chain starts, contextual steps that cannot be tied
+        to a specific window.
+        """
+        try:
+            goal = getattr(intent, "goal", None)
+            entities = getattr(intent, "entities", None) or {}
+            for key in ["target", "target_app", "path_ref", "website", "browser"]:
+                val = entities.get(key)
+                if isinstance(val, str) and val.strip() and self._is_contextual_reference(val.strip()):
+                    return self._needs_live_foreground(goal, val.strip().lower(), True)
+        except Exception:
+            return False
+        return False
 
     @staticmethod
     def _is_independent_tab_reference(text: str) -> bool:
