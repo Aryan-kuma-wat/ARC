@@ -373,6 +373,10 @@ class TestGate5C15NormalModePreservation(BaseGate5C15TestCase):
         eng_win.controller_mode = False
 
         def _launch_fg(*args, **kwargs):
+
+            # M8.2: the real Executor records the PID it started; this mocked launch reports 2001.
+
+            eng_win.executor.last_launch_pid = 2001
             wr.add_window(WindowInfo(
                 hwnd=101, pid=2001, title="Untitled - Notepad", class_name="Notepad",
                 is_visible=True, is_responsive=True, display_state=WindowDisplayState.NORMAL,

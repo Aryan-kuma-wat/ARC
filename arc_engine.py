@@ -1606,7 +1606,9 @@ class ArcEngine:
                             # The antecedent ran, but ARC has no verified PID for what it opened, so the
                             # window this step would act on cannot be tied to it: refuse before dispatch.
                             msg = (f"Cannot confirm which window step {antecedent} opened, so '{action_cmd}' "
-                                   f"was not run. Name the target explicitly.")
+                                   f"was not run. This happens with apps that hand off to another process "
+                                   f"(e.g. Store apps). Name the window by its title instead; note that "
+                                   f"'close <app>' closes every instance of that app.")
                             executed_results.append((action_cmd, msg))
                             self._log_chain_step(step_log, i, action_cmd, ExecutionStatus.FAILED,
                                                  FailureCategory.ACTION_VALIDATION_FAILED, step_before,
@@ -1779,6 +1781,11 @@ class ArcEngine:
                 # Only steps that act on a window or close something are bound; a contextual open
                 # ("open it") keeps its existing context resolution.
                 continue
+            if not self.context_resolver.binds_live_foreground_window(intents_k[0]):
+                # Audit LOW-2: "close the last app" / "close that app" resolve from stored context by name,
+                # which can never be tied to one window, so they are rejected before anything runs.
+                return {}, (k, f"'{cmd_k}' would pick its target by name from earlier context, which cannot be "
+                               f"tied to one window. Use 'close it', or name the window by its title.")
             j = k - 1
             while j >= 1 and self._is_chain_state_step(prepared_steps[j - 1]):
                 j -= 1
@@ -1836,12 +1843,18 @@ class ArcEngine:
         try:
             if getattr(res, "status", None) != ExecutionStatus.SUCCESS:
                 return None
+            launched_pid = None
             for item in reversed(list(getattr(res, "action_results", None) or [])):
                 data = item.get("data") if isinstance(item, dict) else None
-                if isinstance(data, dict) and data.get("status") == "SUCCESS":
+                if not isinstance(data, dict):
+                    continue
+                if data.get("status") == "SUCCESS":
                     hwnd = data.get("hwnd")
                     if isinstance(hwnd, int) and not isinstance(hwnd, bool) and hwnd > 0:
                         return {"pids": [], "hwnds": [hwnd]}
+                pid = data.get("launched_pid")
+                if launched_pid is None and isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                    launched_pid = pid
             for entry in reversed(list(getattr(res, "observations", None) or [])):
                 if not isinstance(entry, dict):
                     continue
@@ -1850,7 +1863,12 @@ class ArcEngine:
                 outcome = obs.get("app_launch_outcome")
                 if not isinstance(outcome, dict):
                     continue
-                pids = [p for p in (outcome.get("new_pids") or []) if isinstance(p, int) and not isinstance(p, bool)]
+                new_pids = [p for p in (outcome.get("new_pids") or []) if isinstance(p, int) and not isinstance(p, bool)]
+                # Audit LOW-1: only the process ARC itself started counts, and only while it is one of the
+                # verified new PIDs (alive after the settle check). Another instance that started during the
+                # launch window is also "new" but is never accepted. A launcher stub that handed off to
+                # another process (Win11 Store Notepad, UWP apps) leaves no accepted PID: fail closed.
+                pids = [launched_pid] if launched_pid is not None and launched_pid in new_pids else []
                 return {"pids": pids, "hwnds": []}
         except Exception:
             return None

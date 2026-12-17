@@ -406,6 +406,10 @@ class TestNormalModeAffirmativeExecution(BaseGate5C17TestCase):
         win_engine.controller_mode = False
 
         def _launch_fg(*args, **kwargs):
+
+            # M8.2: the real Executor records the PID it started; this mocked launch reports 2001.
+
+            win_engine.executor.last_launch_pid = 2001
             wr.add_window(WindowInfo(
                 hwnd=101, pid=2001, title="Untitled - Notepad", class_name="Notepad",
                 is_visible=True, is_responsive=True, display_state=WindowDisplayState.NORMAL,

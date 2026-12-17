@@ -464,9 +464,16 @@ class AppLaunchAction(Action):
             if not self._constructed_exec_identity.matches(live_id):
                 return False, "Application executable on disk changed before dispatch.", {}
 
+        try:
+            self.executor.last_launch_pid = None  # M8.2: never report a PID left over from an earlier launch
+        except Exception:
+            pass
         success, message = self.executor.execute_app(self._constructed_resolved_path)
         if success:
             result_data: Dict[str, Any] = {"app_path": self._constructed_resolved_path, "app_name": app_name}
+            launched_pid = getattr(self.executor, "last_launch_pid", None)
+            if isinstance(launched_pid, int) and not isinstance(launched_pid, bool) and launched_pid > 0:
+                result_data["launched_pid"] = launched_pid
             if isinstance(self._constructed_resolved_path, str) and self._constructed_resolved_path.lower().startswith("uwp:"):
                 uwp_meta = AppResolver.parse_uwp_app_id(self._constructed_resolved_path)
                 if uwp_meta:

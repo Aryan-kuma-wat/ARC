@@ -297,6 +297,10 @@ class TestGate5C4Regressions(BaseGate5C4TestCase):
         eng.controller_mode = False
 
         def _launch_with_fg(*args, **kwargs):
+
+            # M8.2: the real Executor records the PID it started; this mocked launch reports 2001.
+
+            eng.executor.last_launch_pid = 2001
             wr.add_window(WindowInfo(
                 hwnd=101, pid=2001, title="Untitled - Notepad", class_name="Notepad",
                 is_visible=True, is_responsive=True, display_state=WindowDisplayState.NORMAL,

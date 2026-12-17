@@ -470,6 +470,10 @@ class TestGate5C13AffirmativePreservation(BaseGate5C13TestCase):
         self.engine.execution_engine.observer.window_resolver = wr
 
         def _launch_fg(*args, **kwargs):
+
+            # M8.2: the real Executor records the PID it started; this mocked launch reports 2001.
+
+            self.engine.executor.last_launch_pid = 2001
             wr.add_window(WindowInfo(
                 hwnd=101, pid=2001, title="Untitled - Notepad", class_name="Notepad",
                 is_visible=True, is_responsive=True, display_state=WindowDisplayState.NORMAL,
