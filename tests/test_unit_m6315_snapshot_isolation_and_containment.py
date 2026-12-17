@@ -43,7 +43,7 @@ from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from close_authorization import get_grant_audit_counters
 from execution_engine import ExecutionEngine
-from executor import Executor
+from executor import Executor, validate_trusted_executable_path
 from intent_parser import IntentParser
 from models import (
     Context,
@@ -153,6 +153,8 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
         app_res = MagicMock(spec=AppResolver)
         app_res.resolve.return_value = r"C:\Windows\System32\notepad.exe"
         executor = MagicMock(spec=Executor)
+        # M6.9: the spec'd executor answers Phase 1's roots check like a default Executor would.
+        executor.prevalidate_launch_path.side_effect = lambda p: validate_trusted_executable_path(p, trusted_roots=None)
         executor.execute_app.return_value = (True, "Launched")
 
         with patch.dict(os.environ, _clean_env(), clear=True):
@@ -219,6 +221,8 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
         app_res = MagicMock(spec=AppResolver)
         app_res.resolve.return_value = r"C:\Windows\System32\notepad.exe"
         executor = MagicMock(spec=Executor)
+        # M6.9: the spec'd executor answers Phase 1's roots check like a default Executor would.
+        executor.prevalidate_launch_path.side_effect = lambda p: validate_trusted_executable_path(p, trusted_roots=None)
         executor.execute_app.return_value = (True, "Launched")
 
         with patch.dict(os.environ, _clean_env(), clear=True):
@@ -304,6 +308,8 @@ class TestM6315SnapshotIsolationAndContainment(unittest.TestCase):
         ee = self._make_exec_engine(wr, allow_focus=True, allow_close=True)
         closer = MagicMock(spec=AppCloser)
         executor = MagicMock(spec=Executor)
+        # M6.9: the spec'd executor answers Phase 1's roots check like a default Executor would.
+        executor.prevalidate_launch_path.side_effect = lambda p: validate_trusted_executable_path(p, trusted_roots=None)
         ctx = Context(active_app="notepad")
 
         # Built-in allowlist must exist and include exact 12 classes
