@@ -1517,7 +1517,11 @@ class ArcEngine:
 
             def _chain_stop(step_status, step_category, error=None):
                 status = self._chain_stop_status(step_log, step_status)
-                message = self._format_partial_failure(executed_results, total_actions)
+                if step_log and step_log[-1].get("held"):
+                    # INFO-6: a held step never ran, so it is not reported as "Failed".
+                    message = self._format_held_stop(executed_results, total_actions)
+                else:
+                    message = self._format_partial_failure(executed_results, total_actions)
                 message += self._format_chain_step_summary(step_log, actions)
                 self._record_chain_trace(actions, step_log, status, step_category)
                 return ExecutionResult(
@@ -1541,15 +1545,21 @@ class ArcEngine:
                         held_msg = ("Not run: this step depends on an earlier step that could only be partly "
                                     "verified.")
                         executed_results.append((action_cmd, held_msg))
-                        self._log_chain_step(step_log, i, action_cmd, None, None, step_before, dispatched=False)
+                        self._log_chain_step(step_log, i, action_cmd, None, None, step_before, dispatched=False,
+                                             held=True)
                         return _chain_stop(ExecutionStatus.PARTIAL, None)
+                    selection_before = getattr(self, "pending_selection", None)
                     step_res = self._execute_single_action_structured(action_cmd, step_index=i)
+                    selection_after = getattr(self, "pending_selection", None)
+                    # INFO-7: a step that only asked the user to pick a file dispatched nothing, so it must
+                    # never be listed as "Already done (verified)".
+                    prompted_only = selection_after is not None and selection_after is not selection_before
                     executed_results.append((action_cmd, step_res.message))
                     step_status = step_res.execution_status or (
                         ExecutionStatus.SUCCESS if step_res.success else ExecutionStatus.FAILED
                     )
                     self._log_chain_step(step_log, i, action_cmd, step_status, step_res.failure_category,
-                                         step_before)
+                                         step_before, dispatched=False if prompted_only else None)
                     if not step_res.success:
                         return _chain_stop(step_status, step_res.failure_category)
                     if i < total_actions:
@@ -1660,6 +1670,17 @@ class ArcEngine:
         total = len(results)
         return f"\n[SUCCESS] Completed {total} action{'s' if total > 1 else ''} successfully"
 
+    @staticmethod
+    def _format_held_stop(results: list, total: int) -> str:
+        """Header for a chain that stopped *before* a step it held (M8): nothing failed at that step."""
+        held_action, held_msg = results[-1]
+        completed = len(results) - 1
+        summary = f"\n[WARNING] Chain stopped before step {len(results)} of {total}\n"
+        summary += f"Completed: {completed} action{'s' if completed != 1 else ''}\n"
+        summary += f"Held: {held_action}\n"
+        summary += f"Reason: {held_msg}"
+        return summary
+
     def _format_partial_failure(self, results: list, total: int, failed_step_index: Optional[int] = None) -> str:
         completed = len(results) - 1 if failed_step_index is None else 0
         failed_action, failed_msg = results[-1]
@@ -1675,7 +1696,7 @@ class ArcEngine:
     _DISPATCH_IMPLYING_STATUSES = (ExecutionStatus.SUCCESS, ExecutionStatus.PARTIAL, ExecutionStatus.NOT_VERIFIED)
 
     def _log_chain_step(self, step_log: list, index: int, command: str, status: Any, category: Any,
-                        before_ids: set, dispatched: Optional[bool] = None) -> None:
+                        before_ids: set, dispatched: Optional[bool] = None, held: bool = False) -> None:
         """
         Record one chain step. trace_ids are the engine traces the step created (none for ARC state changes
         such as 'start'). ``dispatched=False`` is passed for steps that never reach the engine (state changes,
@@ -1684,7 +1705,15 @@ class ArcEngine:
         action step was rejected before dispatch. If the step created no engine trace at all, an outcome that
         only exists after dispatch (SUCCESS / PARTIAL / NOT_VERIFIED) counts as dispatched; the error is then
         towards "the desktop may have changed", never towards hiding a change.
+
+        ``held=True`` marks a step the chain deliberately did not run (its status is None). Any other step
+        whose result carries a status that is not an ExecutionStatus (forged or malformed result) is logged
+        as FAILED, never as "not run" (audit LOW-5).
         """
+        if held:
+            status, category, dispatched = None, None, False
+        elif not isinstance(status, ExecutionStatus):
+            status = ExecutionStatus.FAILED
         try:
             new_traces = [t for t in self.execution_engine.trace_logger.get_history()
                           if t.execution_id not in before_ids]
@@ -1704,7 +1733,8 @@ class ArcEngine:
             "status": status if isinstance(status, ExecutionStatus) else None,
             "category": category if isinstance(category, FailureCategory) else None,
             "dispatched": bool(dispatched),
-            "trace_ids": new_ids,
+            "held": bool(held),
+            "trace_ids": [] if held else new_ids,
         })
 
     @staticmethod
@@ -1727,7 +1757,7 @@ class ArcEngine:
         earlier = step_log[:-1]
         done = [s["command"] for s in earlier if s["dispatched"] and s["status"] == ExecutionStatus.SUCCESS]
         partly = [s["command"] for s in earlier if s["dispatched"] and s["status"] == ExecutionStatus.PARTIAL]
-        not_run = [s["command"] for s in step_log if s["status"] is None] + list(actions[len(step_log):])
+        not_run = [s["command"] for s in step_log if s.get("held")] + list(actions[len(step_log):])
         out = ""
         if done:
             out += "\nAlready done (verified, not undone): " + "; ".join(done)

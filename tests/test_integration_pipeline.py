@@ -347,3 +347,40 @@ class TestM8ChainOutcomes(unittest.TestCase):
         self.assertIs(chain.chain_steps[0]["dispatched"], True)
         self.assertIs(chain.chain_steps[1]["dispatched"], False)
         self.assertEqual(chain.chain_steps[1]["trace_ids"], [])
+
+    def test_audit_low5_forged_status_is_failed_not_reported_as_not_run(self):
+        engine = self._engine()
+
+        def forged(plan):
+            return ExecutionResult(status="SUCCESS", message="ran (forged status)")
+
+        with patch("arc_engine.time.sleep"), patch.object(engine, "_execute_plan_safely", side_effect=forged) as m:
+            result = engine.process_command_to_result("open notepad then open paint")
+        self.assertEqual(m.call_count, 1)
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertNotIn("Not run: open notepad", result.message)
+        self.assertIn("Not run: open paint", result.message)
+        chain = [t for t in engine.get_trace_history() if getattr(t, "chain_steps", None)][-1]
+        self.assertEqual(chain.chain_steps[0]["status"], ExecutionStatus.FAILED)
+
+    def test_audit_info6_held_step_is_not_reported_as_failed(self):
+        result, _ = self._run(self._engine(), "open calculator then close it", partial_for=("calculator",))
+        self.assertIn("Held: close it", result.message)
+        self.assertNotIn("Failed: close it", result.message)
+        self.assertIn("Chain stopped before step 2 of 2", result.message)
+
+    def test_audit_info7_selection_prompt_step_is_not_listed_as_done(self):
+        from models import StepExecutionResult
+        engine = self._engine()
+
+        def prompt_only(command, step_index=1):
+            engine.pending_selection = [("a.txt", True, False), ("b.txt", True, False)]
+            return StepExecutionResult(message="Found 2 matches", success=True,
+                                       execution_status=ExecutionStatus.SUCCESS)
+
+        with patch.object(engine, "_execute_single_action_structured", side_effect=prompt_only):
+            result, traces = self._run(engine, "open notepad then close it then open calculator")
+        chain = self._chain_trace(traces)
+        self.assertIs(chain.chain_steps[1]["dispatched"], False)
+        self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertTrue(result.message.endswith("\nAlready done (verified, not undone): open notepad"), result.message)
