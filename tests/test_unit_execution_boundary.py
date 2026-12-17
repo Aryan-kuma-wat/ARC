@@ -771,6 +771,31 @@ class TestM69ExecutorRootsPhase1(unittest.TestCase):
                 self.assertFalse(ok)
                 ex.execute_app.assert_not_called()
 
+    def test_non_executor_without_check_is_refused(self):
+        """Audit LOW: an injected executor that is not an Executor and cannot answer the roots check is
+        refused in Phase 1 instead of skipping the check."""
+        action, _, _ = self._spec_executor_action(answer=None)
+        dispatched = []
+        action.executor = types.SimpleNamespace(execute_app=lambda *a, **k: dispatched.append(a) or (True, "x"))
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("cannot check launch paths", msg)
+        ok, _, _ = action.execute()
+        self.assertFalse(ok)
+        self.assertEqual(dispatched, [])
+
+    def test_non_executor_that_refuses_is_honoured(self):
+        action, _, notepad = self._spec_executor_action(answer=None)
+        dispatched = []
+        action.executor = types.SimpleNamespace(
+            execute_app=lambda *a, **k: dispatched.append(a) or (True, "x"),
+            prevalidate_launch_path=lambda p: (False, p, "escapes trusted roots"),
+        )
+        valid, msg = action.validate()
+        self.assertFalse(valid)
+        self.assertIn("rejected by executor", msg)
+        self.assertEqual(dispatched, [])
+
     def test_executor_check_raising_fails_closed(self):
         action, ex, _ = self._spec_executor_action(side_effect=RuntimeError("boom"))
         valid, msg = action.validate()
