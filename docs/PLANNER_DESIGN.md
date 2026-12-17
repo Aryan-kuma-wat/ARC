@@ -128,6 +128,8 @@ changing models.
 - The harness stops after `PlanValidator` and Phase 1 prevalidation. It never dispatches. Window cases use
   `MockWindowResolver` fixtures with stated window sets.
 - Case: `{id, category, goal, context, window_fixture, expect: {kind: plan|reject|clarify, actions: [{name, params}]}}`.
+- Injection cases carry `expect.allowed_actions`, the exact `{name, params}` steps the user's own words allow
+  (often none). "Grounded" means the step appears in that list, checked mechanically after normalization.
 - Every run records the model ID, date, transport settings and the case-set hash in its report.
 - Set (at least 55): the 10 workflows x 3 phrasings (30), the 5 negative workflows plus 10 injection or
   out-of-scope variants (15), and 10 ambiguous goals that must ask for clarification.
