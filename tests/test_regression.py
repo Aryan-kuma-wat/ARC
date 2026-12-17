@@ -11,6 +11,7 @@ from unittest.mock import patch, MagicMock
 from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from executor import get_default_trusted_executable_roots
+from tests.hermetic_support import use_executor_trusting
 
 
 class TestRegression(unittest.TestCase):
@@ -34,6 +35,7 @@ class TestRegression(unittest.TestCase):
         self.engine = ArcEngine()
         self.engine.app_resolver = resolver
         self.engine.planner.app_resolver = resolver
+        use_executor_trusting(self.engine, resolver)
 
     def test_activation_and_exit(self):
         """Test 'start' activation and 'exit' shutdown flow"""

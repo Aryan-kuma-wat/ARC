@@ -45,6 +45,7 @@ def _attach_hermetic_apps(testcase: unittest.TestCase, engine: ArcEngine) -> Arc
     )
     engine.app_resolver = resolver
     engine.planner.app_resolver = resolver
+    use_executor_trusting(engine, resolver)
     return engine
 from models import (
     ExecutionStatus, FailureCategory, ProposalStatus, ResolutionStatus,
@@ -52,6 +53,7 @@ from models import (
 )
 from reasoning_transport import MockTransport, TransportError, TransportTimeoutError
 from gemini_reasoner import GeminiReasoner
+from tests.hermetic_support import use_executor_trusting
 
 
 class TestIntegrationEngineReasoning(unittest.TestCase):

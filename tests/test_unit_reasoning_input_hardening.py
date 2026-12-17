@@ -31,6 +31,7 @@ from gemini_reasoner import (
 from context_resolver import ContextResolver
 from arc_engine import ArcEngine
 from reasoning_transport import ReasoningTransport
+from tests.hermetic_support import use_executor_trusting
 
 
 class DummyTransport(ReasoningTransport):
@@ -75,6 +76,7 @@ def _make_hermetic_engine(testcase: unittest.TestCase, **engine_kwargs) -> ArcEn
     engine = ArcEngine(**engine_kwargs)
     engine.app_resolver = resolver
     engine.planner.app_resolver = resolver
+    use_executor_trusting(engine, resolver)
     return engine
 
 

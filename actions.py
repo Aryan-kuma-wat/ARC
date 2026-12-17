@@ -383,6 +383,29 @@ class AppLaunchAction(Action):
                 return False, f"Shortcut target rejected: {reason}", None, None
             if not real_path.lower().endswith(".exe"):
                 return False, f"Shortcut target is not an executable: '{real_path}'.", None, None
+        if self.executor is not None:
+            # M6.9 (audit D1 fail-late): the resolver's roots chose the path above, but the executor that
+            # will dispatch it enforces ITS OWN roots. Apply them here too, so a resolver advertising
+            # widened roots is rejected in Phase 1, before any earlier chain step runs, not at dispatch.
+            # Any injected executor must answer this check (fail closed); a missing executor is refused
+            # by execute() itself, which never dispatches without one.
+            check = getattr(self.executor, "prevalidate_launch_path", None)
+            if not callable(check):
+                return False, "Executor cannot check launch paths against its trusted roots.", None, None
+            try:
+                answer = check(real_path)
+            except Exception as exc:  # fail closed: an executor that cannot answer has not approved the path
+                return False, f"Resolved application path could not be checked by the executor: {exc}", None, None
+            if not (isinstance(answer, tuple) and len(answer) == 3):
+                return False, "Resolved application path check returned a malformed answer.", None, None
+            ok_exec, exec_real, exec_reason = answer
+            if ok_exec is not True or not isinstance(exec_real, str):
+                return False, f"Resolved application path rejected by executor: {exec_reason}", None, None
+            if exec_real != real_path:
+                return False, (
+                    f"Resolved application path canonicalizes differently for the executor: "
+                    f"'{real_path}' vs '{exec_real}'."
+                ), None, None
         try:
             exec_id = compute_executable_identity(real_path)
         except (OSError, ValueError) as exc:

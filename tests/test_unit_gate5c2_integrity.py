@@ -28,6 +28,7 @@ from models import (
 )
 from arc_engine import ArcEngine
 from reasoning_transport import MockTransport
+from tests.hermetic_support import use_executor_trusting
 
 
 class BaseIntegrityTestCase(unittest.TestCase):
@@ -62,6 +63,7 @@ class BaseIntegrityTestCase(unittest.TestCase):
         self.engine = ArcEngine()
         self.engine.app_resolver = self._hermetic_app_resolver
         self.engine.planner.app_resolver = self._hermetic_app_resolver
+        use_executor_trusting(self.engine, self._hermetic_app_resolver)
         self.engine.controller_mode = False
 
     def _make_hermetic_app_resolver(self) -> AppResolver:
@@ -139,6 +141,7 @@ class TestGate5C2ActionIntegrity(BaseIntegrityTestCase):
         engine = ArcEngine(allow_close=True)
         engine.app_resolver = self._hermetic_app_resolver
         engine.planner.app_resolver = self._hermetic_app_resolver
+        use_executor_trusting(engine, self._hermetic_app_resolver)
         engine.state = ArcEngine.STATE_ACTIVE
         engine.controller_mode = False
         proposal_json = json.dumps({

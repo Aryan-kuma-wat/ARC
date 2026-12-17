@@ -157,7 +157,7 @@ class TestEngineTraceEndToEnd(unittest.TestCase):
     def test_launch_without_new_process_reports_not_verified(self):
         from actions import AppLaunchAction
         from execution_engine import ExecutionEngine
-        from executor import Executor
+        from executor import Executor, validate_trusted_executable_path
         from models import Intent, Plan
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -192,7 +192,7 @@ class TestAuditJ1AttemptedStepsAreReported(unittest.TestCase):
         from actions import AppLaunchAction
         from app_resolver import AppResolver
         from execution_engine import ExecutionEngine
-        from executor import Executor
+        from executor import Executor, validate_trusted_executable_path
         from models import Intent, Plan
         from observer import Observer
         from verifier import Verifier
@@ -216,6 +216,8 @@ class TestAuditJ1AttemptedStepsAreReported(unittest.TestCase):
 
         ex = MagicMock(spec=Executor)
         ex.execute_app.side_effect = flaky
+        # M6.9: Phase 1 asks the executor to check each path against its own roots (same temp root here).
+        ex.prevalidate_launch_path.side_effect = lambda p: validate_trusted_executable_path(p, trusted_roots=(root,))
         acts = [AppLaunchAction(app_name=n, app_resolver=res, executor=ex) for n in names]
         eng = ExecutionEngine(observer=Observer(timeout_seconds=0.05, poll_interval=0.01), verifier=Verifier())
         procs = [[(4, "system")], [(4, "system"), (9, "notepad.exe")], [(4, "system"), (9, "notepad.exe")]] \
@@ -364,6 +366,7 @@ if __name__ == "__main__":
 import ast  # noqa: E402
 
 from arc_engine import ArcEngine  # noqa: E402
+from tests.hermetic_support import use_executor_trusting
 
 
 def _active_engine():
@@ -426,6 +429,7 @@ class TestM71NoDispatchTraces(unittest.TestCase):
             engine = ArcEngine(executor=Executor(trusted_roots=(root,)))
             engine.app_resolver = resolver
             engine.planner.app_resolver = resolver
+            use_executor_trusting(engine, resolver)
             engine.state = ArcEngine.STATE_ACTIVE
             before = len(engine.get_trace_history())
             with patch("executor.subprocess.Popen"), \

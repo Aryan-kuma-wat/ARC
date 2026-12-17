@@ -53,6 +53,7 @@ from unittest.mock import patch, MagicMock
 
 import arc
 from app_resolver import AppResolver
+from tests.hermetic_support import use_executor_trusting
 from arc_engine import ArcEngine, DefaultEngineTransport
 
 
@@ -78,6 +79,7 @@ def _attach_hermetic_apps(testcase: unittest.TestCase, engine: ArcEngine) -> Arc
     )
     engine.app_resolver = resolver
     engine.planner.app_resolver = resolver
+    use_executor_trusting(engine, resolver)
     return engine
 from models import (
     Context, ExecutionStatus, FailureCategory, ProposalStatus,

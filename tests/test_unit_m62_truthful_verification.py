@@ -15,7 +15,7 @@ from actions import AppLaunchAction, FileOpenAction, WebOpenAction
 from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from execution_engine import ExecutionEngine
-from executor import Executor
+from executor import Executor, validate_trusted_executable_path
 from file_resolver import FileResolver
 from intent_parser import IntentParser
 from models import (
@@ -578,6 +578,10 @@ class TestM641NativeAppLaunchDelta(unittest.TestCase):
         )
         mock_exec = MagicMock(spec=Executor)
         mock_exec.execute_app.return_value = (True, "Launched application")
+        # M6.9: Phase 1 asks the executor to check the path against its own roots (same temp root here).
+        mock_exec.prevalidate_launch_path.side_effect = (
+            lambda p: validate_trusted_executable_path(p, trusted_roots=(tmp_dir,))
+        )
         observer = Observer(timeout_seconds=0.05, poll_interval=0.01)
         engine = ExecutionEngine(observer=observer, verifier=Verifier())
         action = AppLaunchAction(app_name="notepad", app_resolver=resolver, executor=mock_exec)

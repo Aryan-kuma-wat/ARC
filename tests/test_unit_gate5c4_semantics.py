@@ -33,6 +33,7 @@ from models import (
 from arc_engine import ArcEngine
 from intent_parser import IntentParser
 from reasoning_transport import MockTransport
+from tests.hermetic_support import use_executor_trusting
 
 
 class BaseGate5C4TestCase(unittest.TestCase):
@@ -67,6 +68,7 @@ class BaseGate5C4TestCase(unittest.TestCase):
         self.engine = ArcEngine(allow_close=True)
         self.engine.app_resolver = self._hermetic_app_resolver
         self.engine.planner.app_resolver = self._hermetic_app_resolver
+        use_executor_trusting(self.engine, self._hermetic_app_resolver)
         self.engine.state = ArcEngine.STATE_ACTIVE
         self.engine.controller_mode = False
 
@@ -293,6 +295,7 @@ class TestGate5C4Regressions(BaseGate5C4TestCase):
         eng = ArcEngine(allow_close=True, window_resolver=wr)
         eng.app_resolver = self._hermetic_app_resolver
         eng.planner.app_resolver = self._hermetic_app_resolver
+        use_executor_trusting(eng, self._hermetic_app_resolver)
         eng.state = ArcEngine.STATE_ACTIVE
         eng.controller_mode = False
 
