@@ -17,7 +17,8 @@ Limits (say these in every report):
 - Window capabilities are switched on for the eval. arc.py's default configuration has them off, so
   every window step would be refused there.
 - A chain step that really fails or is only partly verified would stop the chain earlier than here.
-  Websites are simulated as PARTIAL, their best real outcome today.
+  Websites are simulated as PARTIAL, their best real outcome today. File opens are PARTIAL too: they reach
+  SUCCESS only when a viewer window matching the file is seen, which the fixture cannot show.
 - The engine asks the model once per chain step it cannot parse, never for the whole chain.
 """
 
@@ -240,7 +241,7 @@ class EngineWorld:
         elif isinstance(last, BaseWindowAction):
             data = {"status": "SUCCESS", "hwnd": last.resolved_hwnd}
             self.windows.set_foreground_hwnd(last.resolved_hwnd)
-        elif isinstance(last, WebOpenAction):
+        elif isinstance(last, (FileOpenAction, WebOpenAction)):
             status = ExecutionStatus.PARTIAL
         return ExecutionResult(
             status=status, message="Simulated by the eval harness.",
