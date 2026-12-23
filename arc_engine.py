@@ -2398,7 +2398,7 @@ class ArcEngine:
             if not embedded_targets:
                 # Mode C2: Genuinely unconstrained abstract workflow without concrete targets.
                 # M9.1 R6: no target binds the proposal here, so it may hold only non-destructive goals.
-                return self._mode_c2_non_destructive_only(proposal)
+                return self._mode_c2_non_destructive_only(proposal, action_cmd)
 
         # 3. User Target Extraction
         user_raw_target = None
@@ -2571,31 +2571,50 @@ class ArcEngine:
             return True, None
 
         # Mode C2 fallback: nothing above bound the proposal to a target (M9.1 R6).
-        return self._mode_c2_non_destructive_only(proposal)
+        return self._mode_c2_non_destructive_only(proposal, action_cmd)
 
     def _mode_c2_non_destructive_only(
-        self, proposal: ReasoningProposal
+        self, proposal: ReasoningProposal, action_cmd: str = ""
     ) -> Tuple[bool, Optional[str]]:
         """
         M9.1 rule R6. A proposal that reaches a Mode C2 return was not checked against any
-        user-named target, so it may contain only non-destructive goals. A goal counts as
-        destructive when its registered action is a close action, is marked destructive, or
-        requires the 'close' permission. A goal that does not map to a registered action fails
-        closed (treated as destructive). This is a planning-time check; authorization, the freeze
+        user-named target. A destructive goal there is allowed only when its target is named
+        verbatim (whole words, case-insensitive) in the user's own command, for example
+        CLOSE_WINDOW 'Notepad' for "shut Notepad gracefully". Otherwise ("shut everything
+        gracefully") the model would choose what to close, so the proposal is rejected.
+
+        A goal counts as destructive when its registered action is a close action, is marked
+        destructive, or requires the 'close' permission. A goal that does not map to a
+        registered action fails closed. Contextual references ("it", "that") never ground a
+        destructive target here. This is a planning-time check; authorization, the freeze
         policy and Phase 1/Phase 2 revalidation still apply to every action afterwards.
         """
+        cmd_lower = (action_cmd or "").lower()
         for p_intent in proposal.proposed_intents:
             goal = str(getattr(p_intent, "goal", "") or "")
             entry = self.action_registry.classify_intent_goal(goal)
             action_name = entry.get("action")
             spec = self.action_registry.get_spec(action_name) if action_name else None
-            if (
-                entry.get("classification") != "supported"
-                or spec is None
-                or spec.is_destructive
+            if entry.get("classification") != "supported" or spec is None:
+                return False, (
+                    f"Proposed action '{goal}' is not allowed for a goal that names no target."
+                )
+            destructive = (
+                spec.is_destructive
                 or spec.required_permission == "close"
                 or self.action_registry.is_close_action(action_name)
-            ):
+            )
+            if not destructive:
+                continue
+            entities = getattr(p_intent, "entities", None) or {}
+            p_target = entities.get("target_app") or entities.get("target") or ""
+            p_target = p_target.strip().lower() if isinstance(p_target, str) else ""
+            grounded = bool(
+                p_target
+                and not self.context_resolver._is_contextual_reference(p_target)
+                and re.search(r"(?<!\w)" + re.escape(p_target) + r"(?!\w)", cmd_lower)
+            )
+            if not grounded:
                 return False, (
                     f"Proposed action '{goal}' is not allowed for a goal that names no target. "
                     "Destructive actions need an explicitly named target."

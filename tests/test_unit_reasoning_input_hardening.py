@@ -1214,6 +1214,29 @@ class TestM91RuleR6ModeC2NonDestructive(unittest.TestCase):
             )
             self.assertTrue(ok, (cmd, msg))
 
+    def test_fallback_close_allowed_only_for_target_named_in_command(self):
+        # "shut" is not a recognized close verb, so these reach the Mode C2 fallback.
+        named = [
+            ("shut Notepad gracefully", "CLOSE_WINDOW", {"target": "Notepad"}),
+            ("shut notepad gracefully", "CLOSE_APP", {"target_app": "notepad"}),
+        ]
+        for cmd, goal, ent in named:
+            ok, msg = self.engine._reconcile_target_integrity(cmd, self._proposal((goal, ent)))
+            self.assertTrue(ok, (cmd, msg))
+        unnamed = [
+            ("shut everything gracefully", "CLOSE_WINDOW", {"target": "Notepad"}),
+            ("shut it all gracefully", "CLOSE_WINDOW", {"target": "it"}),
+            ("shut notepadx gracefully", "CLOSE_APP", {"target_app": "notepad"}),   # no partial word
+            ("shut notepad gracefully", "CLOSE_APP", {"target_app": "pad"}),       # no substring
+            ("shut notepad gracefully", "CLOSE_APP", {"target_app": "chrome"}),
+            ("shut Notepad gracefully", "CLOSE_WINDOW", {"target": "Chrome"}),      # audit swap regression
+            ("shut notepad gracefully", "CLOSE_WINDOW", {"target": ".*"}),          # no regex injection
+        ]
+        for cmd, goal, ent in unnamed:
+            ok, msg = self.engine._reconcile_target_integrity(cmd, self._proposal((goal, ent)))
+            self.assertFalse(ok, (cmd, ent))
+            self.assertIn(self.R6_MSG, msg, (cmd, ent))
+
     def test_mixed_proposal_with_one_close_rejected_on_fallback(self):
         ok, msg = self.engine._mode_c2_non_destructive_only(self._proposal(
             ("OPEN_APP", {"target_app": "notepad"}), ("CLOSE_WINDOW", {"target": "notepad"}),
