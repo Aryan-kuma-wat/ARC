@@ -1,114 +1,94 @@
-# ARC - Action & Reasoning Core
+# ARC: Action & Reasoning Core
 
-**Version**: 1.0  
-**Status**: Under active development. Not production-ready; Windows-only; see `AGENTS.md` for the security model and its documented limits.
+ARC turns typed commands into actions on a Windows desktop, then checks whether each one worked.
 
-ARC is an intelligent desktop assistant for Windows that executes natural language commands to launch applications, open files/folders, and navigate the web.
-
-## 🚀 Quick Start
-
-### Installation
-
-```bash
-cd C:\GIT\ARK
-pip install -r requirements.txt
+```
+> open notepad
+> youtube
+> trace
 ```
 
-### Usage
+**Status:** in active development, Windows only and not production-ready. [`AGENTS.md`](AGENTS.md) describes the security model and its limits.
+
+## Why it's different
+
+Many assistants report success as soon as a command is sent. ARC is built around three rules:
+
+- **Check the whole plan first.** Every step is validated and authorized before the first one runs. One bad step rejects the chain with nothing changed.
+- **Check the target again.** Just before acting on a window, ARC confirms that it is still the same window and process. If it can't tell, it refuses.
+- **Report what was confirmed.** Results are kept distinct: success, partial, not verified, failed or rejected. A command that was sent is not counted as a result.
+
+## What it can do
+
+- Open installed apps, including Microsoft Store apps
+- Open files and folders
+- Open websites
+- Run several steps from one command
+- Show what the last command planned, ran and verified, with `trace`
+
+The engine also has actions to focus, minimize, maximize, restore, move, resize and close windows. These need explicit authorization.
+
+## How it works
+
+```mermaid
+graph LR
+    A[Command] --> B[Parse intent]
+    B --> C[Plan]
+    C --> D[Validate every step]
+    D --> E[Recheck target and act]
+    E --> F[Observe]
+    F --> G[Verified result]
+```
+
+Common commands are parsed by fixed rules. With `--live`, requests the rules can't handle go to Gemini, which can only propose actions. Its proposals go through the same validation.
+
+| File | Role |
+|---|---|
+| `arc.py` | Command line |
+| `arc_engine.py` | Runs the pipeline |
+| `intent_parser.py`, `chain_parser.py` | Turn text into intents |
+| `gemini_reasoner.py` | Optional language model proposals |
+| `planner.py`, `plan_validator.py` | Build and check the plan |
+| `execution_engine.py` | Validates, rechecks and runs each step |
+| `observer.py`, `verifier.py` | Confirm what happened |
+
+## Run it
+
+Needs Windows and Python. CI uses Python 3.12.
 
 ```bash
+git clone https://github.com/Aryan-kuma-wat/ARC.git
+cd ARC
+pip install -r requirements.txt
 python arc.py
 ```
 
-Then type natural commands:
-- `"open chrome"`
-- `"find project files"`
-- `"youtube"`
-- `"exit"` to quit
-- `"trace"` shows what the last command planned, ran and verified; `"trace json"` exports it
+Run one command and print its trace:
 
-One-shot mode accepts `--trace` (text report) or `--trace-json` after the command runs, e.g.
-`python arc.py --trace open notepad`. Only a `VERIFIED` step was confirmed by OS telemetry;
-`ATTEMPTED, NOT VERIFIED` means the command was issued but its outcome could not be confirmed.
-
-## ✨ Features
-
-- **Universal App Launcher**: Open any installed app by name (Win32, UWP, Store apps)
-- **Intelligent File Search**: Find files/folders across common directories
-- **Web Navigation**: Direct URL opening or search queries
-- **Fuzzy Matching**: Understands partial names and typos
-- **Dynamic Discovery**: Automatically finds UWP apps without hardcoding
-
-## 🏗️ Architecture
-
-```
-arc.py              # Entry point (CLI interface)
-arc_engine.py       # Core command processing logic
-intent_parser.py    # Natural language intent detection
-app_resolver.py     # Application discovery & matching
-file_resolver.py    # File/folder search engine
-web_resolver.py     # Web URL handling
-executor.py         # System command execution
-```
-
-**Design Philosophy**: Clean separation of concerns. ARC is an **engine-first** system with zero UI logic in the core.
-
-## 📁 Project Structure
-
-```
-C:\GIT\ARK\
-├── arc.py                    # Main entry point
-├── arc_engine.py             # Core engine
-├── app_resolver.py           # App detection
-├── file_resolver.py          # File search
-├── intent_parser.py          # Intent parsing
-├── web_resolver.py           # Web handling
-├── executor.py               # Execution layer
-├── requirements.txt          # Dependencies
-├── arc-v2-ui/                # [FROZEN] UI reference
-│   └── FROZEN-README.md      # Why it's frozen
-└── README.md                 # This file
-```
-
-## 🔧 Global Hotkey Setup
-
-For instant ARC access via keyboard shortcut, see:
-- **Windows**: Use the included PowerShell/AutoHotkey scripts (coming soon)
-- **Quick Launch**: Pin a shortcut to taskbar or create desktop icon
-
-## 🧪 Testing
-
-Test files are included for development reference:
 ```bash
-python test_app_discovery.py
-python test_engine.py
-python test_uwp_discovery.py
+python arc.py --trace open notepad
 ```
 
-## ⚠️ ARC V2 UI Status
+To use Gemini, set the `GEMINI_API_KEY` environment variable and add `--live`. Your commands are then sent to Google, and API charges may apply. Without `--live`, ARC makes no language model requests.
 
-The `arc-v2-ui` folder contains a complete, architecturally sound Electron-based GUI that is **FROZEN** due to an environment-level Electron issue unrelated to the code.
+To open ARC with a keyboard shortcut, see [`HOTKEY-SETUP.md`](HOTKEY-SETUP.md).
 
-**Current Interface**: CLI (this is the active, production interface)  
-**UI**: Frozen for reference, see `arc-v2-ui/FROZEN-README.md`
+## Tests
 
-## 📝 Notes
+```bash
+pip install pytest
+python -m pytest -q
+```
 
-- ARC V1 engine is **FINAL and STABLE**
-- No modifications to core engine planned
-- UI work paused intentionally (environment issue)
-- Focus: Productivity and usability via CLI
+GitHub Actions runs more than 1,500 tests on Windows for each pull request. A separate job launches real apps on a disposable machine. Don't run `tests_live/` or the `test_*.py` files in the root folder on your own computer unless you want them to open apps.
 
-## 🛠️ Requirements
+## What's next
 
-- Python 3.x
-- Windows OS
-- `thefuzz` (fuzzy matching)
+- [Target workflows for version 1](docs/WORKFLOW_SPEC.md)
+- [Language model planner design](docs/PLANNER_DESIGN.md)
 
-## 📄 License
+The desktop interface in `arc-v2-ui/` is [on hold](arc-v2-ui/FROZEN-README.md). The command line is the current interface.
+
+## License
 
 MIT
-
----
-
-**ARC is ready to use. Type `python arc.py` to get started.**
