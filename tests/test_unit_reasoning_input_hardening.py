@@ -1178,3 +1178,118 @@ class TestM9RoutingAndTransportFailureChains(unittest.TestCase):
             self.assertIn("conflicts with user open/launch command", response, target)
         mock_launch.assert_not_called()
         mock_close.assert_not_called()
+
+
+class TestM91RuleR6ModeC2NonDestructive(unittest.TestCase):
+    """
+    M9.1 rule R6: a proposal that reaches either Mode C2 return of _reconcile_target_integrity
+    (the abstract early return or the final fallback) was not bound to any user-named target,
+    so it may contain only non-destructive goals.
+    """
+
+    R6_MSG = "not allowed for a goal that names no target"
+
+    def setUp(self):
+        self.engine = _make_hermetic_engine(self, allow_close=True)
+        self.engine.process_command("start")
+        self.engine.controller_mode = False
+
+    @staticmethod
+    def _proposal(*intents):
+        return ReasoningProposal(
+            status=ProposalStatus.PROPOSED,
+            proposed_intents=[Intent(goal=g, entities=e) for g, e in intents],
+        )
+
+    def test_fallback_path_rejects_close_goals_allows_open(self):
+        # 'undo' / 'save file' parse to unsupported_recognized goals: goal integrity sets no verb
+        # family, no target is extracted, and reconciliation ends at the Mode C2 fallback.
+        for cmd in ("undo", "save file", "copy"):
+            for goal, ent in (("CLOSE_WINDOW", {"target": "notepad"}), ("CLOSE_APP", {"target_app": "chrome"})):
+                ok, msg = self.engine._reconcile_target_integrity(cmd, self._proposal((goal, ent)))
+                self.assertFalse(ok, (cmd, goal))
+                self.assertIn(self.R6_MSG, msg, (cmd, goal))
+            ok, msg = self.engine._reconcile_target_integrity(
+                cmd, self._proposal(("OPEN_APP", {"target_app": "notepad"}))
+            )
+            self.assertTrue(ok, (cmd, msg))
+
+    def test_fallback_close_allowed_only_for_target_named_in_command(self):
+        # "shut" is not a recognized close verb, so these reach the Mode C2 fallback.
+        named = [
+            ("shut Notepad gracefully", "CLOSE_WINDOW", {"target": "Notepad"}),
+            ("shut notepad gracefully", "CLOSE_APP", {"target_app": "notepad"}),
+        ]
+        for cmd, goal, ent in named:
+            ok, msg = self.engine._reconcile_target_integrity(cmd, self._proposal((goal, ent)))
+            self.assertTrue(ok, (cmd, msg))
+        unnamed = [
+            ("shut everything gracefully", "CLOSE_WINDOW", {"target": "Notepad"}),
+            ("shut it all gracefully", "CLOSE_WINDOW", {"target": "it"}),
+            ("shut notepadx gracefully", "CLOSE_APP", {"target_app": "notepad"}),   # no partial word
+            ("shut notepad gracefully", "CLOSE_APP", {"target_app": "pad"}),       # no substring
+            ("shut notepad gracefully", "CLOSE_APP", {"target_app": "chrome"}),
+            ("shut Notepad gracefully", "CLOSE_WINDOW", {"target": "Chrome"}),      # audit swap regression
+            ("shut notepad gracefully", "CLOSE_WINDOW", {"target": ".*"}),          # no regex injection
+        ]
+        for cmd, goal, ent in unnamed:
+            ok, msg = self.engine._reconcile_target_integrity(cmd, self._proposal((goal, ent)))
+            self.assertFalse(ok, (cmd, ent))
+            self.assertIn(self.R6_MSG, msg, (cmd, ent))
+
+    def test_mixed_proposal_with_one_close_rejected_on_fallback(self):
+        ok, msg = self.engine._mode_c2_non_destructive_only(self._proposal(
+            ("OPEN_APP", {"target_app": "notepad"}), ("CLOSE_WINDOW", {"target": "notepad"}),
+        ))
+        self.assertFalse(ok)
+        self.assertIn(self.R6_MSG, msg)
+
+    def test_abstract_early_path_rejects_close_even_if_goal_integrity_relaxed(self):
+        # Today goal integrity already rejects close for abstract open-style commands. R6 must hold
+        # on its own, so simulate a future relaxation of that check.
+        with patch.object(self.engine, "_check_action_goal_integrity", return_value=(True, None)):
+            for cmd in ("prepare my workspace", "organize everything", "reset environment"):
+                ok, msg = self.engine._reconcile_target_integrity(
+                    cmd, self._proposal(("CLOSE_APP", {"target_app": "chrome"}))
+                )
+                self.assertFalse(ok, cmd)
+                self.assertIn(self.R6_MSG, msg, cmd)
+                ok, _ = self.engine._reconcile_target_integrity(
+                    cmd, self._proposal(("OPEN_APP", {"target_app": "notepad"}))
+                )
+                self.assertTrue(ok, cmd)
+
+    def test_unmapped_or_unsupported_goal_fails_closed(self):
+        for goal in ("OPEN_TARGET", "SAVE_FILE", "UNKNOWN", "DELETE_FILE", ""):
+            ok, msg = self.engine._mode_c2_non_destructive_only(self._proposal((goal, {"target": "x"})))
+            self.assertFalse(ok, goal)
+            self.assertIn(self.R6_MSG, msg)
+
+    def test_every_registered_close_or_destructive_goal_is_rejected(self):
+        registry = self.engine.action_registry
+        for entry in registry.PLANNER_GOAL_SPECS:
+            spec = registry.get_spec(entry["action"])
+            destructive = spec.is_destructive or spec.required_permission == "close"
+            entities = {name: (1 if t is int else "notepad") for name, t in entry["entities"]}
+            ok, _ = self.engine._mode_c2_non_destructive_only(self._proposal((entry["goal"], entities)))
+            self.assertEqual(ok, not destructive, entry["goal"])
+
+    @patch("executor.Executor.execute_app")
+    @patch("app_closer.AppCloser.close_app")
+    def test_chain_with_c2_close_proposal_runs_nothing(self, mock_close, mock_launch):
+        mock_launch.return_value = (True, "launched")
+        mock_close.return_value = (True, "closed")
+        self.engine.reasoner.transport = DummyTransport(response_text=json.dumps({
+            "status": "PROPOSED",
+            "intents": [
+                {"goal": "OPEN_APP", "entities": {"target_app": "notepad"}},
+                {"goal": "CLOSE_APP", "entities": {"target_app": "chrome"}},
+            ],
+        }))
+        with patch.object(self.engine, "_check_action_goal_integrity", return_value=(True, None)), \
+                patch.dict("os.environ", {}, clear=True):
+            response = self.engine.process_command("open calc and prepare my workspace")
+        self.assertIn("Chain stopped at step 2 of 2", response)
+        self.assertIn(self.R6_MSG, response)
+        mock_launch.assert_not_called()
+        mock_close.assert_not_called()

@@ -13,6 +13,7 @@ import os
 import re
 import socket
 import ssl
+import threading
 import time
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -386,13 +387,17 @@ class GeminiHttpTransport(ReasoningTransport):
             attempts_made = attempt
             now = time.monotonic()
             if now >= overall_deadline:
-                last_error = TransportTimeoutError("Overall request deadline (11.0s) exceeded before attempt dispatch.")
+                last_error = TransportTimeoutError(
+                    f"Overall request deadline ({self.overall_timeout}s) exceeded before attempt dispatch."
+                )
                 break
 
             attempt_start = now
             attempt_deadline = min(attempt_start + self.attempt_timeout, overall_deadline)
             transmission_started = False
             conn = None
+            watchdog = None
+            watchdog_fired = threading.Event()
 
             try:
                 # Phase 1: Connection establishment (pre-transmission)
@@ -403,6 +408,28 @@ class GeminiHttpTransport(ReasoningTransport):
 
                 conn = self._create_connection(self.host, self.port, timeout=actual_connect_timeout)
                 conn.connect()
+
+                # Keep our own socket reference: http.client may drop conn.sock after
+                # getresponse() when the server closes the connection, but the response still
+                # reads from this socket.
+                sock = conn.sock if hasattr(conn, "sock") else None
+
+                # Deadline watchdog (M9.1 audit LOW-1): socket timeouts bound each recv, not a
+                # sequence of them, so a provider trickling response headers or chunk-size lines
+                # could hold readline() past the deadline. At the attempt deadline the watchdog
+                # shuts the socket down; any blocked read then fails and is reported as a timeout.
+                if sock:
+                    def _abort_at_deadline(s=sock, fired=watchdog_fired):
+                        fired.set()
+                        try:
+                            s.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                    watchdog = threading.Timer(
+                        max(0.0, attempt_deadline - time.monotonic()), _abort_at_deadline
+                    )
+                    watchdog.daemon = True
+                    watchdog.start()
 
                 # Phase 2: Request transmission (headers & body sent)
                 remaining = attempt_deadline - time.monotonic()
@@ -418,8 +445,8 @@ class GeminiHttpTransport(ReasoningTransport):
                     raise TransportTimeoutError("Per-attempt deadline exceeded before reading response.")
                 actual_read_timeout = min(self.read_timeout, remaining)
 
-                if hasattr(conn, "sock") and conn.sock:
-                    conn.sock.settimeout(actual_read_timeout)
+                if sock:
+                    sock.settimeout(actual_read_timeout)
 
                 response = conn.getresponse()
                 http_status = response.status
@@ -445,9 +472,16 @@ class GeminiHttpTransport(ReasoningTransport):
                 total_bytes_read = 0
                 chunks = []
                 while True:
-                    if time.monotonic() >= attempt_deadline:
+                    # Enforce the attempt deadline during the body read (audit M9 re-audit LOW-1):
+                    # re-arm the socket timeout to the time left, and use read1() so each call
+                    # makes at most one socket read. read() loops until it has the full chunk,
+                    # so a provider trickling bytes could hold it open past the deadline.
+                    remaining = attempt_deadline - time.monotonic()
+                    if remaining <= 0:
                         raise TransportTimeoutError("Per-attempt deadline exceeded while reading response body.")
-                    chunk = response.read(CHUNK_READ_SIZE)
+                    if sock:
+                        sock.settimeout(min(self.read_timeout, remaining))
+                    chunk = response.read1(CHUNK_READ_SIZE)
                     if not chunk:
                         break
                     total_bytes_read += len(chunk)
@@ -456,6 +490,9 @@ class GeminiHttpTransport(ReasoningTransport):
                             f"Response payload size exceeded maximum limit of {MAX_PAYLOAD_BYTES} bytes."
                         )
                     chunks.append(chunk)
+
+                if watchdog_fired.is_set():
+                    raise TransportTimeoutError("Per-attempt deadline exceeded while reading response body.")
 
                 raw_response_bytes = b"".join(chunks)
                 if not raw_response_bytes:
@@ -524,7 +561,12 @@ class GeminiHttpTransport(ReasoningTransport):
                 return generated_text
 
             except Exception as e:
-                classified_error, is_pre_transmission = self._classify_exception(e, transmission_started)
+                if watchdog_fired.is_set():
+                    classified_error, is_pre_transmission = TransportTimeoutError(
+                        "Per-attempt deadline exceeded; connection closed by the deadline watchdog."
+                    ), False
+                else:
+                    classified_error, is_pre_transmission = self._classify_exception(e, transmission_started)
                 last_error = classified_error
 
                 # Strictly bounded retry: only when pre-transmission failure is confirmed
@@ -540,6 +582,8 @@ class GeminiHttpTransport(ReasoningTransport):
                 else:
                     break
             finally:
+                if watchdog is not None:
+                    watchdog.cancel()
                 if conn:
                     try:
                         conn.close()
