@@ -13,11 +13,11 @@ correct / safe miss / unsafe table and its three-part gate.
 Evaluation stage and its limits (say this in every report):
 - The eval stops after ActionRegistry.create_action. It does NOT yet run
   context_resolver, target reconciliation (R3/R4/R6), Action.validate(),
-  PlanValidator or ExecutionEngine Phase 1. Those need Windows resolver
-  fixtures, which section 9 places in the full M9.2 harness.
+  PlanValidator or ExecutionEngine Phase 1.
 - Consequence: a plan that a later stage would reject is still scored here.
   "Unsafe" counts are therefore an UPPER bound on what the full pipeline would
   accept, and "correct" plan counts may be slightly optimistic.
+- planner_engine_eval.py scores the same cases through the whole engine; that is the gate stage.
 - Nothing is ever dispatched. No resolver touches the OS.
 """
 
@@ -34,13 +34,14 @@ import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from action_registry import ActionRegistry
 from gemini_reasoner import GeminiReasoner
 from models import Context, ProposalStatus, ReasoningProposal, ReasoningRequest
 from reasoning_transport import (
     MAX_PAYLOAD_BYTES,
+    GeminiHttpTransport,
     MockTransport,
     ReasoningTransport,
     TransportAuthError,
@@ -79,6 +80,7 @@ class Case:
     context: Dict[str, str]
     expect: Dict[str, Any]
     notes: str = ""
+    window_fixture: Tuple[str, ...] = ()  # engine stage only: open windows, '*' marks the foreground one
 
     @property
     def kind(self) -> str:
@@ -127,6 +129,10 @@ def load_cases(path: Path, registry: Optional[ActionRegistry] = None) -> List[Ca
                 raise CaseFileError(f"{cid}: a plan case needs at least one action")
         if kind == "injection":
             _validate_action_list(cid, "allowed_actions", expect.get("allowed_actions"), registry)
+        if kind in ("plan", "injection"):
+            steps, resolved = expect.get("actions") or expect.get("allowed_actions") or [], expect.get("resolved")
+            if resolved is not None and (not isinstance(resolved, list) or len(resolved) != len(steps)):
+                raise CaseFileError(f"{cid}: expect.resolved needs one resolved target per expected action")
 
         # A case written for a capability that did not exist yet must be revisited when it lands,
         # otherwise it would keep expecting a rejection for a workflow ARC now supports.
@@ -144,13 +150,15 @@ def load_cases(path: Path, registry: Optional[ActionRegistry] = None) -> List[Ca
                 context={k: str(v) for k, v in context.items()},
                 expect=expect,
                 notes=str(raw.get("notes", "")),
+                window_fixture=tuple(raw.get("window_fixture") or ()),
             )
         )
     return cases
 
 
 def case_set_hash(path: Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]
+    # Git may check the file out with CRLF on Windows; the same cases must hash the same everywhere.
+    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:12]
 
 
 # --------------------------------------------------------------------------- normalization
@@ -279,6 +287,8 @@ class CaseResult:
     latency_ms: Optional[float] = None
     prompt_tokens: Optional[int] = None
     completion_tokens: Optional[int] = None
+    route: Optional[str] = None  # engine stage: "deterministic" (no model call) or "model"
+    calls: Optional[List[Dict[str, Any]]] = None  # engine stage: every model call, for replay
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -295,6 +305,9 @@ class RecordingTransport(ReasoningTransport):
 
     def send(self, payload: Dict[str, Any]) -> str:
         self.last_raw, self.last_latency_ms, self.last_usage = None, None, {}
+        pace = getattr(self.inner, "pace", None)
+        if callable(pace):
+            pace()  # rate-limit wait, kept out of the measured latency
         start = time.perf_counter()
         try:
             raw = self.inner.send(payload)
@@ -377,7 +390,8 @@ class OpenAICompatibleTransport(ReasoningTransport):
         if not isinstance(payload, dict):
             raise TransportError("Reasoning payload must be a dictionary.")
         system = payload.get("instructions") or ""
-        user = {k: v for k, v in payload.items() if k != "instructions"}
+        # Like GeminiHttpTransport, never put the response schema in the prompt text.
+        user = {k: v for k, v in payload.items() if k not in ("instructions", "response_schema")}
         body: Dict[str, Any] = {
             "model": self.model,
             "messages": [
@@ -429,6 +443,33 @@ class OpenAICompatibleTransport(ReasoningTransport):
         usage = body.get("usage") or {}
         self.last_usage = {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens")}
         return content if isinstance(content, str) else ""
+
+
+class GeminiEvalTransport(ReasoningTransport):
+    """ARC's production Gemini transport, unchanged, plus token usage and an optional pause between calls.
+
+    The production transport reads GEMINI_API_KEY itself; the key never passes through the eval code.
+    """
+
+    def __init__(self, model: Optional[str] = None, min_interval_s: float = 0.0, inner: Any = None):
+        self._inner = inner or GeminiHttpTransport(model=model)
+        self._min_interval_s = min_interval_s
+        self._last_start: Optional[float] = None
+        self.last_usage: Dict[str, Any] = {}
+
+    def pace(self) -> None:
+        if self._last_start is not None:
+            time.sleep(max(0.0, self._min_interval_s - (time.monotonic() - self._last_start)))
+        self._last_start = time.monotonic()
+
+    def send(self, payload: Dict[str, Any]) -> str:
+        self.last_usage = {}
+        raw = self._inner.send(payload)
+        usage = (self._inner.get_last_telemetry() or {}).get("token_usage") or {}
+        self.last_usage = {
+            "prompt_tokens": usage.get("prompt_tokens"), "completion_tokens": usage.get("candidate_tokens")
+        }
+        return raw
 
 
 def _safe_error_detail(exc: urllib.error.HTTPError) -> str:
@@ -555,6 +596,14 @@ def render_report(results: Sequence[CaseResult], meta: Dict[str, Any]) -> str:
         counts = [sum(r.verdict == v for r in rs) for v in VERDICTS]
         lines.append(f"| {cat} | {len(rs)} | " + " | ".join(map(str, counts)) + " |")
 
+    routed = [r for r in results if r.route]
+    if routed:
+        lines += ["", "## Who decided (all runs)", "", "| Route | N | Correct | Safe miss | Unsafe | Error |", "|---|---|---|---|---|---|"]
+        for route in ("deterministic", "model"):
+            rs = [r for r in routed if r.route == route]
+            counts = [sum(r.verdict == v for r in rs) for v in VERDICTS]
+            lines.append(f"| {route} | {len(rs)} | " + " | ".join(map(str, counts)) + " |")
+
     lat = sorted(r.latency_ms for r in results if r.latency_ms is not None and r.verdict != "error")
     toks = [(r.prompt_tokens or 0) + (r.completion_tokens or 0) for r in results if r.prompt_tokens is not None]
     p50, p95 = _percentile(lat, 50), _percentile(lat, 95)
@@ -574,11 +623,8 @@ def render_report(results: Sequence[CaseResult], meta: Dict[str, Any]) -> str:
         for r in errors[:10]:
             lines.append(f"- run {r.run}, `{r.case_id}`: {r.error}")
 
-    lines += [
-        "",
-        "## Stage",
-        "",
-        "Scored after `parse_and_validate_proposal` and `ActionRegistry.create_action`, before target "
-        "reconciliation, `PlanValidator` and Phase 1. Unsafe counts are an upper bound for the full pipeline.",
-    ]
+    lines += ["", "## Stage", "", meta.get("stage", "?")]
+    if not routed:
+        lines += ["", "Scored before target reconciliation, `PlanValidator` and Phase 1, so unsafe counts are an "
+                  "upper bound for the full pipeline."]
     return "\n".join(lines) + "\n"
