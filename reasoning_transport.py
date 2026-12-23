@@ -125,6 +125,13 @@ class GeminiHttpTransport(ReasoningTransport):
     Standard-library HTTPS transport for Google Gemini generateContent REST API.
     Enforces secure credential handling, bounded timeouts, strict retry boundaries,
     and payload size limits with zero external network dependencies.
+
+    Timeouts: generateContent is non-streaming, so the provider sends no bytes until the whole
+    response is generated. The socket read timeout therefore bounds the full model latency, not
+    an idle gap. A live run with read_timeout=4.0 timed out at about 4.3 s with zero response
+    bytes (gate5b, 2026-12-23), so the defaults give the read 8 s inside a 9 s attempt and keep
+    the 11 s overall cap. Only pre-transmission failures are retried, so a read timeout ends the
+    request after one attempt.
     """
 
     def __init__(
@@ -132,8 +139,8 @@ class GeminiHttpTransport(ReasoningTransport):
         api_key: Optional[str] = None,
         model: Optional[str] = None,
         connect_timeout: float = 2.0,
-        read_timeout: float = 4.0,
-        attempt_timeout: float = 5.0,
+        read_timeout: float = 8.0,
+        attempt_timeout: float = 9.0,
         overall_timeout: float = 11.0,
         backoff_seconds: float = 1.0,
         max_attempts: int = 2,

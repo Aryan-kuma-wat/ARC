@@ -101,8 +101,8 @@ def run_gate5a_smoke_test():
         print("[FAIL] Authentication failed: Provider rejected credentials or key is missing.")
         print("[CATEGORY] AUTH_FAILURE")
         sys.exit(2)
-    except TransportTimeoutError:
-        print("[FAIL] Request timed out: Connect or read deadline exceeded.")
+    except TransportTimeoutError as exc:
+        print(f"[FAIL] Request timed out: {exc}")
         print("[CATEGORY] TIMEOUT")
         sys.exit(3)
     except TransportRateLimitError:

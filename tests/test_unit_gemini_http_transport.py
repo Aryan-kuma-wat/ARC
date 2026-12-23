@@ -518,3 +518,40 @@ class TestM9ResponseSchemaFormatting(unittest.TestCase):
         for bad in ("{}", ["a"], 5):
             with self.assertRaises(TransportError):
                 self.transport._format_gemini_request({"user_goal": "x", "response_schema": bad})
+
+
+class TestM9LiveTimeoutBudget(unittest.TestCase):
+    """
+    M9 gate5b fix: generateContent is non-streaming, so the socket read timeout bounds the whole
+    model latency. A 4 s read limit timed out live; defaults now give the read 8 s inside a 9 s
+    attempt while the 11 s overall cap and the no-retry-after-transmission rule stay unchanged.
+    """
+
+    def test_default_budget_and_ordering(self):
+        t = GeminiHttpTransport(api_key="k")
+        self.assertEqual((t.connect_timeout, t.read_timeout, t.attempt_timeout, t.overall_timeout),
+                         (2.0, 8.0, 9.0, 11.0))
+        self.assertLessEqual(t.read_timeout, t.attempt_timeout)
+        self.assertLessEqual(t.attempt_timeout, t.overall_timeout)
+        self.assertGreater(t.read_timeout, 4.3)  # the observed live latency must fit
+
+    def test_socket_read_timeout_uses_default_read_budget(self):
+        t = GeminiHttpTransport(api_key="k")
+        conn = MockHTTPSConnection("generativelanguage.googleapis.com", 443)
+        conn.response = MockHTTPResponse(200, _build_valid_gemini_response('{"status": "PROPOSED"}'))
+        with patch.object(t, "_create_connection", return_value=conn):
+            t.send({"instructions": "x", "user_goal": "y"})
+        read_timeout = conn.sock.settimeout.call_args[0][0]
+        self.assertGreater(read_timeout, 7.5)
+        self.assertLessEqual(read_timeout, 8.0)
+
+    def test_read_timeout_still_single_attempt_and_typed(self):
+        t = GeminiHttpTransport(api_key="k")
+        conn = MockHTTPSConnection("generativelanguage.googleapis.com", 443)
+        conn.response_error = socket.timeout("timed out")
+        with patch.object(t, "_create_connection", return_value=conn):
+            with self.assertRaises(TransportTimeoutError) as ctx:
+                t.send({"instructions": "x", "user_goal": "y"})
+        self.assertIn("Read timed out", str(ctx.exception))
+        self.assertEqual(len(conn.request_calls), 1)
+        self.assertEqual(t.get_last_telemetry()["attempts"], 1)

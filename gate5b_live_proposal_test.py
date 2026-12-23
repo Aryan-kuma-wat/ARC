@@ -105,8 +105,8 @@ def run_gate5b_live_proposal_test() -> None:
         print("[CATEGORY] AUTH_FAILURE")
         _display_telemetry(transport.get_last_telemetry())
         sys.exit(2)
-    except TransportTimeoutError:
-        print("[FAIL] Request timed out: Connect or read deadline exceeded.")
+    except TransportTimeoutError as exc:
+        print(f"[FAIL] Request timed out: {exc}")
         print("[CATEGORY] TIMEOUT")
         _display_telemetry(transport.get_last_telemetry())
         sys.exit(3)
