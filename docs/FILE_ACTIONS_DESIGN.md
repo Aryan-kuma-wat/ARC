@@ -36,7 +36,7 @@ revalidation -> Phase 2 -> observer -> verifier. There is no second route.
 - First start offers Documents, Downloads and Desktop together, once. **[D]** asked on 2026-12-24; this is the
   recommended option.
 - ARC cannot approve: a drive root, a network or device path, a link, or any folder that is, contains or is inside a
-  protected place (Windows, Program Files, ProgramData, AppData, ARC's own code and settings). The home folder contains
+  protected place (Windows, Program Files, ProgramData, AppData, ARC's own code, settings and Python). The home folder contains
   AppData, so it cannot be approved as a whole. This protects the list itself and ARC's code from ARC.
 - A missing or damaged list means no approved folders. Each saved folder gets the same checks again at every start. One
   that is missing (an unplugged drive), or now leads somewhere else, is left out and reported.
@@ -75,7 +75,7 @@ Out of scope: code already running as the user, or in ARC's Python process. It c
 | Overwrite, including a file that appears at the last moment | The operating system refuses atomically (`MoveFileExW` without replace, `mkdir`, exclusive create). ARC's own check only gives a better message |
 | Item swapped between the prompt and the action | Device, file id, size and time of the source, and device and id of the destination folder, are bound in Phase 1 and compared after the answer and again just before the call |
 | Approved plan mutated | Paths and identities are sealed and part of the M10 snapshot |
-| A file becomes runnable by renaming ("x.txt" to "x.exe") | The extension may change only to one ARC treats as a document (`SUPPORTED_FILE_EXTENSIONS`), and the prompt warns |
+| A file becomes runnable by renaming ("x.txt" to "x.exe") | The extension may change only to one ARC treats as a document (`SUPPORTED_FILE_EXTENSIONS`), and the prompt warns. The extension is read as Windows reads it, so ".exe" alone counts |
 | A copy loses the "downloaded from the internet" mark | `CopyFileExW` keeps it; a plain Python copy would not |
 | Moving an approved folder itself, or into itself | Refused |
 | The prompt misleads | It shows full real paths for both ends, escaped by `show_text`, built from the sealed fields |

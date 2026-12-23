@@ -58,6 +58,15 @@ def check_name(name: str) -> None:
         raise FileAccessError(f"'{name}' is a reserved device name on Windows.")
 
 
+def extension(path: str) -> str:
+    """
+    The file type as Windows reads it: everything from the last dot, lower-cased. os.path.splitext is not used
+    because it says that ".exe" and "..exe" have no extension, and Windows runs both as programs.
+    """
+    _, dot, ending = os.path.basename(path).rpartition(".")
+    return (dot + ending).lower() if dot else ""
+
+
 def split_path(ref: Any) -> Tuple[str, List[str]]:
     """Split typed text into (drive or root, names). The first item is empty for a relative path."""
     if not isinstance(ref, str) or not ref.strip():
@@ -132,8 +141,9 @@ def settings_dir() -> str:
 
 
 def default_protected_folders() -> Tuple[str, ...]:
-    """Windows, installed programs, application data, and ARC's own code and settings."""
-    places = [settings_dir(), os.path.dirname(os.path.abspath(__file__))]
+    """Windows, installed programs, application data, and ARC's own code, settings and Python."""
+    places = [settings_dir(), os.path.dirname(os.path.abspath(__file__)),
+              sys.prefix, sys.base_prefix, sys.exec_prefix]
     if getattr(sys, "frozen", False):
         places.append(os.path.dirname(os.path.abspath(sys.executable)))
     if IS_WINDOWS:

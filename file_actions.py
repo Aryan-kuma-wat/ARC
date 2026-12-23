@@ -178,7 +178,7 @@ class FileRenameAction(BaseFileAction):
         source = self.approved_folders.find_movable(self.parameters["source"])
         source_id, parent = identity(source), os.path.dirname(source)
         destination = new_path(parent, self.parameters["new_name"])
-        new_extension = os.path.splitext(destination)[1].lower()
+        new_extension = file_access.extension(destination)
         if source_id[0] == "file" and self.changes_extension(source, destination) \
                 and new_extension not in SUPPORTED_FILE_EXTENSIONS:
             raise FileAccessError(f"ARC does not change a file's type to '{new_extension or 'none'}'. "
@@ -187,7 +187,7 @@ class FileRenameAction(BaseFileAction):
 
     @staticmethod
     def changes_extension(source: str, destination: str) -> bool:
-        return os.path.splitext(source)[1].lower() != os.path.splitext(destination)[1].lower()
+        return file_access.extension(source) != file_access.extension(destination)
 
     def _apply(self) -> str:
         file_access.rename_no_replace(self.source_path, self.destination_path)

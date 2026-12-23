@@ -309,6 +309,26 @@ class TestPathsThatAreRefused(FileTestCase):
         with mock.patch("file_actions.identity", other_drive):
             self.assert_refused("move report.docx from Downloads to Documents", "another drive")
 
+    def test_name_that_starts_with_a_dot_is_a_type(self):
+        """Windows runs ".exe" as a program. os.path.splitext says the name has no extension at all."""
+        (self.docs / "payload").write_text("MZ")
+        (self.docs / ".env").write_text("x")
+        for source in ("payload", ".env", "notes.txt"):
+            for name in (".exe", ".bat", ".hta", ".LNK", "..exe", "a..exe"):
+                with self.subTest(source=source, name=name):
+                    self.assert_refused(f"rename {source} from Documents to {name}")
+        result = self.run_command("rename payload from Documents to cargo")
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+        self.assertNotIn("Warning", self.user.shown[-1])
+        result = self.run_command("rename cargo from Documents to cargo.txt")
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+        self.assertIn("Warning: This changes the file's type", self.user.shown[-1])
+
+    def test_extension_is_read_the_way_windows_reads_it(self):
+        for name, expected in ((".exe", ".exe"), ("..EXE", ".exe"), ("a.txt.js", ".js"), ("a", ""), ("a.TXT", ".txt")):
+            with self.subTest(name):
+                self.assertEqual(file_access.extension(os.path.join("folder.d", name)), expected)
+
 
 class TestNothingIsReplaced(FileTestCase):
     def test_existing_destination_is_refused_before_asking(self):
@@ -666,6 +686,17 @@ class TestApprovedFolderList(FileTestCase):
         for place in places:
             with self.subTest(str(place)), self.assertRaises(FileAccessError):
                 approved.check_new(str(place))
+
+    def test_folder_with_the_python_that_runs_arc_is_protected(self):
+        python = self.outside / "Python312"
+        (python / "Lib").mkdir(parents=True)
+        for name in ("prefix", "base_prefix", "exec_prefix"):
+            with mock.patch.object(file_access.sys, name, str(python)):
+                approved = ApprovedFolders()
+                for place in (python, python / "Lib", self.outside):
+                    with self.subTest(name=name, place=place.name), self.assertRaises(FileAccessError) as refused:
+                        approved.check_new(str(place))
+                    self.assertIn("protected folder", str(refused.exception))
 
     def test_damaged_file_means_no_folder(self):
         self.store.parent.mkdir()
