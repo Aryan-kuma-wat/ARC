@@ -8,7 +8,8 @@ A command-driven desktop automation system.
 import json
 import sys
 from arc_engine import ArcEngine
-from permission import ConsoleApprover
+from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
+from permission import ApprovalDecision, ConsoleApprover, PermissionRequest, PlanStep, show_text
 from trace_report import render_traces, traces_to_export
 
 TRACE_COMMANDS = ("trace", "trace json")
@@ -43,6 +44,72 @@ def format_trace_output(traces, as_json=False):
     return render_traces(traces)
 
 
+FOLDERS_HELP = (
+    "ARC can create, move, rename and copy files only inside these folders. It still asks before every change.\n"
+    "  folders add <full path>\n"
+    "  folders remove <full path>"
+)
+_ALLOW_FOLDER = "Allow file changes inside this folder, from now on"
+
+
+def handle_folders_command(command, approved, approver):
+    """
+    "folders", "folders add <path>" and "folders remove <path>" (M11). Returns the reply, or None if ``command``
+    is something else. Handled here, before the engine, so that no plan and no model output can change the list.
+    Adding asks the person at the terminal; without a terminal nothing is added.
+    """
+    words = command.strip().split(None, 2)
+    if not words or words[0].lower() != "folders":
+        return None
+    verb = words[1].lower() if len(words) > 1 else ""
+    path = words[2].strip().strip('"') if len(words) > 2 else ""
+    try:
+        if verb == "add" and path:
+            real = approved.check_new(path)
+            step = PlanStep(_ALLOW_FOLDER, (("Folder", real),))
+            if approver.decide(PermissionRequest(command, (step,))) is not ApprovalDecision.APPROVED:
+                return "Not added: you did not approve it."
+            if approved.check_new(path) != real:
+                return "Not added: the folder changed while ARC waited for your answer."
+            return f"Added {show_text(approved.add(real))}."
+        if verb == "remove" and path:
+            return f"Removed {show_text(approved.remove(path))}."
+    except (FileAccessError, ValueError) as exc:
+        return f"Not changed: {exc}"
+    listed = "\n".join(f"  {show_text(f)}" for f in approved.folders) or "  (none)"
+    problem = f"\n{approved.load_error}" if approved.load_error else ""
+    return f"Approved folders:\n{listed}{problem}\n{FOLDERS_HELP}"
+
+
+def offer_default_folders(approved, approver, suggestions=None):
+    """First start only: offer Documents, Downloads and Desktop together. A no is remembered."""
+    if approved.is_set_up:
+        return
+    found = []
+    for path in default_folder_suggestions() if suggestions is None else suggestions:
+        try:
+            found.append(approved.check_new(path))
+        except FileAccessError:
+            continue  # not there, or not allowed on this computer
+    if not found:
+        return
+    steps = tuple(PlanStep(_ALLOW_FOLDER, (("Folder", f),)) for f in found)
+    decision = approver.decide(PermissionRequest("first start: folders ARC may change files in", steps))
+    if decision is ApprovalDecision.NO_USER:
+        return  # nobody was asked, so ask next time
+    try:
+        if decision is ApprovalDecision.APPROVED:
+            for folder in found:
+                approved.add(folder)
+            print("Saved.", end=" ")
+        else:
+            approved.save()
+            print("No folder is approved.", end=" ")
+        print("Type 'folders' to change this at any time.\n")
+    except FileAccessError as exc:
+        print(f"{exc}\n")
+
+
 def main():
     """Main terminal interface for ARC"""
     raw_args = sys.argv[1:]
@@ -51,13 +118,18 @@ def main():
     trace_json = "--trace-json" in raw_args
     cmd_args = [arg for arg in raw_args if arg not in ("--live", "--trace", "--trace-json")]
 
-    engine = ArcEngine(live=live, plan_approver=ConsoleApprover())
+    approver = ConsoleApprover()
+    approved_folders = ApprovedFolders.load()
+    engine = ArcEngine(live=live, plan_approver=approver, allow_files=True, approved_folders=approved_folders)
     engine.state = ArcEngine.STATE_ACTIVE
 
     # One command given as arguments. It still asks for approval, so without a terminal nothing runs (M10).
     if cmd_args:
         command = " ".join(cmd_args).strip()
-        if command:
+        folders_reply = handle_folders_command(command, approved_folders, approver)
+        if folders_reply is not None:
+            print(folders_reply)
+        elif command:
             if live:
                 print(LIVE_DISCLOSURE)
             before = _trace_ids(engine)
@@ -82,6 +154,9 @@ def main():
     print("ARC is ready. Type commands or 'exit' to quit.")
     print("Type 'trace' to see what the last command did, or 'trace json' to export it.")
     print()
+    if approved_folders.load_error:
+        print(approved_folders.load_error + "\n")
+    offer_default_folders(approved_folders, approver)
     last_traces = []
     
     while True:
@@ -97,6 +172,11 @@ def main():
             if normalized in TRACE_COMMANDS:
                 print(format_trace_output(last_traces, as_json=normalized == "trace json"))
                 print()
+                continue
+
+            folders_reply = handle_folders_command(command, approved_folders, approver)
+            if folders_reply is not None:
+                print(folders_reply + "\n")
                 continue
 
             # Process command

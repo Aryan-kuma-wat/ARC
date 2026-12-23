@@ -4,6 +4,7 @@ from actions import Action
 from action_registry import ActionRegistry
 from window_resolver import IWindowResolver
 from app_resolver import AppResolver
+from file_access import ApprovedFolders
 from file_resolver import FileResolver
 from web_resolver import WebResolver
 from app_closer import AppCloser
@@ -22,6 +23,7 @@ class Planner:
         executor: Optional[Executor] = None,
         app_closer: Optional[AppCloser] = None,
         window_resolver: Optional[IWindowResolver] = None,
+        approved_folders: Optional[ApprovedFolders] = None,
     ):
         self.app_resolver = app_resolver or AppResolver()
         self.file_resolver = file_resolver or FileResolver()
@@ -30,6 +32,7 @@ class Planner:
         self.executor = executor
         self.app_closer = app_closer
         self.window_resolver = window_resolver
+        self.approved_folders = approved_folders if approved_folders is not None else ApprovedFolders()
 
     def create_plan(self, intent: Union[Intent, List[Intent]]) -> Plan:
         """
@@ -85,6 +88,7 @@ class Planner:
                 app_closer=self.app_closer,
                 executor=self.executor,
                 window_resolver=self.window_resolver,
+                approved_folders=self.approved_folders,
             )
             if not mapped_actions and g_upper not in {"ACTIVATE", "EXIT"}:
                 plan.is_valid = False

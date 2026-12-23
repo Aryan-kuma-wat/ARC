@@ -15,6 +15,8 @@ from actions import (
     validate_app_close_target, validate_window_close_target,
 )
 from window_resolver import IWindowResolver
+from file_actions import FileCopyAction, FileMoveAction, FileRenameAction, FolderCreateAction
+from file_access import ApprovedFolders
 from app_resolver import AppResolver
 from file_resolver import FileResolver
 from web_resolver import WebResolver
@@ -33,6 +35,7 @@ class ActionRegistry:
         "close",
         "move",
         "resize",
+        "files",
     })
 
     RESERVED_CLOSE_ALIASES = frozenset({
@@ -71,6 +74,11 @@ class ActionRegistry:
         "CLOSE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowClose"}),
         "MOVE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowMove"}),
         "RESIZE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowResize"}),
+        # M11. Deliberately not in PLANNER_GOAL_SPECS: the model cannot propose a change to the user's files.
+        "CREATE_FOLDER": MappingProxyType({"classification": "supported", "action": "FolderCreate"}),
+        "MOVE_FILE": MappingProxyType({"classification": "supported", "action": "FileMove"}),
+        "COPY_FILE": MappingProxyType({"classification": "supported", "action": "FileCopy"}),
+        "RENAME_FILE": MappingProxyType({"classification": "supported", "action": "FileRename"}),
         "ACTIVATE": MappingProxyType({"classification": "system", "action": None}),
         "EXIT": MappingProxyType({"classification": "system", "action": None}),
         "SAVE_FILE": MappingProxyType({"classification": "unsupported_recognized", "action": None}),
@@ -267,6 +275,22 @@ class ActionRegistry:
             is_protected=True,
             aliases=("WindowResizeAction",),
         ))
+
+        for name, action_class, params in (
+            ("FolderCreate", FolderCreateAction, ("path",)),
+            ("FileMove", FileMoveAction, ("source", "destination_folder")),
+            ("FileCopy", FileCopyAction, ("source", "destination_folder")),
+            ("FileRename", FileRenameAction, ("source", "new_name")),
+        ):
+            self.register_action(ActionSpec(
+                name=name,
+                action_class=action_class,
+                param_schema={p: str for p in params},
+                risk_level=RiskLevel.MEDIUM,
+                required_permission="files",
+                is_destructive=False,  # nothing is deleted or replaced
+                is_protected=True,
+            ))
 
     def register_action(self, spec: ActionSpec):
         """
@@ -632,6 +656,7 @@ class ActionRegistry:
         app_closer: Optional[AppCloser] = None,
         executor: Optional[Executor] = None,
         window_resolver: Optional[IWindowResolver] = None,
+        approved_folders: Optional[ApprovedFolders] = None,
     ) -> List[Action]:
         """
         Instantiate concrete Action instances from structured Intent using registered specs.
@@ -684,6 +709,16 @@ class ActionRegistry:
 
         elif goal == "CLOSE_TAB":
             return []
+
+        elif goal == "CREATE_FOLDER":
+            return [FolderCreateAction(entities.get("path") or "", approved_folders)]
+
+        elif goal in ("MOVE_FILE", "COPY_FILE"):
+            transfer = FileMoveAction if goal == "MOVE_FILE" else FileCopyAction
+            return [transfer(entities.get("source") or "", entities.get("destination_folder") or "", approved_folders)]
+
+        elif goal == "RENAME_FILE":
+            return [FileRenameAction(entities.get("source") or "", entities.get("new_name") or "", approved_folders)]
 
         elif goal == "OPEN_TARGET":
             target = entities.get("target") or ""

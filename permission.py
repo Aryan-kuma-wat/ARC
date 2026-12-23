@@ -31,6 +31,8 @@ from actions import (
     WebOpenAction, WindowMoveAction, WindowResizeAction,
 )
 
+from file_actions import FileCopyAction, FileMoveAction, FileRenameAction, FolderCreateAction
+
 MAX_VALUE_CHARS = 2000
 
 DENIED_MESSAGE = "Not run: you did not approve the plan. Nothing was changed."
@@ -159,6 +161,15 @@ def describe_action(action: Any) -> PlanStep:
     if isinstance(action, FileOpenAction):
         path = action.resolved_path
         return PlanStep("Open folder" if os.path.isdir(path) else "Open file", (("Path", path),))
+    if isinstance(action, FolderCreateAction):
+        return PlanStep("Create folder", (("Folder", action.destination_path),))
+    if isinstance(action, (FileMoveAction, FileCopyAction, FileRenameAction)):
+        verb = {FileMoveAction: "Move", FileCopyAction: "Copy", FileRenameAction: "Rename"}[type(action)]
+        is_file = action._source_identity[0] == "file"
+        retyped = is_file and FileRenameAction.changes_extension(action.source_path, action.destination_path)
+        return PlanStep(f"{verb} {'file' if is_file else 'folder and everything in it'}",
+                        (("From", action.source_path), ("To", action.destination_path)),
+                        "This changes the file's type, so it may open in another app." if retyped else None)
     if isinstance(action, WebOpenAction):
         return PlanStep("Open website", (("Site", _site(action.url)), ("Address", action.url),
                                          ("Browser", action.browser_path)))

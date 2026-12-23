@@ -13,6 +13,8 @@ from typing import Optional, Tuple, List, Dict, Any
 
 from intent_parser import IntentParser
 from app_resolver import AppResolver
+from file_access import ApprovedFolders
+from file_command_parser import FILE_GOALS
 from file_resolver import FileResolver
 from web_resolver import WebResolver
 from executor import Executor
@@ -139,6 +141,8 @@ class ArcEngine:
         allow_resize: Optional[bool] = None,
         controller_mode: Optional[bool] = None,
         plan_approver: Optional[PlanApprover] = None,
+        allow_files: Optional[bool] = None,
+        approved_folders: Optional[ApprovedFolders] = None,
     ):
         self.state = self.STATE_INACTIVE
         self.live = live
@@ -146,6 +150,8 @@ class ArcEngine:
         self.app_resolver = AppResolver()
         self.file_resolver = FileResolver()
         self.web_resolver = WebResolver()
+        # M11: empty unless the caller passes the user's list. Commands and model output cannot change it.
+        self.approved_folders = approved_folders if approved_folders is not None else ApprovedFolders()
         self.executor = executor or Executor()
         self.app_closer = app_closer or AppCloser()
 
@@ -182,6 +188,7 @@ class ArcEngine:
             executor=self.executor,
             app_closer=self.app_closer,
             window_resolver=self.window_resolver,
+            approved_folders=self.approved_folders,
         )
         # CONTROLLER MODE DETECTION (SAFETY FREEZE): Single authoritative state on ExecutionEngine
         env_freeze = os.environ.get('ANTIGRAVITY_AGENT') is not None
@@ -200,6 +207,8 @@ class ArcEngine:
             allow_resize=allow_resize,
             controller_mode=init_controller_mode,
             plan_approver=plan_approver,
+            allow_files=allow_files,
+            approved_folders=self.approved_folders,
         )
         self.context_store = ContextStore()
         self.context_resolver = ContextResolver()
@@ -467,6 +476,7 @@ class ArcEngine:
         | _AUTHORIZED_CLOSE_GOALS
         | _AUTHORIZED_WINDOW_GOALS
         | _AUTHORIZED_SYSTEM_GOALS
+        | FILE_GOALS
     )
 
     def _validate_intents_supported(self, intents: List[Any]) -> Tuple[bool, Optional[str]]:
@@ -2382,6 +2392,11 @@ class ArcEngine:
 
         if self._is_negated_command(action_cmd):
             return False, "Negated commands are not supported. ARC will not perform negated actions."
+
+        # M11: changes to the user's files come only from words the user typed, never from the model.
+        if any(str(getattr(p, "goal", "")).strip().upper() in FILE_GOALS for p in proposal.proposed_intents):
+            return False, ("Type file changes directly, for example 'move report.docx from Downloads to Documents'. "
+                           "ARC does not take them from the language model.")
 
         cmd_clean = action_cmd.strip().lower()
 
