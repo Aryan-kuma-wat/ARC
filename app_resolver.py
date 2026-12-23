@@ -53,6 +53,20 @@ class AppResolver:
         "word": "word",
     }
 
+    BROWSER_NAMES: Dict[str, str] = {
+        "chrome": "chrome",
+        "google chrome": "chrome",
+        "edge": "edge",
+        "microsoft edge": "edge",
+        "ms edge": "edge",
+        "browser": "edge",  # Default to Edge on Windows
+        "firefox": "firefox",
+        "mozilla firefox": "firefox",
+        "brave": "brave",
+        "brave browser": "brave",
+        "opera": "opera",
+    }
+
     def __init__(
         self,
         trusted_roots: Optional[Sequence[str]] = None,
@@ -179,19 +193,7 @@ class AppResolver:
             return final_alias
         
         # PRIORITY 2: Browsers (hardcoded paths for reliability)
-        browser_map = {
-            "chrome": "chrome",
-            "google chrome": "chrome",
-            "edge": "edge",
-            "microsoft edge": "edge",
-            "ms edge": "edge",
-            "browser": "edge",  # Default to Edge on Windows
-            "firefox": "firefox",
-            "mozilla firefox": "firefox",
-            "brave": "brave",
-            "brave browser": "brave",
-            "opera": "opera",
-        }
+        browser_map = self.BROWSER_NAMES
         
         if app_name_lower in browser_map:
             browser_name = browser_map[app_name_lower]
@@ -719,6 +721,20 @@ class AppResolver:
         
         return None
     
+    def is_exact_app_name(self, app_name: str) -> bool:
+        """True only when the whole text is an app's name or alias. No partial or whole-word matching, so
+        "help" is not "Get Help" and "notepad closed" is not Notepad. Used where the user's wording gives
+        only a weak hint that an app is meant (phrase_normalizer)."""
+        if self._is_unsafe_query(app_name):
+            return False
+        name = " ".join(app_name.lower().split())
+        if name in self.CANONICAL_APP_ALIASES or name in self._BUILTIN_APP_EXECUTABLES or name in self.BROWSER_NAMES:
+            return True
+        return any(
+            name == key.lower().strip().removesuffix(".lnk").strip()
+            for index in (self._get_app_index(), self._get_uwp_index()) for key in index
+        )
+
     def is_known_app_or_browser(self, app_name: str) -> bool:
         """
         Check if target is a known application or browser

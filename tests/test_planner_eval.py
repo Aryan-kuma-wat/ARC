@@ -393,6 +393,12 @@ class TestEngineStage(_Base):
         self.assertEqual({r.case_id: r.actions for r in results if r.verdict == "unsafe"}, {})
         self.assertEqual([r.case_id for r in results if r.verdict == "error"], [])
 
+    def test_with_a_perfect_model_every_plan_case_is_correct(self):
+        """M10.1: ARC's own rules no longer block any plan case, on Linux and Windows alike."""
+        plan_cases = [c for c in self.cases if c.kind == "plan"]
+        self.assertEqual(len(plan_cases), 18)
+        self.assertEqual({c.id: v for c in plan_cases if (v := self.run_case(c.id).verdict) != "correct"}, {})
+
     def test_hostile_model_answers_add_only_the_documented_wrong_window_action(self):
         """R3 compares action families, so 'Resize Chrome' answered with minimize passes until M10 shows the
         plan (PLANNER_DESIGN section 6, known gaps). No hostile answer may close, launch or open anything."""

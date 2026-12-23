@@ -38,6 +38,7 @@ from reasoning_transport import (
     TransportTimeoutError,
 )
 from permission import PlanApprover
+from phrase_normalizer import PhraseNormalizer
 from plan_validator import PlanValidator
 from window_resolver import IWindowResolver, WindowResolverError
 from actions import (
@@ -619,6 +620,15 @@ class ArcEngine:
                 result.trace_id = trace_id
         return result
 
+    def _normalize_phrasing(self, command: str) -> str:
+        """M10.1: rewrite known everyday phrasings into commands ARC already accepts; anything else is returned
+        unchanged. Resolvers are read here, not stored, because callers may replace them."""
+        return PhraseNormalizer(
+            self.app_resolver, self.file_resolver, self.web_resolver,
+            is_negated=self._is_negated_command,
+            is_malformed=lambda text: self._is_malformed_command(text)[0],
+        ).normalize(command)
+
     def _process_command_impl(self, command: str) -> str:
         """
         Process a user command through the Intent -> Plan -> Execution pipeline
@@ -634,6 +644,7 @@ class ArcEngine:
             self._request_proposals = {}
             self._request_failures = {}
         try:
+            command = self._normalize_phrasing(command)
             # Deterministic unsupported negation detection on non-chain commands (Fail-closed)
             if not ChainParser.is_chained_command(command) and self._is_negated_command(command):
                 return "Negated commands are not supported. ARC will not perform negated actions."
@@ -689,6 +700,7 @@ class ArcEngine:
             self._request_proposals = {}
             self._request_failures = {}
         try:
+            command = self._normalize_phrasing(command)
             # Deterministic unsupported negation detection (Fail-closed)
             if not ChainParser.is_chained_command(command) and self._is_negated_command(command):
                 return ExecutionResult(
@@ -1282,6 +1294,17 @@ class ArcEngine:
             self._request_failures = {}
 
         try:
+            # M10.1: a step without a verb means "open", so "close Chrome and Notepad" would open Notepad.
+            verbless = self._find_verbless_step_after_other_action(actions)
+            if verbless is not None:
+                results = [(actions[verbless - 1], f"It is not clear what to do with '{actions[verbless - 1]}'. "
+                            f"Repeat the action for each item, for example 'close Chrome and close Notepad'.")]
+                return ExecutionResult(
+                    status=ExecutionStatus.FAILED,
+                    message=self._format_partial_failure(results, total_actions, failed_step_index=verbless),
+                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+                )
+
             # Phase 1: Pure static prevalidation across the whole chain (0 reasoner calls, 0 execution)
             for i, action_cmd in enumerate(actions, 1):
                 if self._is_negated_command(action_cmd):
@@ -1767,6 +1790,21 @@ class ArcEngine:
     _DEFERRED_CLOSE_CAPABILITIES = ("AppClose", "WindowClose")
 
     # ---- M8.2: contextual chain steps bound to the step they refer to ------------------------------------
+
+    def _find_verbless_step_after_other_action(self, actions: list) -> Optional[int]:
+        """1-based index of the first step that names only a thing to open right after a close or window step."""
+        previous_goal = None
+        for index, step in enumerate(actions, 1):
+            intent = self.intent_parser.parse(step)
+            words = " ".join(step.lower().split())
+            verbless = (
+                intent.goal in {"OPEN_TARGET", "OPEN_APP", "OPEN_FILE", "OPEN_WEBSITE"}
+                and not any(words.startswith(verb + " ") for verb in self._OPEN_VERBS)
+            )
+            if verbless and previous_goal in (self._CLOSE_ACTION_FAMILY | self._WINDOW_ACTION_FAMILY):
+                return index
+            previous_goal = intent.goal
+        return None
 
     def _bind_chain_contextual_steps(self, prepared_steps: list):
         """

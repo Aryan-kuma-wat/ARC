@@ -167,6 +167,49 @@ The report also gives per-category tables, p50 and p95 latency, and tokens per c
   After that it is relaxed for unknown verbs, limited to non-destructive goals.
 - **M9.2 (W5):** eval set, harness, recordings and replay test. Run the gate and decide on the provider.
 
+## 11. Everyday phrasings (M10.1)
+
+Goal: accept more ordinary wording without ever acting on a wrong target.
+
+**Approach.** `phrase_normalizer.py` rewrites a closed set of phrasings into commands ARC already accepts, before the
+malformed-command checks and the parser. "I need notepad" becomes "open notepad". It is deterministic: no model call,
+works offline, and a wrong or hostile model answer cannot affect it. Everything downstream (parser, R1 to R8, chain
+authorization, Phase 1 and 2, the prompt) runs unchanged on the rewritten command.
+
+**Why the unknown-verb check is not simply switched off.** R3 is the only thing that stops "uninstall Chrome" answered
+with "open Chrome": the target is right and the goal is non-destructive, so R4 and R6 both pass, and the prompt is not a
+reason to accept a plan that does not match the request. So the check is relaxed by vocabulary, not by trusting the model:
+request wording ARC knows ("I need", "could you open", "bring ... to the front") is accepted; any other verb is still
+rejected.
+
+**The rule that keeps it safe.** Every word must be accounted for. Outside the target, only listed request words may
+appear, and the target must be the user's own words and name something real: an exact app name, a known site, or an
+existing file or folder. A leftover word ("I need notepad **closed**") makes the target unresolvable, so the text is left
+unchanged and gets the same answer as before.
+
+| Phrasing | Cases | What changes | What still protects it |
+|---|---|---|---|
+| "I need A and the B open", "bring A to the front" | wf01_p3, wf03_p2 | Request words are rewritten to `open` or `focus` | Exact app names only (no partial match) after "I need"; window checks for focus |
+| "work setup please: A, then B" | wf07_p3 | A fixed "work setup:" label is dropped | Every item must resolve, or nothing is rewritten |
+| "open A, B and C" | wf07_p1, wf07_p2 | Comma lists of things to open | All items open something real, at most 5, last one joined by "and" or "then". Any other verb, or an unknown item, leaves the whole command malformed |
+| "resume.pdf in Documents" | wf04 (3) | Rewritten to `~/Documents/resume.pdf` | Only `FileResolver.common_dirs`, a single file name, and it must exist there. No search, no new roots (M11 owns roots) |
+| "take me to the GitHub website" | wf05_p3 | Rewritten to the site's address | Only `WebResolver`'s known names or a full domain |
+| "launch A and close it again" | wf02_p3 | "again" after "it" is dropped, only after an earlier step | M8.2 still binds "it" to the launched window |
+| "open my Documents folder please" | rejected since M9.2.1 | Politeness words are dropped | The folder is named exactly |
+
+Politeness ("could you ... please") may also surround the focus, minimize and maximize commands ARC already has.
+"resume.pdf in Documents and Downloads" is left alone: it could mean two places to look or a folder to open.
+
+**Closes are never rewritten**, except "close it again" above. "Could you close Chrome" stays rejected.
+
+**Wrong action fixed here.** "Close Chrome and Notepad" used to close Chrome and then *open* Notepad, because a step
+without a verb means "open". The same happened after focus, minimize and the other window verbs. Such a chain is now
+rejected before anything runs.
+
+**Limits.** Only the listed English wording is covered. The permission prompt and the trace show the rewritten command,
+not the sentence as typed. File names in the rewritten command cannot contain characters such as `;`, quotes or
+brackets.
+
 ## Owner decisions
 
 1. **Decided 2026-12-17 by the owner:** keep Gemini 3.5 Flash-Lite for M9. Switch to Claude Haiku 5.5 only if the
