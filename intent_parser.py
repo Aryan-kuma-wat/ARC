@@ -476,14 +476,10 @@ class IntentParser:
                             required_actions=["web_open"],
                             raw_command=raw_cmd
                         )
-                    else:
-                        # Right part is an application (e.g. "word", "notepad")
-                        # E.g., "open new file in word"
-                        is_creation = any(term in left_part for term in ["new file", "new document", "create file"])
-                        goal_type = self.INTENT_CREATE_NEW_FILE if is_creation else self.INTENT_OPEN_TARGET
-                        
+                    if any(term in left_part for term in ["new file", "new document", "create file"]):
+                        # Right part is an application, e.g. "open new file in word"
                         return Intent(
-                            goal=goal_type,
+                            goal=self.INTENT_CREATE_NEW_FILE,
                             entities={
                                 "item": left_part,
                                 "target_app": right_part,
@@ -491,9 +487,11 @@ class IntentParser:
                             },
                             constraints={"browser_target": False},
                             context={"app": right_part},
-                            required_actions=["create_file_prepare"] if is_creation else ["app_launch"],
+                            required_actions=["create_file_prepare"],
                             raw_command=raw_cmd
                         )
+                    # M9.2.1: ARC cannot open a file inside a named folder or app yet. Keep the whole
+                    # phrase as the target so it is rejected, never open only Y and drop X.
                 
                 return self._classify_target_intent(target, raw_cmd)
 

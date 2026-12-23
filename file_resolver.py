@@ -4,6 +4,7 @@ Resolves file and folder references to actual paths
 """
 
 import os
+import re
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
@@ -11,6 +12,11 @@ from typing import List, Optional, Set, Tuple
 class FileResolver:
     """Resolve file and folder references to actual paths"""
     
+    # An optional article, the directory name, and an optional word for "folder" on either side.
+    _COMMON_DIR_REF = re.compile(
+        r"(?:(?:the|my)\s+)?(?:(?:folder|directory)\s+)?(\w+)(?:\s+(?:folder|directory|dir))?"
+    )
+
     def __init__(self, user_home: Optional[str] = None, search_roots: Optional[List[str]] = None):
         self.user_home = os.path.abspath(user_home) if user_home else str(Path.home())
         
@@ -74,19 +80,14 @@ class FileResolver:
         return None
     
     def _resolve_common_dir(self, path_ref: str) -> Optional[str]:
-        """Resolve common directory keywords"""
-        path_lower = path_ref.lower()
-        
-        # Direct keyword match
-        if path_lower in self.common_dirs:
-            return self.common_dirs[path_lower]
-        
-        # Partial match (e.g., "the desktop", "my downloads")
-        for keyword, dir_path in self.common_dirs.items():
-            if keyword in path_lower:
-                return dir_path
-        
-        return None
+        """
+        Resolve a reference that names a common directory and nothing else: "documents", "my downloads",
+        "the pictures folder". A longer reference that merely contains such a name ("Documents/resume.pdf",
+        "homework.docx", "create a folder in documents") is about something else, so it is left to the
+        other strategies instead of opening the whole directory.
+        """
+        match = self._COMMON_DIR_REF.fullmatch(path_ref.strip().lower())
+        return self.common_dirs.get(match.group(1)) if match else None
     
     def _resolve_absolute(self, path_ref: str) -> Optional[str]:
         """Resolve absolute paths"""

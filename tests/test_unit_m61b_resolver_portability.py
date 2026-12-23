@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 from action_registry import ActionRegistry
 from actions import FileOpenAction, WebOpenAction
 from app_resolver import AppResolver
+from arc_engine import ArcEngine
 from executor import Executor
 from file_resolver import FileResolver
 from models import Intent
@@ -386,6 +387,96 @@ class TestWebResolverPortabilityAndUrls(unittest.TestCase):
                 valid, msg = action.validate()
                 self.assertFalse(valid)
                 self.assertIn("Could not resolve destination", msg)
+
+
+class TestCommonDirectoryReferences(unittest.TestCase):
+    """M9.2.1: a reference that merely contains "documents", "home", ... must not open that whole folder."""
+
+    COMMON = ("Desktop", "Downloads", "Documents", "Pictures", "Videos", "Music")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+        for name in self.COMMON:
+            os.makedirs(os.path.join(self.home, name))
+        self.resume = self._file("Documents", "resume.pdf")
+        self.report = self._file("Downloads", "report.docx")
+        self.word = self._file("WINWORD.EXE")
+        self.resolver = FileResolver(user_home=self.home)
+
+    def _file(self, *parts):
+        path = os.path.join(self.home, *parts)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("x")
+        return path
+
+    def _command(self, command):
+        """Run a command through the engine; return the paths it tried to open. No app may launch."""
+        executor = MagicMock(spec=Executor)
+        executor.prevalidate_launch_path.side_effect = Executor(trusted_roots=(self.home,)).prevalidate_launch_path
+        executor.execute_file.return_value = (True, "opened")
+        engine = ArcEngine(executor=executor)
+        engine.file_resolver = engine.planner.file_resolver = self.resolver
+        engine.app_resolver = engine.planner.app_resolver = AppResolver(
+            trusted_roots=(self.home,), app_index={"word": self.word}, uwp_index={}, enable_execution_alias=False
+        )
+        engine.execution_engine.observer.capture_pre_execution_snapshot = lambda _expected: {}
+        engine.execution_engine.observer.observe_state = lambda _expected: {}
+        engine.state = engine.STATE_ACTIVE
+        engine.process_command(command)
+        executor.execute_app.assert_not_called()
+        return [c.args[0] for c in executor.execute_file.call_args_list]
+
+    def test_plain_folder_names_still_resolve(self):
+        for name in self.COMMON:
+            low = name.lower()
+            for ref in (low, name, f"my {low}", f"the {low}", f"{low} folder", f"my {low} folder",
+                        f"the {low} directory", f"folder {low}"):
+                with self.subTest(ref=ref):
+                    self.assertEqual(self.resolver.resolve(ref), os.path.join(self.home, name))
+        self.assertEqual(self.resolver.resolve("my home folder"), self.home)
+
+    def test_paths_inside_a_common_folder_resolve_to_the_file(self):
+        for ref in (self.resume, os.path.join("Documents", "resume.pdf"), os.path.join("~", "Documents", "resume.pdf")):
+            with self.subTest(ref=ref):
+                self.assertEqual(os.path.normpath(self.resolver.resolve(ref)), self.resume)
+
+    def test_missing_full_path_is_not_replaced_by_the_folder(self):
+        for ref in (os.path.join(self.home, "Documents", "missing.xlsx"), r"C:\Users\nobody\Documents\budget.xlsx",
+                    os.path.join("Downloads", "missing.docx")):
+            with self.subTest(ref=ref):
+                self.assertIsNone(self.resolver.resolve(ref))
+                valid, _ = FileOpenAction(ref, file_resolver=self.resolver, executor=MagicMock(spec=Executor)).validate()
+                self.assertFalse(valid)
+
+    def test_names_that_contain_a_folder_word_do_not_resolve_to_the_folder(self):
+        for ref in ("homework.docx", "musical.txt", "documents-old", "my downloads list.txt", "resume.pdf in documents",
+                    "create a folder called reports in documents", "report.docx from my downloads"):
+            with self.subTest(ref=ref):
+                self.assertIsNone(self.resolver.resolve(ref))
+        homework = self._file("homework.docx")
+        self.assertEqual(self.resolver.resolve("homework.docx"), homework)
+
+    def test_engine_does_not_open_the_folder_for_other_requests(self):
+        for command in ("Open my resume.pdf in Documents", "Create a folder called Reports in Documents",
+                        "make a new Reports folder inside Documents",
+                        "put report.docx from my Downloads into Documents/Reports",
+                        "open the resume.pdf file from my Documents folder", "open notepad in documents"):
+            with self.subTest(command=command):
+                self.assertEqual(self._command(command), [])
+
+    def test_open_x_in_app_does_not_launch_the_app_without_the_file(self):
+        self.assertIsNotNone(AppResolver(trusted_roots=(self.home,), app_index={"word": self.word}, uwp_index={},
+                                         enable_execution_alias=False).resolve("word"))
+        for command in ("open report.docx in word", "open resume in word"):
+            with self.subTest(command=command):
+                self.assertEqual(self._command(command), [])
+
+    def test_engine_still_opens_a_plainly_named_folder(self):
+        for command in ("Open Documents", "open my documents folder"):
+            with self.subTest(command=command):
+                self.assertEqual(self._command(command), [os.path.realpath(os.path.join(self.home, "Documents"))])
 
 
 if __name__ == "__main__":
