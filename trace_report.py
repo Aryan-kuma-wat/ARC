@@ -50,7 +50,9 @@ def status_label(status: Any) -> str:
 
 
 # Categories the engine only uses for a plan's first step BEFORE any dispatch (Phase 1 / revalidation).
-_PRE_DISPATCH_CATEGORIES = (FailureCategory.ACTION_VALIDATION_FAILED, FailureCategory.SAFETY_BLOCKED)
+_PRE_DISPATCH_CATEGORIES = (
+    FailureCategory.ACTION_VALIDATION_FAILED, FailureCategory.SAFETY_BLOCKED, FailureCategory.PERMISSION_DENIED,
+)
 
 
 def _clean(value: Any) -> str:

@@ -241,7 +241,16 @@ class WebResolver:
         """Validate strict HTTP/HTTPS URL constraints."""
         if not candidate or any(ord(c) < 32 or ord(c) == 127 or c.isspace() for c in candidate):
             return False
-        parsed = urllib.parse.urlparse(candidate)
+        if "\\" in candidate:
+            # Browsers read a backslash as '/', urllib does not: evil.example\@google.com has two hosts.
+            return False
+        try:
+            parsed = urllib.parse.urlparse(candidate)
+        except ValueError:
+            return False
+        if "@" in parsed.netloc or "%" in parsed.netloc:
+            # user:pass@ only disguises the host, and browsers decode %-escapes in it.
+            return False
         if parsed.scheme.lower() not in ("http", "https"):
             return False
         if not parsed.netloc or not parsed.hostname:

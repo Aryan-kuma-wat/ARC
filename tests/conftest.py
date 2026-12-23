@@ -17,6 +17,7 @@ from actions import WindowCloseAction
 from close_authorization import is_development_freeze_active
 import execution_engine as execution_engine_mod
 from execution_engine import ExecutionEngine
+from permission import ApprovalDecision, PlanApprover
 from window_resolver import MockWindowResolver
 from windows_resolver import WindowsApiResolver
 
@@ -74,6 +75,28 @@ def legacy_mock_authorize(engine: ExecutionEngine, action, orig_is_action_author
         return True, f"Action '{action_name}' authorized by test-only legacy mock adapter."
 
     return allowed, msg
+
+
+# Files that test the permission prompt itself run against the production default (deny).
+PERMISSION_PROMPT_TEST_FILES = frozenset({"test_permission_prompt.py"})
+
+
+class ApproveEveryPlan(PlanApprover):
+    """Test-only stand-in for a user who says yes."""
+
+    def decide(self, request):
+        return ApprovalDecision.APPROVED
+
+
+@pytest.fixture(autouse=True)
+def approve_plans_by_default(request, monkeypatch):
+    """
+    M10: production denies when no approver is configured. Tests written for other behaviour build engines
+    without one, so for those files only the default approver says yes. An approver passed explicitly is
+    always used, and no production code knows about this.
+    """
+    if os.path.basename(str(getattr(request, "path", ""))) not in PERMISSION_PROMPT_TEST_FILES:
+        monkeypatch.setattr(execution_engine_mod, "default_plan_approver", ApproveEveryPlan)
 
 
 @pytest.fixture(autouse=True)

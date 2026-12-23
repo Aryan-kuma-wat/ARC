@@ -44,6 +44,7 @@ class FailureCategory(Enum):
     SAFETY_BLOCKED = "SAFETY_BLOCKED"
     TIMEOUT = "TIMEOUT"
     REASONING_FAILED = "REASONING_FAILED"
+    PERMISSION_DENIED = "PERMISSION_DENIED"  # M10: the user (or no interactive user) did not approve the plan
     UNKNOWN = "UNKNOWN"
 
 

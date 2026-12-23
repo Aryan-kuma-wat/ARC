@@ -12,9 +12,10 @@ ARC turns typed commands into actions on a Windows desktop, then checks whether 
 
 ## Why it's different
 
-Many assistants report success as soon as a command is sent. ARC is built around three rules:
+Many assistants report success as soon as a command is sent. ARC is built around four rules:
 
 - **Check the whole plan first.** Every step is validated and authorized before the first one runs. One bad step rejects the chain with nothing changed.
+- **Ask before acting.** ARC shows the exact plan, with real paths, addresses and windows, and runs it only if you type `y`. If there is no terminal to ask in, nothing runs.
 - **Check the target again.** Just before acting on a window, ARC confirms that it is still the same window and process. If it can't tell, it refuses.
 - **Report what was confirmed.** Results are kept distinct: success, partial, not verified, failed or rejected. A command that was sent is not counted as a result.
 
@@ -35,7 +36,8 @@ graph LR
     A[Command] --> B[Parse intent]
     B --> C[Plan]
     C --> D[Validate every step]
-    D --> E[Recheck target and act]
+    D --> P[You approve the plan]
+    P --> E[Recheck target and act]
     E --> F[Observe]
     F --> G[Verified result]
 ```
@@ -49,6 +51,7 @@ Common commands are parsed by fixed rules. With `--live`, requests the rules can
 | `intent_parser.py`, `chain_parser.py` | Turn text into intents |
 | `gemini_reasoner.py` | Optional language model proposals |
 | `planner.py`, `plan_validator.py` | Build and check the plan |
+| `permission.py` | Shows the validated plan and asks for approval |
 | `execution_engine.py` | Validates, rechecks and runs each step |
 | `observer.py`, `verifier.py` | Confirm what happened |
 

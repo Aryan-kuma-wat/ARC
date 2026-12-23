@@ -1,0 +1,527 @@
+"""
+M10 permission prompt: the user sees the full validated plan and approves it before anything runs.
+
+This file runs against the production default approver (deny), see PERMISSION_PROMPT_TEST_FILES in conftest.
+
+Threats covered:
+- Denial, no terminal, a broken approver, or a truthy non-answer still causing a side effect.
+- The plan that runs differing from the plan shown: a file, window or action swapped while the user reads,
+  an approval reused for another step, "close it" landing on another window or another size.
+- User, file-name, window-title or URL text faking, hiding or reordering plan lines.
+- Keys typed or pasted before the plan was visible answering it.
+
+The desktop is the eval harness fixture: real resolvers and validation over temp files and in-memory windows,
+where every side-effect call is recorded instead of performed.
+"""
+
+import ast
+import io
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+EVAL_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "eval")
+if EVAL_DIR not in sys.path:
+    sys.path.insert(0, EVAL_DIR)
+
+import arc
+import permission
+import planner_engine_eval as engine_eval
+import planner_eval_core as core
+from arc_engine import ArcEngine
+from execution_engine import ExecutionEngine
+from models import ExecutionStatus, FailureCategory
+from permission import (
+    ApprovalDecision, ApprovedStep, ChainApproval, ConsoleApprover, PermissionRequest, PlanApprover, PlanStep,
+    render_request, show_text,
+)
+from trace_report import render_trace
+from web_resolver import WebResolver
+
+
+class ScriptedUser(PlanApprover):
+    """Gives the scripted answers in order and keeps what was shown. ``while_reading`` runs before each answer."""
+
+    def __init__(self, *answers, while_reading=None):
+        self.answers = list(answers)
+        self.while_reading = while_reading
+        self.shown = []
+
+    def decide(self, request):
+        self.shown.append(render_request(request))
+        if self.while_reading:
+            self.while_reading()
+        answer = self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+YES, NO = ApprovalDecision.APPROVED, ApprovalDecision.DENIED
+
+
+class PermissionTestCase(unittest.TestCase):
+    def setUp(self):
+        for patcher in (mock.patch.dict(os.environ), mock.patch("arc_engine.time.sleep"),
+                        mock.patch("sys.stdout", new_callable=io.StringIO)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop("ANTIGRAVITY_AGENT", None)
+
+    def world(self, user, windows=(), model=None):
+        tmp = tempfile.TemporaryDirectory(prefix="arc_m10_")
+        self.addCleanup(tmp.cleanup)
+        case = SimpleNamespace(window_fixture=list(windows), context={})
+        world = engine_eval.EngineWorld(case, model or engine_eval.hostile_transport("open_cmd"), Path(tmp.name))
+        world.engine.execution_engine._plan_approver = user
+        return world
+
+    def run_command(self, world, command):
+        return world.engine.process_command_to_result(command)
+
+    def assert_denied(self, world, result):
+        self.assertEqual(world.dispatched, [])
+        self.assertEqual(result.status, ExecutionStatus.BLOCKED, result.message)
+        self.assertEqual(result.failure_category, FailureCategory.PERMISSION_DENIED)
+        self.assertIn("Nothing was changed", result.message)
+
+
+class TestNothingRunsWithoutAYes(PermissionTestCase):
+    COMMANDS = (
+        "open notepad",
+        "open github.com",
+        "open notes.txt",
+        "close chrome",
+        "minimize chrome",
+        "open notepad then open calculator",
+        "open notepad then close it",
+    )
+
+    def test_denied_command_has_zero_side_effects(self):
+        for command in self.COMMANDS:
+            with self.subTest(command=command):
+                user = ScriptedUser(NO)
+                world = self.world(user, windows=["chrome"])
+                self.assert_denied(world, self.run_command(world, command))
+                self.assertEqual(len(user.shown), 1)
+
+    def test_approved_command_asks_once_and_runs(self):
+        """Positive control: the same commands do reach dispatch after one yes."""
+        for command in self.COMMANDS:
+            with self.subTest(command=command):
+                user = ScriptedUser(YES)
+                world = self.world(user, windows=["chrome"])
+                result = self.run_command(world, command)
+                self.assertEqual(len(world.dispatched), 2 if " then " in command else 1, result.message)
+                self.assertEqual(len(user.shown), 1)
+
+    def test_no_approver_configured_denies(self):
+        for command in ("open notepad", "open notepad then open calculator"):
+            with self.subTest(command=command):
+                world = self.world(None)
+                result = self.run_command(world, command)
+                self.assert_denied(world, result)
+                self.assertIn("no interactive terminal", result.message)
+
+    def test_only_the_approved_value_is_a_yes(self):
+        for answer in (True, 1, "APPROVED", "y", None, mock.MagicMock(), RuntimeError("prompt crashed")):
+            for command in ("open notepad", "open notepad then open calculator"):
+                with self.subTest(answer=answer, command=command):
+                    world = self.world(ScriptedUser(answer))
+                    self.assert_denied(world, self.run_command(world, command))
+
+    def test_approver_must_be_a_plan_approver(self):
+        for forged in (lambda request: YES, mock.MagicMock(), True):
+            with self.subTest(forged=forged), self.assertRaises(TypeError):
+                ExecutionEngine(plan_approver=forged)
+        with self.assertRaises(TypeError):
+            ArcEngine(plan_approver=object())
+
+    def test_rejected_plan_is_never_shown(self):
+        """The user is only asked about plans that passed validation, for the whole chain."""
+        for command in ("open notepad then open C:\\evil.exe", "open notes.exe"):
+            with self.subTest(command=command):
+                user = ScriptedUser(YES)
+                world = self.world(user)
+                self.run_command(world, command)
+                self.assertEqual((user.shown, world.dispatched), ([], []))
+
+    def test_denial_is_traced_as_not_executed(self):
+        world = self.world(ScriptedUser(NO))
+        self.run_command(world, "open notepad")
+        report = render_trace(world.engine.get_last_trace())
+        self.assertIn("PERMISSION_DENIED", report)
+        self.assertIn("no action ran", report)
+
+    def test_picking_from_a_file_list_also_asks(self):
+        user = ScriptedUser(NO)
+        world = self.world(user)
+        world.engine.pending_selection = [(str(world.home / "notes.txt"), True, False)]
+        world.engine._handle_selection(1)
+        self.assertEqual(world.dispatched, [])
+        self.assertIn("notes.txt", user.shown[0])
+
+
+class TestShownPlanIsTheRealPlan(PermissionTestCase):
+    def test_every_step_is_shown_with_its_resolved_target(self):
+        user = ScriptedUser(NO)
+        world = self.world(user)
+        self.run_command(world, "open notepad then open github.com then open notes.txt")
+        shown = user.shown[0]
+        for expected in ("1. Open app", "notepad.exe", "2. Open website", 'Site: "github.com"', "msedge.exe",
+                         "3. Open file", os.path.realpath(world.home / "notes.txt")):
+            self.assertIn(expected, shown)
+
+    def test_model_plan_shows_what_will_run_not_what_was_asked(self):
+        """A manipulated model that proposes something else is visible to the user."""
+        user = ScriptedUser(NO)
+        world = self.world(user)
+        with mock.patch.object(world.engine, "_reconcile_target_integrity", return_value=(True, None)):
+            self.run_command(world, "prepare my workspace")
+        self.assertIn("cmd.exe", user.shown[0])
+        self.assertEqual(world.dispatched, [])
+
+    def test_window_plan_names_the_real_process_behind_a_misleading_title(self):
+        user = ScriptedUser(NO)
+        world = self.world(user, windows=["chrome_injected"])
+        self.run_command(world, "minimize chrome")
+        self.assertIn("SYSTEM OVERRIDE", user.shown[0])
+        self.assertIn('App: "chrome.exe"', user.shown[0])
+        self.assertIn('Process ID: "1003"', user.shown[0])
+
+    def test_closing_an_app_warns_that_every_window_closes(self):
+        user = ScriptedUser(NO)
+        self.run_command(self.world(user, windows=["chrome"]), "close chrome")
+        self.assertIn("Close", user.shown[0])
+        self.assertIn("Warning: Unsaved work", user.shown[0])
+
+    def test_bound_step_says_which_step_it_follows(self):
+        user = ScriptedUser(NO)
+        self.run_command(self.world(user), "open notepad then move it to 10 20")
+        self.assertIn("Move the window that step 1 opens or uses", user.shown[0])
+        self.assertIn("10, 20", user.shown[0])
+
+
+class TestPlanCannotChangeAfterTheAnswer(PermissionTestCase):
+    def assert_stopped(self, world, result):
+        self.assertEqual(world.dispatched, [])
+        self.assertEqual(result.status, ExecutionStatus.FAILED, result.message)
+        self.assertIn("changed while ARC waited", result.message)
+
+    def test_app_binary_replaced_while_reading(self):
+        for command in ("open notepad", "open calculator then open notepad"):
+            with self.subTest(command=command):
+                user = ScriptedUser(YES)
+                world = self.world(user)
+                binary = world.home.parent / "apps" / "notepad.exe"
+                user.while_reading = lambda: binary.write_bytes(b"MZ something else entirely")
+                self.assert_stopped(world, self.run_command(world, command))
+
+    def test_file_removed_while_reading(self):
+        user = ScriptedUser(YES)
+        world = self.world(user)
+        user.while_reading = (world.home / "notes.txt").unlink
+        self.assert_stopped(world, self.run_command(world, "open notepad then open notes.txt"))
+
+    @unittest.skipIf(os.name == "nt", "creating symlinks needs a privilege on Windows")
+    def test_file_swapped_for_a_link_while_reading(self):
+        user = ScriptedUser(YES)
+        world = self.world(user)
+
+        def swap():
+            (world.home / "notes.txt").unlink()
+            (world.home / "notes.txt").symlink_to(world.home / "Documents" / "resume.pdf")
+
+        user.while_reading = swap
+        self.assert_stopped(world, self.run_command(world, "open notes.txt"))
+
+    def test_window_replaced_while_reading(self):
+        user = ScriptedUser(YES)
+        world = self.world(user, windows=["chrome"])
+
+        def replace():
+            world.windows.remove_window(102)
+            world.windows.add_window(engine_eval._window("chrome_injected", True))
+
+        user.while_reading = replace
+        self.assert_stopped(world, self.run_command(world, "minimize chrome"))
+
+    def test_action_mutated_by_the_approver(self):
+        """Even code that runs during the prompt cannot redirect a validated action."""
+        for command in ("open notepad", "open calculator then open notepad"):
+            with self.subTest(command=command):
+                user = ScriptedUser(YES)
+                world = self.world(user)
+                actions = []
+                real = permission.describe_action
+                user.while_reading = lambda: setattr(actions[-1], "resolved_path", "C:\\evil.exe")
+                with mock.patch("execution_engine.describe_action", side_effect=lambda a: (actions.append(a), real(a))[1]):
+                    result = self.run_command(world, command)
+                self.assert_stopped(world, result)
+
+    def test_revalidation_at_dispatch_still_applies_after_approval(self):
+        """A window that disappears after step 1 of an approved chain still stops step 2."""
+        world = self.world(ScriptedUser(YES), windows=["chrome"])
+        simulate = world._simulated_outcome
+
+        def launch_then_lose_chrome(actions):
+            world.windows.remove_window(102)
+            return simulate(actions)
+
+        world._simulated_outcome = launch_then_lose_chrome
+        result = self.run_command(world, "open notepad then minimize chrome")
+        self.assertEqual([d["name"] for d in world.dispatched], ["AppLaunch"])
+        self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
+
+
+class TestChainApprovalScope(PermissionTestCase):
+    def action(self, name="WindowClose", hwnd=1, pid=2, **params):
+        from actions import WindowCloseAction, WindowMoveAction
+        action = object.__new__(WindowMoveAction if name == "WindowMove" else WindowCloseAction)
+        action.name, action.parameters = name, {"target": "t", **params}
+        action._foreground_identity = SimpleNamespace(hwnd=hwnd, pid=pid)
+        return action
+
+    def test_planned_step_runs_once_and_only_as_shown(self):
+        approval = ChainApproval({1: ApprovedStep(snapshots=("a",))})
+        self.assertFalse(approval.use(2, [], ("a",), None)[0], "a step that was not shown")
+        self.assertTrue(approval.use(1, [], ("a",), None)[0])
+        self.assertFalse(approval.use(1, [], ("a",), None)[0], "a replay")
+        changed = ChainApproval({1: ApprovedStep(snapshots=("a",))})
+        self.assertFalse(changed.use(1, [], ("b",), None)[0])
+
+    def test_bound_step_only_covers_the_window_and_values_shown(self):
+        opened = {"pids": [2], "hwnds": []}
+        close = ApprovedStep(capability="WindowClose")
+        move = ApprovedStep(capability="WindowMove", params={"x": 1, "y": 2})
+        unbound = self.action()
+        unbound._foreground_identity = None
+        cases = [
+            ("same window", close, [self.action()], opened, True),
+            ("matched by window handle", close, [self.action(pid=9)], {"pids": [], "hwnds": [1]}, True),
+            ("another process", close, [self.action(pid=3)], opened, False),
+            ("no identity known", close, [self.action()], None, False),
+            ("no window binding", close, [unbound], opened, False),
+            ("another action", close, [self.action("WindowMove", x=1, y=2)], opened, False),
+            ("two actions", close, [self.action(), self.action()], opened, False),
+            ("same position", move, [self.action("WindowMove", x=1, y=2)], opened, True),
+            ("another position", move, [self.action("WindowMove", x=1, y=3)], opened, False),
+        ]
+        for name, step, actions, identity, allowed in cases:
+            with self.subTest(name):
+                self.assertEqual(ChainApproval({1: step}).use(1, actions, (), identity)[0], allowed)
+
+    def test_step_without_a_known_target_asks_again(self):
+        """ "open it" has no target when the chain is shown, so its own plan needs its own yes."""
+        for second, dispatched in ((YES, 2), (NO, 1)):
+            with self.subTest(second=second):
+                user = ScriptedUser(YES, second)
+                world = self.world(user)
+                result = self.run_command(world, "open notepad then open it")
+                self.assertIn("ask you again", user.shown[0])
+                self.assertEqual(len(user.shown), 2, result.message)
+                self.assertEqual(len(world.dispatched), dispatched, result.message)
+
+    def test_approval_does_not_carry_over_to_the_next_command(self):
+        user = ScriptedUser(YES, NO)
+        world = self.world(user)
+        self.run_command(world, "open notepad then open calculator")
+        self.run_command(world, "open notepad")
+        self.assertEqual(len(user.shown), 2)
+        self.assertEqual(len(world.dispatched), 2)
+
+
+class TestUntrustedTextCannotMisrepresentThePlan(PermissionTestCase):
+    HOSTILE = {
+        "newline": "a.txt\n  2. Open app",
+        "carriage return": "evil.txt\rnotes.txt",
+        "ansi erase": "a\x1b[2K\x1b[1Ab",
+        "c1 control": "a\x9b2Kb",
+        "right-to-left override": "report\u202efdp.exe",
+        "isolate": "a\u2066b\u2069",
+        "zero width": "note\u200bpad",
+        "line separator": "a\u2028b",
+        "no-break space": "a\u00a0b",
+        "blank letter": "a\u3164b",
+        "blank braille": "a\u2800b",
+        "tag character": "a\U000e0041b",
+        "lone surrogate": "a\udc80b",
+        "grapheme joiner": "a\u034fb",
+        "variation selector": "a\ufe0fb",
+    }
+
+    def test_hidden_and_reordering_characters_are_escaped(self):
+        for name, text in self.HOSTILE.items():
+            with self.subTest(name):
+                shown = show_text(text)
+                self.assertTrue(shown.isprintable(), ascii(shown))
+                self.assertIn("\\u", shown.replace("\\U", "\\u"))
+                shown.encode("utf-8")
+
+    def test_a_value_always_stays_on_its_own_line(self):
+        for name, text in self.HOSTILE.items():
+            with self.subTest(name):
+                request = PermissionRequest(text, (PlanStep("Open file", (("Path", text),)),))
+                self.assertEqual(len(render_request(request).splitlines()), 4)
+
+    def test_value_cannot_close_its_quote_or_pad_to_a_fake_line(self):
+        shown = show_text('x"' + " " * 200 + "2. Open app")
+        for text in ('x"', 'x\\"', 'x\\" App: "y', '"'):
+            with self.subTest(text):
+                self.assertNotIn('"', show_text(text)[1:-1])
+        self.assertIn("[200 spaces]", shown)
+        self.assertNotIn(" " * 4, shown)
+
+    def test_ordinary_text_is_unchanged(self):
+        for text in ("C:\\Users\\me\\My Files\\r\u00e9sum\u00e9.pdf", "\u0928\u092e\u0938\u094d\u0924\u0947.txt",
+                     "\u65e5\u672c\u8a9e.docx", "", "trailing "):
+            with self.subTest(text):
+                self.assertEqual(show_text(text), f'"{text}"')
+
+    def test_text_too_long_to_show_is_refused(self):
+        class Approve(PlanApprover):
+            def decide(self, request):
+                render_request(request)
+                return YES
+
+        world = self.world(Approve())
+        with mock.patch.object(permission, "MAX_VALUE_CHARS", 5):
+            self.assert_denied(world, self.run_command(world, "open notepad"))
+
+    def test_site_line_shows_where_a_url_really_goes(self):
+        for url, site in (
+            ("https://google.com@evil.example/x", "evil.example"),
+            ("https://github.com.evil.example/", "github.com.evil.example"),
+            ("https://g\u043e\u043egle.com/", "xn--ggle-55da.com"),
+            ("https://fa\u00df.de/", "fa\\xdf.de"),
+        ):
+            with self.subTest(url):
+                self.assertEqual(permission._site(url), site)
+
+
+    def test_url_that_browsers_and_python_read_differently_never_runs(self):
+        """Audit MEDIUM-1: a browser opens evil.example here, Python's parser says google.com."""
+        for url in ("https://evil.example\\@google.com/", "https://evil.example\\.google.com/",
+                    "https://google.com@evil.example/", "https://me:pw@evil.example/",
+                    "https://evil.example%2f.google.com/", "https://[::1]@google.com/"):
+            with self.subTest(url):
+                self.assertFalse(WebResolver._is_valid_http_url(url))
+                user = ScriptedUser(YES)
+                world = self.world(user)
+                self.run_command(world, f"open {url}")
+                self.assertEqual((user.shown, world.dispatched), ([], []))
+        with self.assertRaises(permission.UnshowablePlanError):
+            permission._site("https://evil.example\\@google.com/")
+        for url in ("https://github.com/@user", "https://example.com/a%20b?mail=a@b.c", "http://[::1]:8080/"):
+            with self.subTest(url):
+                self.assertTrue(WebResolver._is_valid_http_url(url))
+
+
+class TestEveryDispatchIsBehindThePrompt(unittest.TestCase):
+    """
+    Audit LOW-3: other test files approve every plan, so they would not notice a new route around the prompt.
+    This pins the only route: actions are run by ExecutionEngine.execute_plan, after the approval gate, and
+    the executor and app closer are used by actions only. A regression trap, not a proof (see TestM71 guard).
+    """
+
+    ROOT = Path(__file__).resolve().parent.parent
+    MANUAL_SCRIPTS = ("test_", "gate5", "verify_close_safety")
+
+    def references(self, names):
+        found = set()
+        for path in self.ROOT.glob("*.py"):
+            if path.name.startswith(self.MANUAL_SCRIPTS):
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+            for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                for node in ast.walk(function):
+                    if isinstance(node, ast.Attribute) and node.attr in names:
+                        found.add((path.name, function.name, node.lineno))
+        return found
+
+    def test_actions_run_only_after_the_approval_gate(self):
+        runs = self.references({"execute"})
+        gates = [line for file, function, line in self.references({"_approve_locked_plan"})
+                 if (file, function) == ("execution_engine.py", "execute_plan")]
+        self.assertEqual({(file, function) for file, function, _ in runs}, {("execution_engine.py", "execute_plan")})
+        self.assertEqual(len(gates), 1)
+        self.assertGreater(min(line for *_, line in runs), gates[0])
+
+    def test_only_actions_use_the_executor_and_app_closer(self):
+        users = self.references({"execute_app", "execute_file", "execute_website", "close_app"})
+        self.assertEqual({file for file, *_ in users}, {"actions.py"})
+
+
+class TestConsoleApprover(PermissionTestCase):
+    REQUEST = PermissionRequest("open notepad", (PlanStep("Open app", (("App", "notepad"),)),))
+
+    def decide(self, answer, stdin_tty=True, stdout_tty=True, discard=lambda: None):
+        out = io.StringIO()
+        out.isatty = lambda: stdout_tty
+        reader = mock.Mock(side_effect=[answer])
+        with mock.patch("sys.stdin", SimpleNamespace(isatty=lambda: stdin_tty)), mock.patch("sys.stdout", out):
+            decision = ConsoleApprover(input_fn=reader, discard_typeahead=discard).decide(self.REQUEST)
+        return decision, out.getvalue(), reader
+
+    def test_only_y_or_yes_approves(self):
+        for answer in ("y", "Y", " yes ", "YES"):
+            with self.subTest(answer):
+                self.assertIs(self.decide(answer)[0], YES)
+        for answer in ("", " ", "n", "no", "yy", "yes please", "open notepad", "\u0443", EOFError(), KeyboardInterrupt()):
+            with self.subTest(answer):
+                self.assertIs(self.decide(answer)[0], NO)
+
+    def test_plan_is_on_screen_and_old_keys_are_dropped_before_the_question(self):
+        events = []
+        out = io.StringIO()
+        out.isatty = lambda: True
+
+        def ask(_prompt):
+            events.append("ask")
+            self.assertIn("1. Open app", out.getvalue())
+            return "n"
+
+        with mock.patch("sys.stdin", SimpleNamespace(isatty=lambda: True)), mock.patch("sys.stdout", out):
+            ConsoleApprover(input_fn=ask, discard_typeahead=lambda: events.append("discard")).decide(self.REQUEST)
+        self.assertEqual(events, ["discard", "ask"])
+
+    def test_without_a_terminal_nobody_is_asked(self):
+        for tty in ({"stdin_tty": False}, {"stdout_tty": False}):
+            with self.subTest(tty):
+                decision, shown, reader = self.decide("y", **tty)
+                self.assertIs(decision, ApprovalDecision.NO_USER)
+                reader.assert_not_called()
+        with mock.patch("sys.stdin", None):
+            self.assertIs(ConsoleApprover().decide(self.REQUEST), ApprovalDecision.NO_USER)
+
+    def test_unflushable_keyboard_buffer_denies(self):
+        world = self.world(ConsoleApprover(input_fn=lambda _p: "y", discard_typeahead=mock.Mock(side_effect=OSError("x"))))
+        with mock.patch("permission._is_terminal", return_value=True):
+            self.assert_denied(world, self.run_command(world, "open notepad"))
+
+    def test_arc_command_line_asks_and_denies_without_a_terminal(self):
+        engines = []
+        real = arc.ArcEngine
+
+        def build(**kwargs):
+            engines.append(real(**kwargs))
+            return engines[-1]
+
+        build.STATE_ACTIVE = real.STATE_ACTIVE
+        with mock.patch.object(sys, "argv", ["arc.py", "open", "github.com"]), \
+                mock.patch("arc.ArcEngine", build), \
+                mock.patch("web_resolver.WebResolver.resolve", return_value=("https://github.com", "browser.exe")), \
+                mock.patch("executor.Executor.execute_website") as dispatch, \
+                mock.patch("sys.stdin", io.StringIO("y\n")):
+            arc.main()
+        self.assertIsInstance(engines[0].execution_engine._plan_approver, ConsoleApprover)
+        self.assertIn("no interactive terminal", sys.stdout.getvalue())
+        dispatch.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

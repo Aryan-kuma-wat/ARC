@@ -11,14 +11,14 @@ verified actions on a Windows desktop. Pipeline:
 
 `arc.py` CLI -> `arc_engine.ArcEngine` -> `chain_parser` -> `intent_parser` /
 `gemini_reasoner` -> `context_resolver` -> `planner` -> `plan_validator` ->
-`execution_engine.ExecutionEngine` (Phase 1 whole-chain prevalidation, Phase 2
-per-action revalidation + dispatch) -> `actions.*Action` -> `executor` /
+`execution_engine.ExecutionEngine` (Phase 1 whole-chain prevalidation, `permission.py`
+approval prompt, Phase 2 per-action revalidation + dispatch) -> `actions.*Action` -> `executor` /
 `app_closer` / `window_resolver` (`MockWindowResolver`) / `windows_resolver`
 (`WindowsApiResolver`, ctypes Win32) -> `observer` -> `verifier` -> `models.ExecutionResult`.
 
 Security-critical files (treat every change as an audit target): `execution_engine.py`,
 `actions.py`, `executor.py`, `close_authorization.py`, `app_resolver.py`,
-`windows_resolver.py`, `arc_engine.py`, `intent_parser.py`, `context_resolver.py`, `models.py`.
+`windows_resolver.py`, `permission.py`, `arc_engine.py`, `intent_parser.py`, `context_resolver.py`, `models.py`.
 
 ## Non-negotiable engineering principles
 

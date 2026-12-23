@@ -73,7 +73,7 @@ on the provider side, but it is **not trusted**: the local parser re-validates e
 | R5 | Ambiguous or unavailable target after resolution | `context_resolver` [F] |
 | R6 | **New:** any proposal that reaches either Mode C2 return (the abstract early return or the final fallback, both today accepted with no target check) may contain only non-destructive goals: no close actions, no M11 writes. Tests cover both paths, including a targetless goal that is not on the abstract-prefix list | Reconciliation |
 | R7 | Any registry, schema, precondition, authorization or freeze failure | `PlanValidator`, `ExecutionEngine` Phase 1 [F] |
-| R8 | User denies, or no interactive user (M10 denies by default) | Permission prompt |
+| R8 | User denies, or no interactive user (denied by default). Every command that acts on the desktop asks, exact ones included (owner decision, 2026-12-23) | `permission.py`, asked by `ExecutionEngine` between Phase 1 and Phase 2 [F] |
 
 ## 6. Prompt-injection defenses
 

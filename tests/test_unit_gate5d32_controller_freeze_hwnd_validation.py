@@ -217,17 +217,23 @@ class TestArcEngineControllerModeSynchronization(unittest.TestCase):
             user32_m, kernel32_m = _make_native_mocks()
             native_res_m = WindowsApiResolver(user32=user32_m, kernel32=kernel32_m, allow_close=True)
             arc_m = ArcEngine(window_resolver=native_res_m, allow_close=True)
-            calls = [0]
+            in_close = [False]
+            real_close = native_res_m.close_window
+
+            def _close_window(hwnd):
+                in_close[0] = True
+                return real_close(hwnd)
 
             def _toggle_arc_freeze(hwnd):
-                calls[0] += 1
-                # On call inside WindowCloseAction -> close_window (after execute_plan Phase 1A passed)
-                if calls[0] >= 3:
+                # Flip only inside WindowCloseAction -> close_window, however many validations ran before it
+                if in_close[0]:
                     arc_m.controller_mode = True
                 return 1
 
+            native_res_m.close_window = _close_window
             user32_m.IsWindowVisible.side_effect = _toggle_arc_freeze
             res_mid = arc_m.execution_engine.execute_plan(_make_plan("CLOSE_WINDOW", WindowCloseAction("Notepad", native_res_m)))
+            self.assertTrue(in_close[0], "the close never reached dispatch")
             self.assertEqual(res_mid.status, ExecutionStatus.FAILED)
             user32_m.PostMessageW.assert_not_called()
 
