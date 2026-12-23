@@ -15,8 +15,10 @@ from intent_parser import IntentParser
 from app_resolver import AppResolver
 from file_access import ApprovedFolders
 from file_command_parser import FILE_GOALS
+from web_command_parser import SEARCH_GOALS
 from file_resolver import FileResolver
-from web_resolver import WebResolver
+from saved_sites import SavedSites
+from web_resolver import WebResolver, ends_with_web_address
 from executor import Executor
 from chain_parser import ChainParser
 from app_closer import AppCloser
@@ -144,13 +146,14 @@ class ArcEngine:
         plan_approver: Optional[PlanApprover] = None,
         allow_files: Optional[bool] = None,
         approved_folders: Optional[ApprovedFolders] = None,
+        saved_sites: Optional[SavedSites] = None,
     ):
         self.state = self.STATE_INACTIVE
         self.live = live
         self.intent_parser = IntentParser()
         self.app_resolver = AppResolver()
         self.file_resolver = FileResolver()
-        self.web_resolver = WebResolver()
+        self.web_resolver = WebResolver(saved_sites=saved_sites)
         # M11: empty unless the caller passes the user's list. Commands and model output cannot change it.
         self.approved_folders = approved_folders if approved_folders is not None else ApprovedFolders()
         self.executor = executor or Executor()
@@ -414,7 +417,7 @@ class ArcEngine:
             return True, "Command contains adjacent quoted targets without a conjunction."
 
         # Trailing delimiters / incomplete tokens / non-standard terminal characters
-        if re.search(r'[^a-zA-Z0-9.\?!\"\'\s]$', s):
+        if re.search(r'[^a-zA-Z0-9.\?!\"\'\s]$', s) and not ends_with_web_address(s):
             return True, "Malformed command with trailing delimiter, operator, or punctuation."
         if re.search(r'(\.\.\.+|\?\?+|!!+)$', s):
             return True, "Malformed command with trailing repeated punctuation."
@@ -478,6 +481,7 @@ class ArcEngine:
         | _AUTHORIZED_WINDOW_GOALS
         | _AUTHORIZED_SYSTEM_GOALS
         | FILE_GOALS
+        | SEARCH_GOALS
     )
 
     def _validate_intents_supported(self, intents: List[Any]) -> Tuple[bool, Optional[str]]:
@@ -1307,8 +1311,12 @@ class ArcEngine:
             # M10.1: a step without a verb means "open", so "close Chrome and Notepad" would open Notepad.
             verbless = self._find_verbless_step_after_other_action(actions)
             if verbless is not None:
-                results = [(actions[verbless - 1], f"It is not clear what to do with '{actions[verbless - 1]}'. "
-                            f"Repeat the action for each item, for example 'close Chrome and close Notepad'.")]
+                advice = "Repeat the action for each item, for example 'close Chrome and close Notepad'."
+                if self.intent_parser.parse(actions[verbless - 2]).goal in SEARCH_GOALS:
+                    advice = ("If it belongs to the search, put the whole search text in double quotes, "
+                              "for example: search the web for \"cats and dogs\"")
+                results = [(actions[verbless - 1],
+                            f"It is not clear what to do with '{actions[verbless - 1]}'. {advice}")]
                 return ExecutionResult(
                     status=ExecutionStatus.FAILED,
                     message=self._format_partial_failure(results, total_actions, failed_step_index=verbless),
@@ -1802,7 +1810,7 @@ class ArcEngine:
     # ---- M8.2: contextual chain steps bound to the step they refer to ------------------------------------
 
     def _find_verbless_step_after_other_action(self, actions: list) -> Optional[int]:
-        """1-based index of the first step that names only a thing to open right after a close, window or file step."""
+        """1-based index of the first step that names only a thing to open right after a close, window, file or search step."""
         previous_goal = None
         for index, step in enumerate(actions, 1):
             intent = self.intent_parser.parse(step)
@@ -1811,7 +1819,9 @@ class ArcEngine:
                 intent.goal in {"OPEN_TARGET", "OPEN_APP", "OPEN_FILE", "OPEN_WEBSITE"}
                 and not any(words.startswith(verb + " ") for verb in self._OPEN_VERBS)
             )
-            if verbless and previous_goal in (self._CLOSE_ACTION_FAMILY | self._WINDOW_ACTION_FAMILY | FILE_GOALS):
+            if verbless and previous_goal in (
+                self._CLOSE_ACTION_FAMILY | self._WINDOW_ACTION_FAMILY | FILE_GOALS | SEARCH_GOALS
+            ):
                 return index
             previous_goal = intent.goal
         return None
@@ -2434,6 +2444,10 @@ class ArcEngine:
         # M11: changes to the user's files come only from words the user typed, never from the model.
         if any(str(getattr(p, "goal", "")).strip().upper() in FILE_GOALS for p in proposal.proposed_intents):
             return False, ("Type file changes directly, for example 'move report.docx from Downloads to Documents'. "
+                           "ARC does not take them from the language model.")
+        # M12: the same for text that is sent to a search engine. It could carry names of files or windows.
+        if any(str(getattr(p, "goal", "")).strip().upper() in SEARCH_GOALS for p in proposal.proposed_intents):
+            return False, ("Type web searches directly, for example 'search the web for rust ownership'. "
                            "ARC does not take them from the language model.")
 
         cmd_clean = action_cmd.strip().lower()

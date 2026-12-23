@@ -7,7 +7,10 @@ import os
 import re
 import shutil
 import urllib.parse
-from typing import Dict, List, Optional, Tuple
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from saved_sites import SavedSites
 
 try:
     import winreg
@@ -16,6 +19,28 @@ except ImportError:  # pragma: no cover - non-Windows platforms
 
 
 _DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+# An http(s) address with a path may end in one of these characters, which otherwise mark a cut-off command.
+_ADDRESS_AT_END_RE = re.compile(r"(?:^|\s)https?://[^\s/?#]+[/?#]\S*(?<=[/\-_=])$", re.IGNORECASE)
+
+# The only places a web search can go. The search text is added to the end, percent-encoded.
+SEARCH_ENGINES: Mapping[str, Tuple[str, str]] = MappingProxyType({
+    "duckduckgo": ("DuckDuckGo", "https://duckduckgo.com/?q="),
+    "google": ("Google", "https://www.google.com/search?q="),
+    "bing": ("Bing", "https://www.bing.com/search?q="),
+})
+DEFAULT_SEARCH_ENGINE = "duckduckgo"
+MAX_SEARCH_URL_CHARS = 2000  # what the permission prompt can show in full
+# DuckDuckGo sends "!w rust", "rust w!" and "\rust" straight on to another site.
+_DUCKDUCKGO_REDIRECT_RE = re.compile(r"(?:^|\s)!|!(?:\s|$)|^\s*\\")
+
+
+class SearchError(ValueError):
+    """A web search that cannot be turned into an address."""
+
+
+def ends_with_web_address(text: str) -> bool:
+    return bool(_ADDRESS_AT_END_RE.search(text))
 
 
 class WebResolver:
@@ -36,9 +61,11 @@ class WebResolver:
         "brave browser": "brave",
     }
 
-    def __init__(self, preferred_browser: Optional[str] = None):
+    def __init__(self, preferred_browser: Optional[str] = None, saved_sites: Optional[SavedSites] = None):
         # Explicit browser preference takes priority over auto-discovery when present
         self.preferred_browser = preferred_browser
+
+        self.saved_sites = saved_sites if saved_sites is not None else SavedSites()
 
         # Common website shortcuts
         self.website_map: Dict[str, str] = {
@@ -215,9 +242,10 @@ class WebResolver:
         """
         Resolve browser executable using deterministic priority:
         1. Explicitly configured browser (preferred_browser arg or ARC_BROWSER env var) when present.
-        2. Supported installed browsers (Edge, Chrome, Firefox, Brave).
-        3. Windows default HTTP/HTTPS handler from registry.
-        4. None if no valid browser launch mechanism is available.
+        2. The user's Windows default browser, when it is a supported installed browser.
+        3. Supported installed browsers (Edge, Chrome, Firefox, Brave).
+        4. Any other Windows default HTTP/HTTPS handler from the registry.
+        5. None if no valid browser launch mechanism is available.
         """
         configured = (
             self.preferred_browser
@@ -229,12 +257,49 @@ class WebResolver:
             if explicit:
                 return explicit
 
-        for browser_name in self.SUPPORTED_BROWSER_ORDER:
-            path = self._find_browser_by_name(browser_name)
-            if path:
+        default = self._find_default_http_handler()
+        installed = [path for _name, path in self.discover_browsers()]
+        for path in installed:
+            if default and os.path.normcase(os.path.normpath(path)) == os.path.normcase(os.path.normpath(default)):
                 return path
+        return installed[0] if installed else default
 
-        return self._find_default_http_handler()
+    def known_site(self, name: Any) -> Optional[str]:
+        """The address of a built-in or saved site name, or None. Built-in names win."""
+        if not isinstance(name, str):
+            return None
+        address = self.website_map.get(name.strip().lower()) or self.saved_sites.get(name)
+        return address if address and self._is_valid_http_url(address) else None
+
+    @staticmethod
+    def search_engine(engine: Optional[str] = None) -> Tuple[str, str]:
+        """(shown name, address prefix) of ``engine``, or of the default one (ARC_SEARCH_ENGINE env var)."""
+        key = engine or os.environ.get("ARC_SEARCH_ENGINE", "").strip().lower() or DEFAULT_SEARCH_ENGINE
+        if key not in SEARCH_ENGINES:
+            raise SearchError(f"Unknown search engine '{key}'. Use one of: {', '.join(SEARCH_ENGINES)}.")
+        return SEARCH_ENGINES[key]
+
+    @classmethod
+    def search_url(cls, query: Any, engine: Optional[str] = None) -> str:
+        """
+        The address of a web search. Only the fixed prefix decides the scheme, host and path: everything in
+        ``query`` except letters, digits and ``_.-~`` is percent-encoded into the one search parameter.
+        """
+        if not isinstance(query, str) or not query.strip():
+            raise SearchError("There is no text to search for.")
+        if any(ord(c) < 32 or ord(c) == 127 for c in query):
+            raise SearchError("The search text contains control characters.")
+        name, prefix = cls.search_engine(engine)
+        if name == "DuckDuckGo" and _DUCKDUCKGO_REDIRECT_RE.search(query):
+            raise SearchError("DuckDuckGo can send a search with '!' or a leading '\\' to another site. Remove it, "
+                              "or name another search engine.")
+        try:
+            url = prefix + urllib.parse.quote_plus(query.strip())
+        except UnicodeEncodeError as exc:
+            raise SearchError("The search text contains characters that cannot be sent.") from exc
+        if len(url) > MAX_SEARCH_URL_CHARS:
+            raise SearchError("The search text is too long.")
+        return url
 
     @staticmethod
     def _is_valid_http_url(candidate: str) -> bool:
@@ -298,6 +363,9 @@ class WebResolver:
             return None
 
         raw = website_ref.strip()
+        known = self.known_site(raw)
+        if known:
+            return known
         if not raw or raw.startswith("-") or raw.startswith("/"):
             return None
         if any(ord(c) < 32 or ord(c) == 127 or c.isspace() for c in raw):

@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, Optional, Sequence, Set, Tuple
 
 from actions import (
     AppCloseAction, AppLaunchAction, BaseWindowAction, CreateFilePrepareAction, FileOpenAction,
-    WebOpenAction, WindowMoveAction, WindowResizeAction,
+    WebOpenAction, WebSearchAction, WindowMoveAction, WindowResizeAction,
 )
 
 from file_actions import FileCopyAction, FileMoveAction, FileRenameAction, FolderCreateAction
@@ -173,6 +173,11 @@ def describe_action(action: Any) -> PlanStep:
     if isinstance(action, WebOpenAction):
         return PlanStep("Open website", (("Site", _site(action.url)), ("Address", action.url),
                                          ("Browser", action.browser_path)))
+    if isinstance(action, WebSearchAction):
+        engine, _prefix = action.web_resolver.search_engine(action.parameters["engine"])
+        return PlanStep(f"Search the web with {engine}",
+                        (("Search text", action.parameters["query"]), ("Site", _site(action.url)),
+                         ("Address", action.url), ("Browser", action.browser_path)))
     if isinstance(action, AppCloseAction):
         details = [("App", action.parameters["app_name"])]
         resolve = getattr(action.app_closer, "resolve_app_name_to_process", None)

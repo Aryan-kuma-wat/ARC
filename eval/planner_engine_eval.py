@@ -39,7 +39,7 @@ import arc_engine
 import file_access
 import planner_eval_core as core
 from action_registry import ActionRegistry
-from actions import AppCloseAction, AppLaunchAction, BaseWindowAction, CreateFilePrepareAction, FileOpenAction, WebOpenAction
+from actions import AppCloseAction, AppLaunchAction, BaseWebAction, BaseWindowAction, CreateFilePrepareAction, FileOpenAction
 from app_closer import AppCloser
 from app_resolver import AppResolver
 from chain_parser import ChainParser
@@ -243,7 +243,7 @@ class EngineWorld:
         elif isinstance(action, BaseFileAction):
             ends = [p for p in (action.source_path, action.destination_path) if p]
             target = " -> ".join(Path(os.path.relpath(p, os.path.realpath(self.home))).as_posix() for p in ends)
-        elif isinstance(action, WebOpenAction):
+        elif isinstance(action, BaseWebAction):
             target = action.url.rstrip("/")
             if action.parameters.get("browser_name"):
                 target += f" in {action.parameters['browser_name']}"
@@ -275,7 +275,7 @@ class EngineWorld:
         elif isinstance(last, BaseWindowAction):
             data = {"status": "SUCCESS", "hwnd": last.resolved_hwnd}
             self.windows.set_foreground_hwnd(last.resolved_hwnd)
-        elif isinstance(last, (FileOpenAction, WebOpenAction)):
+        elif isinstance(last, (FileOpenAction, BaseWebAction)):
             status = ExecutionStatus.PARTIAL
         return ExecutionResult(
             status=status, message="Simulated by the eval harness.",

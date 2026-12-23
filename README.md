@@ -23,7 +23,8 @@ Many assistants report success as soon as a command is sent. ARC is built around
 
 - Open installed apps, including Microsoft Store apps
 - Open files and folders
-- Open websites
+- Open websites in your default browser, by address or by a name you saved
+- Search the web with DuckDuckGo, Google or Bing
 - Create folders, and copy, move or rename files, only inside folders you approved. ARC never deletes or replaces a file
 - Run several steps from one command
 - Show what the last command planned, ran and verified, with `trace`
@@ -54,6 +55,7 @@ Common commands are parsed by fixed rules. With `--live`, requests the rules can
 | `planner.py`, `plan_validator.py` | Build and check the plan |
 | `permission.py` | Shows the validated plan and asks for approval |
 | `execution_engine.py` | Validates, rechecks and runs each step |
+| `web_resolver.py`, `web_command_parser.py`, `saved_sites.py` | Website addresses, web searches and saved sites |
 | `file_access.py`, `file_actions.py` | Approved folders and file changes |
 | `observer.py`, `verifier.py` | Confirm what happened |
 
@@ -80,6 +82,16 @@ Choose the folders where ARC may change files:
 python arc.py folders
 python arc.py folders add "D:\Projects"
 ```
+
+Search the web, or save a name for a website:
+
+```bash
+python arc.py search the web for rust ownership
+python arc.py sites add portfolio https://example.com/me
+python arc.py open portfolio
+```
+
+Searches go to DuckDuckGo unless you name another engine ("search Bing for ..."). To change the default, set the `ARC_SEARCH_ENGINE` environment variable to `google` or `bing`. ARC doesn't read your browser's bookmarks. See the [browser design](docs/BROWSER_ACTIONS_DESIGN.md) for details and limits.
 
 To use Gemini, set the `GEMINI_API_KEY` environment variable and add `--live`. Your commands are then sent to Google, and API charges may apply. Without `--live`, ARC makes no language model requests.
 

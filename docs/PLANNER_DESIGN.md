@@ -57,12 +57,12 @@ on the provider side, but it is **not trusted**: the local parser re-validates e
   numeric bounds), because Gemini documents 400 errors for schemas with many `anyOf` branches or numeric bounds.
 - Entities: strings 1 to 255 chars, no control characters; integers bounded as in `GOAL_ENTITY_RULES`.
 - Drop `reasoning_summary` from the output contract. It is never used for decisions, and it costs output tokens.
-- The LLM never emits HWNDs, PIDs, absolute paths it invented, URLs it composed, or shell text. `WebSearch` (W8)
-  takes a query and ARC builds the URL. File goals (W7) take a user-typed reference that the resolver maps inside
+- The LLM never emits HWNDs, PIDs, absolute paths it invented, URLs it composed, or shell text. `WebSearch` (M12)
+  takes the user's typed query and ARC builds the URL. File goals (W7) take a user-typed reference that the resolver maps inside
   approved roots.
-- A new action enters the schema when it gets a `PLANNER_GOAL_SPECS` entry. The W7 (M11) file actions have none on
-  purpose: the model cannot propose a file change, and `_reconcile_target_integrity` rejects one from any reasoner
-  ([FILE_ACTIONS_DESIGN.md](FILE_ACTIONS_DESIGN.md)).
+- A new action enters the schema when it gets a `PLANNER_GOAL_SPECS` entry. The W7 (M11) file actions and
+  `WebSearch` have none on purpose: the model cannot propose a file change or send text to a search engine, and `_reconcile_target_integrity` rejects one from any reasoner
+  ([FILE_ACTIONS_DESIGN.md](FILE_ACTIONS_DESIGN.md), [BROWSER_ACTIONS_DESIGN.md](BROWSER_ACTIONS_DESIGN.md)).
 
 ## 5. Reject rules (all before Phase 1, zero side effects)
 

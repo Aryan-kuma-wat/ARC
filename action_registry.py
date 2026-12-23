@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Dict, Any, List, Optional, Tuple
 from models import ActionSpec, RiskLevel, Intent, validate_foreground_identity_object
 from actions import (
-    Action, AppLaunchAction, FileOpenAction, WebOpenAction,
+    Action, AppLaunchAction, FileOpenAction, WebOpenAction, WebSearchAction,
     AppCloseAction, CreateFilePrepareAction,
     WindowFocusAction, WindowMinimizeAction, WindowMaximizeAction, WindowRestoreAction,
     WindowCloseAction, WindowMoveAction, WindowResizeAction,
@@ -74,6 +74,8 @@ class ActionRegistry:
         "CLOSE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowClose"}),
         "MOVE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowMove"}),
         "RESIZE_WINDOW": MappingProxyType({"classification": "supported", "action": "WindowResize"}),
+        # M12. Not in PLANNER_GOAL_SPECS: search text leaves the computer, so it only ever comes from the user.
+        "WEB_SEARCH": MappingProxyType({"classification": "supported", "action": "WebSearch"}),
         # M11. Deliberately not in PLANNER_GOAL_SPECS: the model cannot propose a change to the user's files.
         "CREATE_FOLDER": MappingProxyType({"classification": "supported", "action": "FolderCreate"}),
         "MOVE_FILE": MappingProxyType({"classification": "supported", "action": "FileMove"}),
@@ -172,6 +174,16 @@ class ActionRegistry:
             name="WebOpen",
             action_class=WebOpenAction,
             param_schema={"website_ref": str},
+            risk_level=RiskLevel.LOW,
+            required_permission=None,
+            is_destructive=False,
+            is_protected=False,
+        ))
+
+        self.register_action(ActionSpec(
+            name="WebSearch",
+            action_class=WebSearchAction,
+            param_schema={"query": str},
             risk_level=RiskLevel.LOW,
             required_permission=None,
             is_destructive=False,
@@ -692,6 +704,10 @@ class ActionRegistry:
             website_ref = entities.get("website") or ""
             browser_name = entities.get("browser")
             return [WebOpenAction(website_ref=website_ref, browser_name=browser_name, web_resolver=web_res, app_resolver=app_res, executor=exec_dep)]
+
+        elif goal == "WEB_SEARCH":
+            return [WebSearchAction(entities.get("query") or "", entities.get("engine"), web_resolver=web_res,
+                                    app_resolver=app_res, executor=exec_dep)]
 
         elif goal == "CREATE_NEW_FILE":
             target_app = entities.get("target_app") or context.get("app") or "notepad"

@@ -40,16 +40,8 @@ class ChainParser:
         # Normalize the command
         normalized = command.strip()
         
-        # Check if command contains any connectors
-        has_connector = False
-        norm_lower = normalized.lower()
-        for connector in ChainParser.CONNECTORS:
-            if f" {connector} " in norm_lower or f",{connector} " in norm_lower or f", {connector} " in norm_lower:
-                has_connector = True
-                break
-        
         # If no connector found, return single action
-        if not has_connector:
+        if not ChainParser.is_chained_command(normalized):
             return [normalized]
         
         # Split by connectors (case-insensitive)
@@ -71,26 +63,35 @@ class ChainParser:
         Returns:
             List of action strings
         """
-        # Start with the full command
-        result = [command]
+        # Start with the full command. Connectors are looked for in a copy whose quoted text is masked.
+        result = [(command, ChainParser._mask_quoted(command))]
         
         # Process each connector (longer phrases first)
         for connector in ChainParser.CONNECTORS:
             new_result = []
             
-            for segment in result:
+            for segment, masked in result:
                 # Split each segment by the current connector (case-insensitive)
                 # Supports optional comma and whitespace before connector
-                parts = re.split(
-                    rf"(?:,\s*|\s+){re.escape(connector)}\s+",
-                    segment,
-                    flags=re.IGNORECASE
-                )
-                new_result.extend(parts)
+                start = 0
+                for m in re.finditer(rf"(?:,\s*|\s+){re.escape(connector)}\s+", masked, flags=re.IGNORECASE):
+                    new_result.append((segment[start:m.start()], masked[start:m.start()]))
+                    start = m.end()
+                new_result.append((segment[start:], masked[start:]))
             
             result = new_result
         
-        return result
+        return [segment for segment, _masked in result]
+
+    @staticmethod
+    def _mask_quoted(command: str) -> str:
+        """
+        Same length, with text inside double quotes replaced, so "and" in a quoted name or search text is not a
+        connector. Unbalanced quotes are left alone; the malformed-command checks reject them.
+        """
+        if command.count('"') % 2:
+            return command
+        return re.sub(r'"[^"]*"', lambda m: "x" * len(m.group()), command)
     
     @staticmethod
     def is_chained_command(command: str) -> bool:
@@ -106,7 +107,7 @@ class ChainParser:
         if not command:
             return False
         
-        normalized = command.lower()
+        normalized = ChainParser._mask_quoted(command).lower()
         
         for connector in ChainParser.CONNECTORS:
             if f" {connector} " in normalized or f",{connector} " in normalized or f", {connector} " in normalized:

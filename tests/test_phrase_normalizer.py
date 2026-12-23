@@ -215,7 +215,7 @@ class TestNormalizerAlone(unittest.TestCase):
         imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         imported |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         self.assertEqual(imported, {"os", "re", "typing", "app_resolver", "chain_parser", "file_resolver",
-                                    "web_resolver"})
+                                    "intent_parser", "web_command_parser", "web_resolver"})
 
 
 if __name__ == "__main__":
