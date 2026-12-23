@@ -31,8 +31,9 @@ SEARCH_ENGINES: Mapping[str, Tuple[str, str]] = MappingProxyType({
 })
 DEFAULT_SEARCH_ENGINE = "duckduckgo"
 MAX_SEARCH_URL_CHARS = 2000  # what the permission prompt can show in full
-# DuckDuckGo sends "!w rust", "rust w!" and "\rust" straight on to another site.
-_DUCKDUCKGO_REDIRECT_RE = re.compile(r"(?:^|\s)!|!(?:\s|$)|^\s*\\")
+# DuckDuckGo sends "!w rust", "rust w!" and "\rust" straight on to another site. Its exact rules are not published,
+# so these characters and their look-alikes are refused anywhere in the text.
+_DUCKDUCKGO_REDIRECT_CHARS = frozenset("!\\\uff01\u00a1\ufe57\uff3c\ufe68")
 
 
 class SearchError(ValueError):
@@ -290,8 +291,8 @@ class WebResolver:
         if any(ord(c) < 32 or ord(c) == 127 for c in query):
             raise SearchError("The search text contains control characters.")
         name, prefix = cls.search_engine(engine)
-        if name == "DuckDuckGo" and _DUCKDUCKGO_REDIRECT_RE.search(query):
-            raise SearchError("DuckDuckGo can send a search with '!' or a leading '\\' to another site. Remove it, "
+        if name == "DuckDuckGo" and _DUCKDUCKGO_REDIRECT_CHARS.intersection(query):
+            raise SearchError("DuckDuckGo can send a search with '!' or '\\' to another site. Remove it, "
                               "or name another search engine.")
         try:
             url = prefix + urllib.parse.quote_plus(query.strip())

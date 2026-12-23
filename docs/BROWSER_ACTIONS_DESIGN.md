@@ -24,7 +24,8 @@ one dispatch call (`Executor.execute_website`). They can be steps in a chain wit
   Google and Bing, and the text is added percent-encoded. Only letters, digits, `_ . - ~`, `%` and `+` can appear after
   the prefix, so the text cannot change the scheme, host, path or parameters.
 - **Refused text:** control characters, characters that cannot be encoded, an address over 2,000 characters (the prompt
-  could not show it), and on DuckDuckGo `!` commands and a leading `\`, which forward the search to another site.
+  could not show it), and on DuckDuckGo any `!` or `\`, which can forward the search to another site.
+  Google and Bing accept them.
 - **The prompt** shows the search engine, the search text, the site, the full address and the browser.
 - **Default engine [D]:** DuckDuckGo. `ARC_SEARCH_ENGINE` changes it to `google` or `bing`. Any other value stops searches
   instead of falling back.

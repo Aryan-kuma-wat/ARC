@@ -125,12 +125,13 @@ class TestSearchAddress(WebTestCase):
                 WebResolver.search_url(text, "google")
 
     def test_duckduckgo_redirect_commands_are_refused(self):
-        for text in ("!w rust", "rust !w", "rust w!", "w! rust", "\\rust", " \\rust", "!ducky evil"):
+        for text in ("!w rust", "rust !w", "rust w!", "w! rust", "\\rust", " \\rust", "!ducky evil",
+                     "rust!w", "rust,!w", "(!w) rust", ".!w rust", "\uff01w rust", "\u00a1w rust", "\ufe57w rust",
+                     "a \\b", "\uff3crust", "a!=b"):
             with self.subTest(text=text):
                 with self.assertRaises(SearchError):
                     WebResolver.search_url(text, "duckduckgo")
                 WebResolver.search_url(text, "google")  # has no such commands
-        WebResolver.search_url("a!=b", "duckduckgo")
 
     def test_only_listed_engines(self):
         for engine in ("evil", "https://evil.example/?q=", "Google", "google.com", "yahoo"):
