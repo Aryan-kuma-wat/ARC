@@ -8,6 +8,7 @@ A command-driven desktop automation system.
 import json
 import sys
 from arc_engine import ArcEngine
+from permission import ConsoleApprover
 from trace_report import render_traces, traces_to_export
 
 TRACE_COMMANDS = ("trace", "trace json")
@@ -50,10 +51,10 @@ def main():
     trace_json = "--trace-json" in raw_args
     cmd_args = [arg for arg in raw_args if arg not in ("--live", "--trace", "--trace-json")]
 
-    engine = ArcEngine(live=live)
+    engine = ArcEngine(live=live, plan_approver=ConsoleApprover())
     engine.state = ArcEngine.STATE_ACTIVE
 
-    # Non-interactive CLI argument mode (for automated & controlled testing)
+    # One command given as arguments. It still asks for approval, so without a terminal nothing runs (M10).
     if cmd_args:
         command = " ".join(cmd_args).strip()
         if command:

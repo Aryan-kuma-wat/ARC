@@ -37,6 +37,7 @@ from reasoning_transport import (
     TransportError,
     TransportTimeoutError,
 )
+from permission import PlanApprover
 from plan_validator import PlanValidator
 from window_resolver import IWindowResolver, WindowResolverError
 from actions import (
@@ -137,6 +138,7 @@ class ArcEngine:
         allow_move: Optional[bool] = None,
         allow_resize: Optional[bool] = None,
         controller_mode: Optional[bool] = None,
+        plan_approver: Optional[PlanApprover] = None,
     ):
         self.state = self.STATE_INACTIVE
         self.live = live
@@ -197,6 +199,7 @@ class ArcEngine:
             allow_move=allow_move,
             allow_resize=allow_resize,
             controller_mode=init_controller_mode,
+            plan_approver=plan_approver,
         )
         self.context_store = ContextStore()
         self.context_resolver = ContextResolver()
@@ -1540,7 +1543,15 @@ class ArcEngine:
                     failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
                 )
 
-            # Phase 3: Sequential Execution (reached ONLY when 100% of steps are prepared)
+            # Phase 2d (M10): the user approves the whole chain once, before its first step.
+            approval, (_ok, perm_status, perm_category, perm_msg) = self.execution_engine.request_chain_approval(
+                prepared_steps, bindings
+            )
+            if approval is None:
+                return ExecutionResult(status=perm_status, message=perm_msg, failure_category=perm_category,
+                                       error=perm_msg)
+
+            # Phase 3: Sequential Execution (reached ONLY when 100% of steps are prepared and approved)
             self._chain_context = ExecutionContext()
             # M8.2: identity of what each verified step opened or acted on (index -> {"pids", "hwnds"}).
             launch_identity: Dict[int, Dict[str, Any]] = {}
@@ -1605,8 +1616,9 @@ class ArcEngine:
                                                  dispatched=False)
                             return _chain_stop(ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
                     selection_before = getattr(self, "pending_selection", None)
-                    step_res = self._execute_single_action_structured(action_cmd, step_index=i,
-                                                                      expected_identity=expected_identity)
+                    with self.execution_engine.approval_scope(approval, i, expected_identity):
+                        step_res = self._execute_single_action_structured(action_cmd, step_index=i,
+                                                                          expected_identity=expected_identity)
                     selection_after = getattr(self, "pending_selection", None)
                     # INFO-7: a step that only asked the user to pick a file dispatched nothing, so it must
                     # never be listed as "Already done (verified)".
@@ -1646,7 +1658,8 @@ class ArcEngine:
                                          dispatched=False)
                     break
 
-                res = self._execute_plan_safely(pre_plan)
+                with self.execution_engine.approval_scope(approval, i):
+                    res = self._execute_plan_safely(pre_plan)
                 all_action_results.extend(res.action_results)
                 all_observations.extend(res.observations)
                 all_verification_results.extend(res.verification_results)

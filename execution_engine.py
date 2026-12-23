@@ -3,8 +3,10 @@ ARC Execution Engine - Milestone 1B
 Executes Action Plans, enforces safety risk policies, orchestrates Observer & Verifier, records ExecutionTrace, and produces ExecutionResult.
 """
 
+import contextlib
 import os
 import re
+from contextvars import ContextVar
 from typing import List, Dict, Any, Optional, Set, Tuple, Collection, Mapping, Sequence
 from unittest.mock import MagicMock, Mock, NonCallableMock, Base as _MockBase
 from models import (
@@ -43,6 +45,20 @@ from close_authorization import (
     _register_engine_issuer,
     authorize_close_execution,
 )
+from permission import (
+    DENIED_MESSAGE, NO_USER_MESSAGE, PROMPT_FAILED_MESSAGE,
+    ApprovalDecision, ApprovedStep, ChainApproval, PermissionRequest, PlanApprover, PlanStep,
+    default_plan_approver, describe_action, describe_ask_again_step, describe_bound_step,
+)
+
+# (engine, ChainApproval, step number, identity of the window an earlier step opened) while a chain step runs.
+_APPROVAL_SCOPE: ContextVar[Optional[Tuple[Any, ChainApproval, int, Optional[Dict[str, Any]]]]] = ContextVar(
+    "arc_approval_scope", default=None
+)
+
+# (ok, status, category, message), the shape every Phase 1 policy check returns.
+_CheckResult = Tuple[bool, ExecutionStatus, FailureCategory, str]
+_CHECK_PASSED: _CheckResult = (True, ExecutionStatus.SUCCESS, FailureCategory.UNKNOWN, "")
 
 
 class ExecutionEngine:
@@ -65,7 +81,12 @@ class ExecutionEngine:
         allow_resize: Optional[bool] = None,
         controller_mode: bool = False,
         allow_test_doubles: bool = False,
+        plan_approver: Optional[PlanApprover] = None,
     ):
+        if plan_approver is not None and not isinstance(plan_approver, PlanApprover):
+            raise TypeError(f"plan_approver must be a PlanApprover, got {type(plan_approver).__name__}.")
+        # M10: who is asked before Phase 2. None means nobody can be asked, so every plan is denied.
+        self._plan_approver = plan_approver
         self.window_resolver = window_resolver
         self.action_registry = action_registry or ActionRegistry()
         self._capability_specs, self._capability_aliases = self.action_registry.snapshot_capabilities()
@@ -967,11 +988,138 @@ class ExecutionEngine:
 
         return True, ExecutionStatus.SUCCESS, FailureCategory.UNKNOWN, ""
 
+    # ---- M10: permission prompt --------------------------------------------------------------------------
+
+    def _ask_permission(self, command: str, steps: Sequence[PlanStep]) -> _CheckResult:
+        """Show the plan and wait for the answer. Anything but an explicit APPROVED denies."""
+        def denied(message: str) -> _CheckResult:
+            return False, ExecutionStatus.BLOCKED, FailureCategory.PERMISSION_DENIED, message
+
+        try:
+            approver = self._plan_approver or default_plan_approver()
+            decision = approver.decide(PermissionRequest(command=command, steps=tuple(steps)))
+        except Exception as exc:
+            return denied(PROMPT_FAILED_MESSAGE.format(reason=f"{type(exc).__name__}: {exc}"))
+        if decision is ApprovalDecision.APPROVED:
+            return _CHECK_PASSED
+        return denied(NO_USER_MESSAGE if decision is ApprovalDecision.NO_USER else DENIED_MESSAGE)
+
+    @staticmethod
+    def _recheck_after_answer(actions: Sequence[Any], shown: Sequence[SemanticActionSnapshot]) -> _CheckResult:
+        """
+        The user may take minutes to answer. Validate every action again and require each one to be exactly
+        what was shown, before the first side effect. Phase 2 still revalidates each action at dispatch.
+        """
+        def unchanged() -> bool:
+            return tuple(SemanticActionSnapshot.from_action(a) for a in actions) == tuple(shown)
+
+        problem = None
+        try:
+            # Compared before validating too: validate() would silently repair a tampered field.
+            if not unchanged():
+                problem = "The plan is no longer the one you approved."
+            for action in actions if problem is None else ():
+                valid, message = action.validate()
+                if not valid:
+                    problem = message
+                    break
+            if problem is None and not unchanged():
+                problem = "The plan is no longer the one you approved."
+        except Exception as exc:
+            problem = f"{type(exc).__name__}: {exc}"
+        if problem is None:
+            return _CHECK_PASSED
+        return False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED, (
+            f"Not run: something changed while ARC waited for your answer. {problem}"
+        )
+
+    def _approve_locked_plan(self, command: str, actions: Tuple[Any, ...],
+                             snapshots: Tuple[SemanticActionSnapshot, ...]) -> _CheckResult:
+        """Gate between Phase 1 and Phase 2: use the chain approval covering this step, or ask now."""
+        scope = _APPROVAL_SCOPE.get()
+        if scope is not None and scope[0] is self:
+            _engine, approval, step, expected_identity = scope
+            if not approval.needs_new_answer(step):
+                covered, message = approval.use(step, actions, snapshots, expected_identity)
+                if covered:
+                    return _CHECK_PASSED
+                return False, ExecutionStatus.BLOCKED, FailureCategory.PERMISSION_DENIED, message
+        try:
+            steps = [describe_action(a) for a in actions]
+        except Exception as exc:
+            return False, ExecutionStatus.BLOCKED, FailureCategory.PERMISSION_DENIED, (
+                PROMPT_FAILED_MESSAGE.format(reason=f"{type(exc).__name__}: {exc}")
+            )
+        answer = self._ask_permission(command, steps)
+        return self._recheck_after_answer(actions, snapshots) if answer[0] else answer
+
+    def request_chain_approval(self, prepared_steps: Sequence[Tuple[str, Optional[Plan], Sequence[Intent]]],
+                               bindings: Mapping[int, int]) -> Tuple[Optional[ChainApproval], _CheckResult]:
+        """
+        Ask once for a whole chain, before its first step. ``prepared_steps`` are (command, plan, intents),
+        with plan None for steps like "close it" whose window does not exist yet; ``bindings`` maps those to
+        the earlier step they refer to. Returns the approval to run each step under, or None and the reason.
+        """
+        shown: List[PlanStep] = []
+        approved: Dict[int, ApprovedStep] = {}
+        actions: List[Any] = []
+        snapshots: List[SemanticActionSnapshot] = []
+        try:
+            for number, (command, plan, intents) in enumerate(prepared_steps, 1):
+                if plan is None:
+                    if number not in bindings:
+                        shown.append(describe_ask_again_step(command))
+                        approved[number] = ApprovedStep()
+                        continue
+                    intent = intents[0]
+                    capability = self.action_registry.classify_intent_goal(intent.goal)["action"]
+                    if self.action_registry.is_close_action(capability):
+                        # "close it" may only ever close the bound window, never every window of the app.
+                        capability = "WindowClose"
+                    params = {k: intent.entities[k] for k in ("x", "y", "width", "height") if k in intent.entities}
+                    shown.append(describe_bound_step(capability, bindings[number], params))
+                    approved[number] = ApprovedStep(capability=capability, params=params)
+                elif not plan.actions:
+                    shown.append(PlanStep("No desktop action (turns ARC on or off)", (("You typed", command),)))
+                else:
+                    step_snapshots = tuple(SemanticActionSnapshot.from_action(a) for a in plan.actions)
+                    described = [describe_action(a) for a in plan.actions]
+                    # Keep one number per chain step, so "the window that step 1 opens" is unambiguous.
+                    shown.append(described[0] if len(described) == 1 else PlanStep(
+                        f"Do {len(described)} actions",
+                        tuple(pair for d in described for pair in (("Action", d.title),) + d.details
+                              + ((("Warning", d.warning),) if d.warning else ())),
+                    ))
+                    approved[number] = ApprovedStep(snapshots=step_snapshots)
+                    actions.extend(plan.actions)
+                    snapshots.extend(step_snapshots)
+        except Exception as exc:
+            return None, (False, ExecutionStatus.BLOCKED, FailureCategory.PERMISSION_DENIED,
+                          PROMPT_FAILED_MESSAGE.format(reason=f"{type(exc).__name__}: {exc}"))
+        if approved:
+            result = self._ask_permission(", then ".join(step[0] for step in prepared_steps), shown)
+            if result[0]:
+                result = self._recheck_after_answer(actions, snapshots)
+            if not result[0]:
+                return None, result
+        return ChainApproval(approved), _CHECK_PASSED
+
+    @contextlib.contextmanager
+    def approval_scope(self, approval: ChainApproval, step: int,
+                       expected_identity: Optional[Dict[str, Any]] = None):
+        """Run one chain step under an approval from request_chain_approval."""
+        token = _APPROVAL_SCOPE.set((self, approval, step, expected_identity))
+        try:
+            yield
+        finally:
+            _APPROVAL_SCOPE.reset(token)
+
     def execute_plan(self, plan: Plan) -> ExecutionResult:
         """
         Execute an Action Plan using strict two-phase execution:
         Phase 1 validates the entire plan, all targets, authorization, compatibility,
         and action preconditions BEFORE any action executes in Phase 2.
+        Between them (M10) the user must approve the validated plan; a denied plan has zero side effects.
         """
         if plan is None:
             trace = self.trace_logger.start_trace("", None, [])
@@ -1277,6 +1425,20 @@ class ExecutionEngine:
                 message=snap_err,
                 failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
                 error=snap_err,
+                trace_id=trace.execution_id,
+            )
+
+        # M10: the user approves exactly the plan that Phase 1 locked.
+        perm_ok, perm_status, perm_cat, perm_msg = self._approve_locked_plan(
+            raw_cmd, actions_snapshot, validated_action_snapshots
+        )
+        if not perm_ok:
+            self.trace_logger.end_trace(trace.execution_id, perm_status, perm_cat)
+            return ExecutionResult(
+                status=perm_status,
+                message=perm_msg,
+                failure_category=perm_cat,
+                error=perm_msg,
                 trace_id=trace.execution_id,
             )
 

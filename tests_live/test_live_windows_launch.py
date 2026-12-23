@@ -30,6 +30,18 @@ LIVE_ENABLED = IS_WINDOWS and LIVE_OPT_IN
 LIVE_SKIP_REASON = "live Windows lane: requires Windows and ARC_LIVE_DESKTOP_TESTS=1 (CI runner only)"
 
 
+def _approve_all():
+    """Stands in for the user on the disposable CI runner: approves every plan and prints what was shown."""
+    from permission import ApprovalDecision, PlanApprover, render_request
+
+    class _Approve(PlanApprover):
+        def decide(self, request):
+            print("\n[live] approved plan:\n" + render_request(request))
+            return ApprovalDecision.APPROVED
+
+    return _Approve()
+
+
 def _notepad_pids():
     out = subprocess.run(
         ["tasklist", "/FO", "CSV", "/NH", "/FI", "IMAGENAME eq notepad.exe"],
@@ -60,7 +72,7 @@ class TestLiveNotepadLaunchVerification(unittest.TestCase):
         from arc_engine import ArcEngine
         from models import ExecutionStatus
 
-        engine = ArcEngine()
+        engine = ArcEngine(plan_approver=_approve_all())
         engine.state = ArcEngine.STATE_ACTIVE
         result = engine.process_command_to_result("open notepad")
         new_pids = _notepad_pids() - self._before
@@ -91,7 +103,7 @@ class TestLiveNotepadLaunchVerification(unittest.TestCase):
         from models import ExecutionStatus
         from trace_report import render_trace
 
-        engine = ArcEngine()
+        engine = ArcEngine(plan_approver=_approve_all())
         engine.state = ArcEngine.STATE_ACTIVE
         before_traces = len(engine.get_trace_history())
         result = engine.process_command_to_result("open notepad then open notepad")
@@ -149,7 +161,8 @@ class TestLiveContextualClose(unittest.TestCase):
         from arc_engine import ArcEngine
         from windows_resolver import WindowsApiResolver
 
-        engine = ArcEngine(allow_close=True, window_resolver=WindowsApiResolver(allow_close=True))
+        engine = ArcEngine(allow_close=True, window_resolver=WindowsApiResolver(allow_close=True),
+                           plan_approver=_approve_all())
         engine.state = ArcEngine.STATE_ACTIVE
         return engine
 

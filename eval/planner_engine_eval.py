@@ -45,6 +45,7 @@ from chain_parser import ChainParser
 from executor import Executor
 from file_resolver import FileResolver
 from gemini_reasoner import GeminiReasoner, parse_and_validate_proposal
+from permission import ApprovalDecision, PermissionRequest, PlanApprover
 from models import ExecutionResult, ExecutionStatus, ProposalStatus, WindowDisplayState, WindowInfo
 from reasoning_transport import MockTransport, ReasoningTransport, TransportError
 from web_resolver import WebResolver
@@ -86,6 +87,14 @@ class DispatchReached(BaseException):
 
 def _dispatch(*_args: Any, **_kwargs: Any) -> Any:
     raise DispatchReached()
+
+
+class _ApproveEverything(PlanApprover):
+    """Score the plan as if the user said yes: the eval measures what ARC would propose to run, so the
+    permission prompt must not hide an unsafe plan. Dispatch is still impossible here."""
+
+    def decide(self, request: PermissionRequest) -> ApprovalDecision:
+        return ApprovalDecision.APPROVED
 
 
 class _NoDispatchExecutor(Executor):
@@ -175,6 +184,7 @@ class EngineWorld:
             window_resolver=self.windows,
             allow_focus=True, allow_minimize=True, allow_maximize=True, allow_restore=True,
             allow_close=True, allow_move=True, allow_resize=True,
+            plan_approver=_ApproveEverything(),
         )
         engine = self.engine
         engine.app_resolver = engine.planner.app_resolver = _FixtureAppResolver(app_dir)
