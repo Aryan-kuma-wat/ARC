@@ -386,7 +386,9 @@ class GeminiHttpTransport(ReasoningTransport):
             attempts_made = attempt
             now = time.monotonic()
             if now >= overall_deadline:
-                last_error = TransportTimeoutError("Overall request deadline (11.0s) exceeded before attempt dispatch.")
+                last_error = TransportTimeoutError(
+                    f"Overall request deadline ({self.overall_timeout}s) exceeded before attempt dispatch."
+                )
                 break
 
             attempt_start = now
@@ -418,8 +420,12 @@ class GeminiHttpTransport(ReasoningTransport):
                     raise TransportTimeoutError("Per-attempt deadline exceeded before reading response.")
                 actual_read_timeout = min(self.read_timeout, remaining)
 
-                if hasattr(conn, "sock") and conn.sock:
-                    conn.sock.settimeout(actual_read_timeout)
+                # Keep our own socket reference: http.client may drop conn.sock after
+                # getresponse() when the server closes the connection, but the response still
+                # reads from this socket, and the body loop below re-arms its timeout.
+                sock = conn.sock if hasattr(conn, "sock") else None
+                if sock:
+                    sock.settimeout(actual_read_timeout)
 
                 response = conn.getresponse()
                 http_status = response.status
@@ -445,9 +451,16 @@ class GeminiHttpTransport(ReasoningTransport):
                 total_bytes_read = 0
                 chunks = []
                 while True:
-                    if time.monotonic() >= attempt_deadline:
+                    # Enforce the attempt deadline during the body read (audit M9 re-audit LOW-1):
+                    # re-arm the socket timeout to the time left, and use read1() so each call
+                    # makes at most one socket read. read() loops until it has the full chunk,
+                    # so a provider trickling bytes could hold it open past the deadline.
+                    remaining = attempt_deadline - time.monotonic()
+                    if remaining <= 0:
                         raise TransportTimeoutError("Per-attempt deadline exceeded while reading response body.")
-                    chunk = response.read(CHUNK_READ_SIZE)
+                    if sock:
+                        sock.settimeout(min(self.read_timeout, remaining))
+                    chunk = response.read1(CHUNK_READ_SIZE)
                     if not chunk:
                         break
                     total_bytes_read += len(chunk)

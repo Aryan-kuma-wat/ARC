@@ -40,6 +40,10 @@ class MockHTTPResponse:
         self._offset += chunk_size
         return chunk
 
+    def read1(self, chunk_size=4096):
+        # The transport reads the body with read1() (at most one socket read per call)
+        return self.read(chunk_size)
+
     def getheader(self, name, default=None):
         return self.headers.get(name, default)
 
@@ -555,3 +559,63 @@ class TestM9LiveTimeoutBudget(unittest.TestCase):
         self.assertIn("Read timed out", str(ctx.exception))
         self.assertEqual(len(conn.request_calls), 1)
         self.assertEqual(t.get_last_telemetry()["attempts"], 1)
+
+
+class TestM91BodyReadDeadline(unittest.TestCase):
+    """
+    M9 re-audit LOW-1: the attempt deadline must hold while the response body is read. Uses a
+    real localhost socket whose server sends headers at once, then trickles one body byte every
+    0.1 s (each gap shorter than the read timeout).
+    """
+
+    def _trickle_server(self, content_length=2000, gap=0.1, max_seconds=4.0):
+        import threading
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+
+        def serve():
+            try:
+                c, _ = srv.accept()
+                c.recv(65536)
+                c.sendall((
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    f"Content-Length: {content_length}\r\n\r\n"
+                ).encode())
+                end = time.monotonic() + max_seconds
+                while time.monotonic() < end:
+                    c.sendall(b" ")
+                    time.sleep(gap)
+                c.close()
+            except OSError:
+                pass
+            finally:
+                srv.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        return port
+
+    def test_trickled_body_cannot_outlive_attempt_deadline(self):
+        import http.client
+        port = self._trickle_server()
+        t = GeminiHttpTransport(
+            api_key="k", connect_timeout=0.5, read_timeout=0.5,
+            attempt_timeout=0.8, overall_timeout=1.0, max_attempts=1,
+        )
+        with patch.object(t, "_create_connection",
+                          side_effect=lambda h, p, timeout: http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)):
+            start = time.monotonic()
+            with self.assertRaises(TransportTimeoutError):
+                t.send({"instructions": "x", "user_goal": "y"})
+            elapsed = time.monotonic() - start
+        # Deadline 0.8 s; allow one socket read of slack. Before the fix this ran for the
+        # server's full 4 s trickle.
+        self.assertLess(elapsed, 1.3)
+        self.assertEqual(t.get_last_telemetry()["attempts"], 1)
+
+    def test_overall_deadline_message_uses_configured_cap(self):
+        import inspect
+        src = inspect.getsource(GeminiHttpTransport.send)
+        self.assertNotIn("(11.0s)", src)
