@@ -35,6 +35,11 @@ from actions import (
     validate_app_close_target,
     validate_window_close_target,
 )
+from file_actions import (
+    FILE_ACTION_TYPES, BaseFileAction, FileCopyAction, FileMoveAction, FileRenameAction, FolderCreateAction,
+    file_dispatch,
+)
+from file_access import ApprovedFolders
 from observer import Observer
 from verifier import Verifier
 from trace_logger import TraceLogger
@@ -79,14 +84,20 @@ class ExecutionEngine:
         allow_close: Optional[bool] = None,
         allow_move: Optional[bool] = None,
         allow_resize: Optional[bool] = None,
+        allow_files: Optional[bool] = None,
         controller_mode: bool = False,
         allow_test_doubles: bool = False,
         plan_approver: Optional[PlanApprover] = None,
+        approved_folders: Optional[ApprovedFolders] = None,
     ):
         if plan_approver is not None and not isinstance(plan_approver, PlanApprover):
             raise TypeError(f"plan_approver must be a PlanApprover, got {type(plan_approver).__name__}.")
         # M10: who is asked before Phase 2. None means nobody can be asked, so every plan is denied.
         self._plan_approver = plan_approver
+        if approved_folders is not None and type(approved_folders) is not ApprovedFolders:
+            raise TypeError(f"approved_folders must be ApprovedFolders, got {type(approved_folders).__name__}.")
+        # M11: the only list a file action may carry. None means no file action can run.
+        self._approved_folders = approved_folders
         self.window_resolver = window_resolver
         self.action_registry = action_registry or ActionRegistry()
         self._capability_specs, self._capability_aliases = self.action_registry.snapshot_capabilities()
@@ -115,6 +126,7 @@ class ExecutionEngine:
             "close": False,
             "move": False,
             "resize": False,
+            "files": False,
         }
         self._init_authorization_policy(
             authorized_window_actions=authorized_window_actions,
@@ -125,6 +137,7 @@ class ExecutionEngine:
             allow_close=allow_close,
             allow_move=allow_move,
             allow_resize=allow_resize,
+            allow_files=allow_files,
         )
 
     def _init_authorization_policy(
@@ -137,6 +150,7 @@ class ExecutionEngine:
         allow_close: Optional[bool] = None,
         allow_move: Optional[bool] = None,
         allow_resize: Optional[bool] = None,
+        allow_files: Optional[bool] = None,
     ) -> None:
         """
         Initialize and validate engine-level authorization permissions for Gate 5D window actions.
@@ -150,6 +164,7 @@ class ExecutionEngine:
             "close": allow_close,
             "move": allow_move,
             "resize": allow_resize,
+            "files": allow_files,
         }
 
         # 1. Validate boolean type of any explicitly passed kwargs
@@ -360,6 +375,12 @@ class ExecutionEngine:
     _ENGINE_CLOSE_GOALS = frozenset({
         "CLOSE", "CLOSE_APP", "CLOSE_WINDOW", "WINDOW_CLOSE"
     })
+    _ENGINE_FILE_GOALS = {
+        "CREATE_FOLDER": FolderCreateAction,
+        "MOVE_FILE": FileMoveAction,
+        "COPY_FILE": FileCopyAction,
+        "RENAME_FILE": FileRenameAction,
+    }
     _ENGINE_WINDOW_GOALS = frozenset({
         "FOCUS_WINDOW", "SWITCH_TO_WINDOW", "ACTIVATE_WINDOW",
         "MINIMIZE_WINDOW", "MINIMIZE", "MAXIMIZE_WINDOW", "MAXIMIZE",
@@ -406,6 +427,7 @@ class ExecutionEngine:
         WindowCloseAction,
         WindowMoveAction,
         WindowResizeAction,
+        *FILE_ACTION_TYPES,
     })
     _SAFE_LEGACY_MOCK_CAPABILITIES = frozenset({
         "AppLaunch",
@@ -528,6 +550,10 @@ class ExecutionEngine:
             for act in actions_list:
                 if not isinstance(act, BaseWindowAction):
                     return False, f"Incompatible action '{type(act).__name__}' for window-close intent goal '{goal_upper}'."
+        elif goal_upper in cls._ENGINE_FILE_GOALS:
+            for act in actions_list:
+                if type(act) is not cls._ENGINE_FILE_GOALS[goal_upper]:
+                    return False, f"Incompatible action '{type(act).__name__}' for file intent goal '{goal_upper}'."
         elif goal_upper in cls._ENGINE_WINDOW_GOALS or goal_upper in compact_win_goals or is_descriptive_win_goal:
             for act in actions_list:
                 if not isinstance(act, BaseWindowAction):
@@ -536,7 +562,7 @@ class ExecutionEngine:
             # Custom/test goals must never smuggle launch/open/close/window actions without a matching intent
             restricted = (
                 AppLaunchAction, FileOpenAction, WebOpenAction, CreateFilePrepareAction,
-                AppCloseAction, BaseWindowAction,
+                AppCloseAction, BaseWindowAction, BaseFileAction,
             )
             for act in actions_list:
                 if isinstance(act, restricted):
@@ -776,6 +802,11 @@ class ExecutionEngine:
                 if hasattr(action, "_constructed_width") and (w != action._constructed_width or h != action._constructed_height):
                     return False, "WindowResize dimensions were modified after construction."
 
+        if isinstance(action, BaseFileAction):
+            if self._approved_folders is None or action.approved_folders is not self._approved_folders:
+                return False, f"'{act_name}' does not use this engine's list of approved folders."
+            if not action.parameters_unchanged():
+                return False, f"{act_name} parameters were modified after construction."
         if isinstance(action, AppLaunchAction):
             app_name = params.get("app_name")
             if not isinstance(app_name, str) or not app_name.strip():
@@ -869,6 +900,7 @@ class ExecutionEngine:
         "_constructed_y",
         "_constructed_width",
         "_constructed_height",
+        "_constructed_params",
     })
     _PERMITTED_VALIDATION_FIELDS = frozenset({
         "resolved_path",
@@ -882,6 +914,10 @@ class ExecutionEngine:
         "validated_pid",
         "validated_title",
         "validated_process_name",
+        "source_path",
+        "destination_path",
+        "_source_identity",
+        "_parent_identity",
         "_validation_seal",
     })
 
@@ -1569,7 +1605,8 @@ class ExecutionEngine:
                     finally:
                         _ACTIVE_ISSUANCE_PROOF.reset(proof_token)
                 else:
-                    exec_success, exec_msg, exec_data = action.execute()
+                    with file_dispatch(action) if isinstance(action, BaseFileAction) else contextlib.nullcontext():
+                        exec_success, exec_msg, exec_data = action.execute()
             except Exception as exc:
                 diag = f"{type(exc).__name__}: {exc}"
                 is_expected = isinstance(exc, (WindowResolverError, OSError, RuntimeError))

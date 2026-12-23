@@ -144,6 +144,7 @@ class ExpectedState:
     requires_launch_delta_for_success: bool = False
     expected_title_keywords: Tuple[str, ...] = ()
     baseline_observation: Optional[Dict[str, Any]] = None
+    file_change: Optional[Dict[str, Any]] = None  # M11: kind, source, destination, source_identity
 
 
 @dataclass
@@ -885,6 +886,11 @@ _ACTION_SEMANTIC_FIELDS: Tuple[str, ...] = (
     "_constructed_y",
     "_constructed_width",
     "_constructed_height",
+    "source_path",
+    "destination_path",
+    "_source_identity",
+    "_parent_identity",
+    "_constructed_params",
     "_validation_seal",
 )
 
@@ -895,6 +901,7 @@ _ACTION_DEPENDENCY_FIELDS: Tuple[str, ...] = (
     "app_resolver",
     "file_resolver",
     "web_resolver",
+    "approved_folders",
 )
 
 

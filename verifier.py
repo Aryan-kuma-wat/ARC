@@ -240,6 +240,10 @@ class Verifier:
         if action_kind == "web_open":
             return self._verify_web_open(expected_state, observation_data, action_name, matched_conditions, unmatched_conditions)
 
+        if action_kind == "file_change":
+            return self._verify_file_change(expected_state.file_change or {}, observation_data.get("file_change") or {},
+                                            action_name)
+
         # Check if process/file/window verification was unsupported/uncertain
         if not expected_state.process_name and not expected_state.file_path and not expected_state.window_state:
             return VerificationResult(
@@ -337,6 +341,39 @@ class Verifier:
             telemetry_available=True,
             matched_conditions=matched_conditions,
             unmatched_conditions=[]
+        )
+
+    @staticmethod
+    def _verify_file_change(change: Dict[str, Any], seen: Dict[str, Any], action_name: str) -> VerificationResult:
+        """M11: SUCCESS only when the disk shows the exact change that was approved."""
+        kind, original = change.get("kind"), change.get("source_identity")
+        source, destination = seen.get("source"), seen.get("destination")
+        if kind == "create":
+            checks = [("the new folder exists", destination is not None and destination[0] == "folder")]
+        elif kind == "move":
+            checks = [("the original name is gone", source is None),
+                      ("the item at the destination is the original one",
+                       bool(original) and destination is not None and destination[:3] == original[:3])]
+        elif kind == "copy":
+            checks = [("the original is unchanged", bool(original) and source == original),
+                      ("the copy is a separate file",
+                       bool(original) and destination is not None and destination[:3] != original[:3]),
+                      ("the contents are identical", seen.get("same_content") is True)]
+        else:
+            checks = [("the kind of change is known", False)]
+        matched = [text for text, ok in checks if ok]
+        unmatched = [text for text, ok in checks if not ok]
+        if not unmatched:
+            return VerificationResult(verified=True, status=ExecutionStatus.SUCCESS, matched_conditions=matched,
+                                      details=f"Checked on disk for {action_name}: {', '.join(matched)}.")
+        # A move whose original is gone did happen; only which file arrived is unclear (some drives reuse ids).
+        unclear = kind == "move" and source is None and destination is not None
+        return VerificationResult(
+            verified=False,
+            status=ExecutionStatus.NOT_VERIFIED if unclear else ExecutionStatus.FAILED,
+            category=FailureCategory.VERIFICATION_FAILED,
+            details=f"Could not confirm on disk for {action_name} that: {', '.join(unmatched)}.",
+            matched_conditions=matched, unmatched_conditions=unmatched,
         )
 
     def _verify_uwp_launch(

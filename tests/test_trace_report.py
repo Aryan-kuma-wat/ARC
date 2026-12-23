@@ -471,10 +471,13 @@ class TestM71EngineHasNoDirectDispatch(unittest.TestCase):
         "set_foreground_window", "terminate_process", "kill",
         # browser
         "open_new", "open_new_tab",
+        # file changes (M11)
+        "create_folder", "rename_no_replace", "copy_no_replace", "file_dispatch", "mkdir", "makedirs", "rename",
+        "unlink", "rmdir", "rmtree",
     }
     ALLOWED_IMPORTS = {
         "action_registry", "actions", "app_closer", "app_resolver", "chain_parser", "context_resolver",
-        "context_store", "copy", "execution_engine", "executor", "file_resolver", "gemini_reasoner",
+        "context_store", "copy", "execution_engine", "executor", "file_access", "file_command_parser", "file_resolver", "gemini_reasoner",
         "intent_parser", "json", "models", "os", "permission", "phrase_normalizer", "plan_validator", "planner", "re", "reasoner",
         "reasoning_transport", "time", "typing", "urllib", "web_resolver", "window_resolver", "windows_resolver",
     }

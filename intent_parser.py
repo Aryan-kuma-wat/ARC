@@ -6,6 +6,7 @@ Handles natural language understanding and structured Intent extraction.
 import re
 from typing import Dict, Tuple, Optional
 from models import Intent
+from file_command_parser import parse_file_command
 from actions import (
     is_positional_or_relational_window_target,
     is_raw_numeric_window_target,
@@ -50,6 +51,12 @@ class IntentParser:
     INTENT_MOVE_WINDOW = "MOVE_WINDOW"
     INTENT_RESIZE_WINDOW = "RESIZE_WINDOW"
 
+    # M11 file and folder intents (grammar in file_command_parser)
+    INTENT_CREATE_FOLDER = "CREATE_FOLDER"
+    INTENT_MOVE_FILE = "MOVE_FILE"
+    INTENT_COPY_FILE = "COPY_FILE"
+    INTENT_RENAME_FILE = "RENAME_FILE"
+
     # Direct browser specification (e.g., "open youtube in edge")
     INTENT_OPEN_IN_BROWSER = "OPEN_IN_BROWSER"
     
@@ -77,6 +84,10 @@ class IntentParser:
         INTENT_CLOSE_WINDOW,
         INTENT_MOVE_WINDOW,
         INTENT_RESIZE_WINDOW,
+        INTENT_CREATE_FOLDER,
+        INTENT_MOVE_FILE,
+        INTENT_COPY_FILE,
+        INTENT_RENAME_FILE,
         INTENT_NEW_TAB,
         INTENT_SAVE_FILE,
         INTENT_MINIMIZE,
@@ -244,6 +255,11 @@ class IntentParser:
             return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
         if re.search(r'\b(?:and\s+and|then\s+then|and\s+then|then\s+and|(?:and|then|after\s+that|followed\s+by)\s+(?:and|then|followed\s+by))\b', normalized):
             return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
+
+        # M11: create folder, move, copy and rename. Before the looser "new file" checks below.
+        file_intent = parse_file_command(raw_cmd)
+        if file_intent is not None:
+            return file_intent
 
         # Check if command starts with an action keyword ("open", "launch", etc.)
         starts_with_action = any(normalized.startswith(action + " ") for action in self.action_keywords)

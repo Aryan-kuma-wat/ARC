@@ -60,7 +60,9 @@ on the provider side, but it is **not trusted**: the local parser re-validates e
 - The LLM never emits HWNDs, PIDs, absolute paths it invented, URLs it composed, or shell text. `WebSearch` (W8)
   takes a query and ARC builds the URL. File goals (W7) take a user-typed reference that the resolver maps inside
   approved roots.
-- New W7/W8 actions enter the schema automatically when registered. There is no separate prompt edit.
+- A new action enters the schema when it gets a `PLANNER_GOAL_SPECS` entry. The W7 (M11) file actions have none on
+  purpose: the model cannot propose a file change, and `_reconcile_target_integrity` rejects one from any reasoner
+  ([FILE_ACTIONS_DESIGN.md](FILE_ACTIONS_DESIGN.md)).
 
 ## 5. Reject rules (all before Phase 1, zero side effects)
 

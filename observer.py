@@ -4,12 +4,14 @@ Gathers current OS system state telemetry without evaluation.
 """
 
 import csv
+import filecmp
 import io
 import os
 import math
 import time
 import subprocess
 from typing import Dict, Any, Optional, List, Tuple
+from file_access import FileAccessError, identity
 from models import ExpectedState, ExpectedWindowState, WindowDisplayState, WindowInfo
 from window_resolver import IWindowResolver, WindowResolverError
 
@@ -952,6 +954,27 @@ class Observer:
             "elapsed_seconds": round(elapsed, 4) if should_poll else None,
         }
 
+    @staticmethod
+    def _observe_file_change(change: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """M11: what is on disk at both ends of a file action, read without following links."""
+        def look(path: Optional[str]) -> Any:
+            if path is None or not os.path.lexists(path):
+                return None
+            return identity(path)
+
+        seen: Dict[str, Any] = {"telemetry_available": False, "source": None, "destination": None,
+                                "same_content": None}
+        if not change:
+            return seen
+        try:
+            seen["source"], seen["destination"] = look(change["source"]), look(change["destination"])
+            if change["kind"] == "copy" and seen["source"] and seen["destination"]:
+                seen["same_content"] = filecmp.cmp(change["source"], change["destination"], shallow=False)
+            seen["telemetry_available"] = True
+        except (OSError, FileAccessError) as exc:
+            seen["error"] = str(exc)
+        return seen
+
     def observe_state(self, expected_state: Optional[ExpectedState]) -> Dict[str, Any]:
         """
         Gather raw OS observation telemetry for an ExpectedState invariant.
@@ -1014,6 +1037,7 @@ class Observer:
         uwp_outcome = None
         file_outcome = None
         web_outcome = None
+        file_change_outcome = None
 
         if action_kind == "uwp_launch":
             uwp_outcome = self._observe_uwp_outcome(expected_state, proc_running, baseline)
@@ -1021,6 +1045,10 @@ class Observer:
             file_outcome = self._observe_file_outcome(expected_state, baseline)
         elif action_kind == "web_open" and proc_running is True:
             web_outcome = self._observe_web_outcome(expected_state, proc_running, baseline)
+
+        elif action_kind == "file_change":
+            file_change_outcome = self._observe_file_change(expected_state.file_change)
+            telemetry_available = telemetry_available and file_change_outcome["telemetry_available"]
 
         app_launch_outcome = None
         if (
@@ -1042,5 +1070,6 @@ class Observer:
             'file_outcome': file_outcome,
             'web_outcome': web_outcome,
             'app_launch_outcome': app_launch_outcome,
+            'file_change': file_change_outcome,
             'timestamp': time.time()
         }

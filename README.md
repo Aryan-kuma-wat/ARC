@@ -24,6 +24,7 @@ Many assistants report success as soon as a command is sent. ARC is built around
 - Open installed apps, including Microsoft Store apps
 - Open files and folders
 - Open websites
+- Create folders, and copy, move or rename files, only inside folders you approved. ARC never deletes or replaces a file
 - Run several steps from one command
 - Show what the last command planned, ran and verified, with `trace`
 
@@ -53,6 +54,7 @@ Common commands are parsed by fixed rules. With `--live`, requests the rules can
 | `planner.py`, `plan_validator.py` | Build and check the plan |
 | `permission.py` | Shows the validated plan and asks for approval |
 | `execution_engine.py` | Validates, rechecks and runs each step |
+| `file_access.py`, `file_actions.py` | Approved folders and file changes |
 | `observer.py`, `verifier.py` | Confirm what happened |
 
 ## Run it
@@ -70,6 +72,13 @@ Run one command and print its trace:
 
 ```bash
 python arc.py --trace open notepad
+```
+
+Choose the folders where ARC may change files:
+
+```bash
+python arc.py folders
+python arc.py folders add "D:\Projects"
 ```
 
 To use Gemini, set the `GEMINI_API_KEY` environment variable and add `--live`. Your commands are then sent to Google, and API charges may apply. Without `--live`, ARC makes no language model requests.
