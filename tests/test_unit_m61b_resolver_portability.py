@@ -459,12 +459,20 @@ class TestCommonDirectoryReferences(unittest.TestCase):
         self.assertEqual(self.resolver.resolve("homework.docx"), homework)
 
     def test_engine_does_not_open_the_folder_for_other_requests(self):
-        for command in ("Open my resume.pdf in Documents", "Create a folder called Reports in Documents",
+        for command in ("Create a folder called Reports in Documents",
                         "make a new Reports folder inside Documents",
                         "put report.docx from my Downloads into Documents/Reports",
-                        "open the resume.pdf file from my Documents folder", "open notepad in documents"):
+                        "open missing.pdf in Documents", "open notepad in documents"):
             with self.subTest(command=command):
                 self.assertEqual(self._command(command), [])
+
+    def test_engine_opens_the_file_named_in_a_folder_never_the_folder(self):
+        """M10.1. The parser lower-cases commands, so on a case-sensitive disk (Linux) nothing is found."""
+        ignores_case = os.path.exists(os.path.join(self.home, "documents", "resume.pdf"))
+        expected = [os.path.realpath(self.resume)] if ignores_case else []
+        for command in ("Open my resume.pdf in Documents", "open the resume.pdf file from my Documents folder"):
+            with self.subTest(command=command):
+                self.assertEqual(self._command(command), expected)
 
     def test_open_x_in_app_does_not_launch_the_app_without_the_file(self):
         self.assertIsNotNone(AppResolver(trusted_roots=(self.home,), app_index={"word": self.word}, uwp_index={},
