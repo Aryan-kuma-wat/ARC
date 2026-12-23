@@ -475,7 +475,7 @@ class TestM71EngineHasNoDirectDispatch(unittest.TestCase):
     ALLOWED_IMPORTS = {
         "action_registry", "actions", "app_closer", "app_resolver", "chain_parser", "context_resolver",
         "context_store", "copy", "execution_engine", "executor", "file_resolver", "gemini_reasoner",
-        "intent_parser", "json", "models", "os", "permission", "plan_validator", "planner", "re", "reasoner",
+        "intent_parser", "json", "models", "os", "permission", "phrase_normalizer", "plan_validator", "planner", "re", "reasoner",
         "reasoning_transport", "time", "typing", "urllib", "web_resolver", "window_resolver", "windows_resolver",
     }
     FORBIDDEN_FROM_IMPORT_NAMES = FORBIDDEN_NAMES | {"spawn", "webbrowser"}

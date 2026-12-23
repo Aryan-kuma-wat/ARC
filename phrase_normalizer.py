@@ -1,0 +1,258 @@
+"""
+ARC Phrase Normalizer - Milestone M10.1
+
+Rewrites a closed set of everyday phrasings into commands ARC already accepts ("I need notepad" becomes
+"open notepad"), before the malformed-command checks and the parser. Design: docs/PLANNER_DESIGN.md section 11.
+
+Rules:
+  - Every word is accounted for. Outside the target only the request words listed here may appear, and the
+    target must be the user's own words and name something real: an app, a known site, or an existing file or
+    folder. Otherwise the text is returned unchanged and gets the answer it always got.
+  - Only opening something or focusing a window is ever produced. Closes are not rewritten, except "close it
+    again" after an earlier step, which means "close it".
+  - No model is involved. The rewritten command passes every later check like a typed one.
+
+Limits: English only. The target checks read the disk and app list now; the actions check them again later.
+"""
+
+import os
+import re
+from typing import Callable, List, Optional
+
+from app_resolver import AppResolver
+from chain_parser import ChainParser
+from file_resolver import FileResolver
+from web_resolver import WebResolver
+
+MAX_COMMAND_CHARS = 500
+MAX_LIST_ITEMS = 5  # same bound as a model plan (gemini_reasoner.MAX_PLAN_LENGTH)
+
+# Syntax that needs the parser's own handling, or that the rewritten command could not carry safely.
+_UNSUPPORTED = re.compile(r'[^\S ]|[;|<>{}\[\]()"\\`%$]|&&')
+
+
+def _rx(pattern: str) -> "re.Pattern[str]":
+    return re.compile(pattern, re.IGNORECASE)
+
+
+_POLITE_START = _rx(
+    r"^(?:(?:hey|hi|hello|ok|okay|please|kindly)\b,?\s+)*"
+    r"(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:(?:i\s+(?:want|need|would\s+like)|i['’]d\s+like)\s+(?:you\s+)?to\s+)?"
+    r"(?:(?:please|kindly|just)\s+)*"
+)
+_POLITE_END = _rx(r"(?:,?\s+(?:please|right\s+now|now|for\s+me|thanks|thank\s+you))+$")
+_LABEL = _rx(
+    r"^(?:(?:start|begin|do|open)\s+)?(?:(?:my|the)\s+)?(?:work|dev|workspace)\s+set\s?up(?:\s+please)?\s*:\s*"
+)
+
+_SEPARATOR = r"(?:and\s+then|after\s+that|and|then)"
+_LIST_COMMA = _rx(rf",\s*(?!{_SEPARATOR}\s)")
+_LIST_SPLIT = _rx(rf"\s*,\s*{_SEPARATOR}\s+|\s*,\s*|\s+{_SEPARATOR}\s+")
+_LAST_SEPARATOR = _rx(rf"(?:,\s*|\s){_SEPARATOR}\s+[^,]+$")
+
+_OPEN_STATE = r"(?:open|opened|up|running|started|launched)"
+# The user plainly asks to open something.
+_OPEN_VERB = _rx(
+    r"^(?:open(?:\s+up)?|launch|start(?:\s+up)?|run|show(?:\s+me)?|go\s+to|take\s+me\s+to|visit|fire\s+up|"
+    r"pull\s+up|load\s+up|pop\s+open)\s+(?P<x>.+)$"
+)
+# Weaker hints: the target must be an exact app name ("I need help" must not launch "Get Help").
+_OPEN_HINTS = (
+    _rx(rf"^(?:i\s+(?:need|want|would\s+like)|i['’]d\s+like|give\s+me)\s+(?P<x>.+?)(?:\s+{_OPEN_STATE})?$"),
+    _rx(rf"^(?:get|have)\s+(?:me\s+)?(?P<x>.+?)\s+{_OPEN_STATE}$"),
+)
+# A later item of something being opened: "... and the calculator open", "... and github.com".
+_CONTINUATION = _rx(rf"^(?P<x>.+?)(?:\s+{_OPEN_STATE})?$")
+_TO_FRONT = _rx(
+    r"^(?:bring\s+(?P<a>.+?)\s+(?:to\s+(?:the\s+)?(?:front|foreground|top)|forward)|"
+    r"put\s+(?P<b>.+?)\s+(?:in|on|to)\s+(?:the\s+)?(?:front|foreground|top))$"
+)
+_WINDOW_VERB = _rx(r"^(?:focus(?:\s+on)?|switch\s+to|minimize|maximize)\s+.+$")  # already ARC commands
+_CLOSE_IT_AGAIN = _rx(r"^(close\s+it)\s+again$")
+
+_ARTICLE = _rx(r"^(?:the|my)\s+")
+_SITE_NOUN = _rx(r"\s+(?:website|web\s+site|site|web\s?page|home\s?page)$")
+_APP_NOUN = _rx(r"\s+(?:app|application|program)$")
+_FOLDER_NOUN = _rx(r"\s+(?:folder|directory)$")
+_FILE_NOUN = _rx(r"\s+file$")
+_BARE_SITE = _rx(r"^(?:https?://|www\.)?(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|co|ai|dev)(?:/\S*)?$")
+_ITS_IN = r"(?:(?:it|that)(?:['’]s|\s+is)|its|which\s+is)\s+"
+_COMMA_ITS_IN = _rx(rf",\s+{_ITS_IN}")
+# Pronouns and placeholders name nothing. ARC's own context handling deals with them.
+_NOT_A_NAME = _rx(
+    r"^(?:(?:it|this|that|them|these|those|something|anything|everything|all|one|another)\b.*|"
+    r"(?:file|folder|document|app|application|window|website|site|page|editor|browser|directory))$"
+)
+
+
+class PhraseNormalizer:
+    """Rewrites one typed command. The resolvers decide what counts as something real."""
+
+    def __init__(self, app_resolver: AppResolver, file_resolver: FileResolver, web_resolver: WebResolver,
+                 is_negated: Callable[[str], bool], is_malformed: Callable[[str], bool]):
+        self._apps = app_resolver
+        self._files = file_resolver
+        self._web = web_resolver
+        self._is_negated = is_negated
+        self._is_malformed = is_malformed
+        folders = "|".join(re.escape(name) for name in file_resolver.common_dirs if name != "home")
+        self._in_folder = _rx(
+            rf"^(?P<x>.+?)(?:,\s+{_ITS_IN}|\s+(?:{_ITS_IN})?)(?:in|from|inside)\s+(?:(?:the|my)\s+)?"
+            rf"(?P<folder>{folders})(?:\s+(?:folder|directory))?$"
+        )
+
+    def normalize(self, command: str) -> str:
+        """The equivalent command ARC already accepts, or ``command`` itself when nothing here applies."""
+        if not isinstance(command, str) or len(command) > MAX_COMMAND_CHARS or _UNSUPPORTED.search(command):
+            return command
+        if self._is_negated(command):
+            return command
+
+        typed = re.sub(r"[.!?]$", "", command.strip())
+        text = _POLITE_START.sub("", typed, count=1)
+        polite_start = text != typed
+        typed, text = text, _POLITE_END.sub("", text)
+        polite_end = text != typed
+        typed, text = text, _LABEL.sub("", text, count=1)
+        labelled = text != typed
+
+        # "resume.pdf, it's in Documents": the comma belongs to the file, not to a list.
+        if not ChainParser.is_chained_command(text) and _COMMA_ITS_IN.search(text):
+            return self._rewrite_step(text, after_open=labelled) or command
+        if _LIST_COMMA.search(text):
+            return self._rewrite_list(text, labelled) or command
+        if self._is_malformed(text):
+            return command
+
+        steps = [s.strip().rstrip(",").strip() for s in ChainParser.parse_chain(text)]
+        if self._folder_may_belong_to_file(steps):
+            return command
+        result: List[str] = []
+        after_open = labelled
+        for index, step in enumerate(steps):
+            again = _CLOSE_IT_AGAIN.match(step) if index else None
+            new = again.group(1) if again else self._rewrite_step(step, after_open)
+            # Words may only be dropped around a step that is fully understood, so a polite close stays as typed.
+            words_dropped = labelled or (polite_start and index == 0) or (polite_end and index == len(steps) - 1)
+            if new is None and words_dropped:
+                return command
+            after_open = new is not None and new.startswith("open ")
+            # A plain step ("Open Notepad", or "Calculator" after it) already means this, so keep it as typed.
+            same = new is None or new.lower() in (step.lower(), f"open {step}".lower())
+            result.append(step if same else new)
+        if not result or (result == steps and not (labelled or polite_start or polite_end)):
+            return command
+        return " then ".join(result)
+
+    def _rewrite_list(self, text: str, labelled: bool) -> Optional[str]:
+        """"open A, B and C": all or nothing, and every item must be something to open."""
+        if not _LAST_SEPARATOR.search(text):
+            return None
+        items = _LIST_SPLIT.split(text)
+        if len(items) > MAX_LIST_ITEMS or self._folder_may_belong_to_file(items):
+            return None
+        result = []
+        for index, item in enumerate(items):
+            new = self._rewrite_step(item.strip(), after_open=labelled or index > 0)
+            if new is None or not new.startswith("open "):
+                return None
+            result.append(new)
+        return " then ".join(result)
+
+    def _folder_may_belong_to_file(self, steps: List[str]) -> bool:
+        """"resume.pdf in Documents and Downloads": a second place to look, or a folder to open? Not guessed."""
+        return any(
+            self._in_folder.match(before) and self._files._resolve_common_dir(step)
+            for before, step in zip(steps, steps[1:])
+        )
+
+    def _rewrite_step(self, step: str, after_open: bool) -> Optional[str]:
+        """The ARC command for one step, or None when it is not fully understood."""
+        step = _POLITE_START.sub("", step, count=1)
+        if _WINDOW_VERB.match(step):
+            return step
+        front = _TO_FRONT.match(step)
+        if front:
+            target = front.group("a") or front.group("b")
+            return None if _NOT_A_NAME.match(target) else f"focus {target}"
+        match = _OPEN_VERB.match(step)
+        if match:
+            return self._open(match.group("x"), exact_app=False)
+        for pattern in _OPEN_HINTS + ((_CONTINUATION,) if after_open else ()):
+            match = pattern.match(step)
+            if match:
+                return self._open(match.group("x"), exact_app=True)
+        return None
+
+    def _open(self, phrase: str, exact_app: bool) -> Optional[str]:
+        """"open <target>" when ``phrase`` names something real."""
+        phrase = phrase.strip()
+        if self._apps.is_exact_app_name(phrase):
+            return f"open {phrase}"  # before anything is stripped: some apps are called "My ..." or "The ..."
+
+        in_folder = self._in_folder.match(phrase)
+        if in_folder:
+            path = self._child(in_folder.group("x"), in_folder.group("folder").capitalize())
+            return f"open {path}" if path else None
+
+        name = _ARTICLE.sub("", phrase)
+        if not name or _NOT_A_NAME.match(name) or _NOT_A_NAME.match(phrase):
+            return None
+        if _SITE_NOUN.search(name):
+            url = self._web._resolve_url(_SITE_NOUN.sub("", name))
+            return f"open {url}" if url else None
+        if _FOLDER_NOUN.search(name):
+            stem = _FOLDER_NOUN.sub("", name)
+            if stem.lower() in self._files.common_dirs:
+                return f"open {stem} folder"
+            path = self._child(phrase, None)
+            return f"open {path}" if path else None
+
+        site, _, browser = name.rpartition(" in ")
+        if browser.lower() in self._apps.BROWSER_NAMES and self._is_site(site):
+            return f"open {name}"
+        app = _APP_NOUN.sub("", name)
+        if self._apps.is_exact_app_name(app):
+            return f"open {app}"
+        if self._is_site(name):
+            return f"open {name}"
+        if exact_app or app != name or _BARE_SITE.match(name):
+            return None
+        if name.lower() in self._files.common_dirs:
+            return f"open {name}"
+        # "~/" keeps the parser from reading a file such as "notes.com.txt" as a web address.
+        path = name if "/" in name and self._files.resolve(name) else self._child(phrase, None)
+        if path:
+            return f"open {path}"
+        return f"open {name}" if self._apps.resolve(name) else None
+
+    def _is_site(self, name: str) -> bool:
+        """A known site or a full address. "logo.ai" is neither when a file of that name exists."""
+        if name.lower() in self._web.website_map:
+            return True
+        return bool(_BARE_SITE.match(name)) and not self._files.resolve(name)
+
+    def _child(self, phrase: str, folder: Optional[str]) -> Optional[str]:
+        """
+        "~/<folder>/<name>" for an item directly inside a common folder (or the home folder), spelled as the
+        user typed it. None when it does not exist, when the name is really a path, or when the words fit two
+        different items ("the list.txt" and "list.txt").
+        """
+        names = {phrase, _ARTICLE.sub("", phrase)}
+        for noun, is_right_kind in ((_FOLDER_NOUN, os.path.isdir), (_FILE_NOUN, os.path.isfile)):
+            stripped = {noun.sub("", n) for n in names}
+            if stripped != names:
+                names, kind = stripped, is_right_kind
+                break
+        else:
+            kind = os.path.exists
+        found = []
+        for name in sorted(names):
+            if not re.fullmatch(r"[^/:~*?,]+", name) or name.strip(". ") == "" or name[-1] in ". ":
+                continue
+            ref = "/".join(part for part in ("~", folder, name) if part)
+            resolved = self._files.resolve(ref)
+            if resolved and kind(resolved):
+                found.append(ref)
+        return found[0] if len(found) == 1 else None

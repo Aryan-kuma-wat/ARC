@@ -138,6 +138,19 @@ class _FixtureFileResolver(FileResolver):
     def _resolve_relative_to_cwd(self, path_ref: str) -> Optional[str]:
         return None  # keep results independent of the folder the eval runs from
 
+    def resolve(self, path_ref: str) -> Optional[str]:
+        """Match names case-insensitively on every OS, as Windows (ARC's platform) does."""
+        return super().resolve(path_ref) or self._resolve_ignoring_case(path_ref)
+
+    def _resolve_ignoring_case(self, path_ref: str) -> Optional[str]:
+        current = Path(self.user_home)
+        for part in path_ref.strip().removeprefix("~/").replace("\\", "/").split("/"):
+            matches = [p for p in current.iterdir() if p.name.lower() == part.lower()] if current.is_dir() else []
+            if len(matches) != 1:
+                return None
+            current = matches[0]
+        return str(current)
+
 
 class _FixtureWebResolver(WebResolver):
     def __init__(self, browser_path: str):
