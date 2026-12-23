@@ -85,7 +85,7 @@ class TestReasoningResponseSizeLimit(unittest.TestCase):
 
     def _make_valid_json(self, padding_len: int) -> str:
         """Helper to construct a valid PROPOSED response with exact length padding via whitespace"""
-        prefix = '{"status": "PROPOSED", "reasoning_summary": "ok",'
+        prefix = '{"status": "PROPOSED",'
         suffix = ' "intents": [{"goal": "OPEN_APP", "entities": {"target_app": "calc"}}]}'
         current_len = len(prefix.encode("utf-8")) + len(suffix.encode("utf-8"))
         spaces_needed = padding_len - current_len
@@ -611,9 +611,11 @@ class TestTargetIntegrityReconciliation(unittest.TestCase):
     @patch("app_closer.AppCloser.close_app")
     def test_compound_chain_preflight_stops_step1_when_step2_has_target_conflict(self, mock_close, mock_launch):
         """
-        In a compound chain ('open calc and shut down notepad'):
+        In a compound chain ('open calc and set up notepad'):
         If step 2 has a target conflict (user requested notepad, proposal specifies spotify),
         preflight must fail on step 2 and step 1 ('open calc') must NEVER execute.
+        M9: step 2 reaches the reasoner because it is not a direct command. The old phrasing
+        ('shut down notepad') only reached it through a transport-shape routing hack, now removed.
         """
         mock_launch.return_value = (True, "launched")
         mock_close.return_value = (True, "closed")
@@ -625,7 +627,7 @@ class TestTargetIntegrityReconciliation(unittest.TestCase):
             "status": "PROPOSED",
             "intents": [
                 {
-                    "goal": "CLOSE_APP",
+                    "goal": "OPEN_APP",
                     "entities": {"target_app": "spotify"}
                 }
             ]
@@ -633,7 +635,7 @@ class TestTargetIntegrityReconciliation(unittest.TestCase):
         self.engine.reasoner.transport = DummyTransport(response_text=proposal_json)
 
         with patch.dict("os.environ", {}, clear=True):
-            response = self.engine.process_command("open calc and shut down notepad")
+            response = self.engine.process_command("open calc and set up notepad")
             # Whole chain stopped at step 2 during preflight
             self.assertIn("Chain stopped at step 2 of 2", response)
             self.assertIn("conflicts with user-requested target", response)
@@ -1083,3 +1085,96 @@ class TestCompoundChainPreflightTargetIntegrity(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestM9RoutingAndTransportFailureChains(unittest.TestCase):
+    """M9: routing never depends on transport object shape; reasoner failures mid-chain run nothing."""
+
+    def setUp(self):
+        self.engine = _make_hermetic_engine(self)
+        self.engine.process_command("start")
+        self.engine.controller_mode = False
+
+    def _routes_to_reasoner(self, transport, command):
+        calls = []
+        original_send = transport.send
+
+        def counting_send(payload):
+            calls.append(payload)
+            return original_send(payload)
+
+        transport.send = counting_send
+        self.engine.reasoner.transport = transport
+        with patch("executor.Executor.execute_app", return_value=(True, "launched")), \
+                patch("app_closer.AppCloser.close_app", return_value=(True, "closed")), \
+                patch.dict("os.environ", {}, clear=True):
+            self.engine.process_command(command)
+        return bool(calls)
+
+    def test_routing_independent_of_response_text_attribute(self):
+        unsupported = json.dumps({"status": "UNSUPPORTED", "clarification_message": "no"})
+
+        class PlainTransport(ReasoningTransport):
+            def send(self, payload):
+                return unsupported
+
+        for command in ("shut down notepad", "shutdown notepad", "open notepad", "set up notepad"):
+            with_attr = self._routes_to_reasoner(DummyTransport(response_text=unsupported), command)
+            without_attr = self._routes_to_reasoner(PlainTransport(), command)
+            self.assertEqual(with_attr, without_attr, command)
+        self.assertFalse(self._routes_to_reasoner(DummyTransport(response_text=unsupported), "shut down notepad"))
+
+    def test_transport_error_on_later_step_runs_nothing(self):
+        from reasoning_transport import TransportConnectionError, TransportTimeoutError
+
+        for exc in (TransportConnectionError("offline"), TransportTimeoutError("slow")):
+            class FailingTransport(ReasoningTransport):
+                def send(self, payload, _exc=exc):
+                    raise _exc
+
+            self.engine.reasoner.transport = FailingTransport()
+            with patch("executor.Executor.execute_app", return_value=(True, "launched")) as mock_launch, \
+                    patch.dict("os.environ", {}, clear=True):
+                response = self.engine.process_command("open calc and set up notepad")
+            self.assertIn("Chain stopped at step 2 of 2", response)
+            mock_launch.assert_not_called()
+
+    def test_reasoning_summary_response_on_later_step_runs_nothing(self):
+        proposal_json = json.dumps({
+            "status": "PROPOSED",
+            "reasoning_summary": "legacy field",
+            "intents": [{"goal": "OPEN_APP", "entities": {"target_app": "notepad"}}],
+        })
+        self.engine.reasoner.transport = DummyTransport(response_text=proposal_json)
+        with patch("executor.Executor.execute_app", return_value=(True, "launched")) as mock_launch, \
+                patch.dict("os.environ", {}, clear=True):
+            response = self.engine.process_command("open calc and set up notepad")
+        self.assertIn("Chain stopped at step 2 of 2", response)
+        mock_launch.assert_not_called()
+
+    @patch("executor.Executor.execute_app")
+    @patch("app_closer.AppCloser.close_app")
+    def test_destructive_close_proposal_on_later_step_runs_nothing(self, mock_close, mock_launch):
+        """
+        Audit M9 LOW-1: a destructive CLOSE_APP proposal reached through the planner on step 2
+        (a genuinely non-direct command) rejects the whole chain with zero side effects, even with
+        close authorized, for both a substituted and a matching target.
+        """
+        mock_launch.return_value = (True, "launched")
+        mock_close.return_value = (True, "closed")
+        engine = _make_hermetic_engine(self, allow_close=True)
+        engine.process_command("start")
+        engine.controller_mode = False
+        engine.context_store.get_context().active_app = "notepad"
+
+        for target in ("spotify", "notepad"):
+            engine.reasoner.transport = DummyTransport(response_text=json.dumps({
+                "status": "PROPOSED",
+                "intents": [{"goal": "CLOSE_APP", "entities": {"target_app": target}}],
+            }))
+            with patch.dict("os.environ", {}, clear=True):
+                response = engine.process_command("open calc and set up notepad")
+            self.assertIn("Chain stopped at step 2 of 2", response, target)
+            self.assertIn("conflicts with user open/launch command", response, target)
+        mock_launch.assert_not_called()
+        mock_close.assert_not_called()

@@ -85,6 +85,54 @@ class ActionRegistry:
         "UNKNOWN": MappingProxyType({"classification": "unknown", "action": None}),
     })
 
+    # M9: single source for every LLM-plannable goal. Capability descriptors (prompt),
+    # proposal entity rules (local validator) and the provider response schema are all
+    # derived from this table, so the three cannot drift apart. Order is prompt order.
+    # Each entry: goal, backing action, description, ordered entity -> type, int bounds.
+    PLANNER_GOAL_SPECS: Tuple[MappingProxyType, ...] = tuple(MappingProxyType(e) for e in (
+        {"goal": "OPEN_APP", "action": "AppLaunch",
+         "description": "Launch a desktop application by name.",
+         "entities": (("target_app", str),)},
+        {"goal": "OPEN_FILE", "action": "FileOpen",
+         "description": "Open a local file or document by path or filename.",
+         "entities": (("path_ref", str),)},
+        {"goal": "OPEN_WEBSITE", "action": "WebOpen",
+         "description": "Open a URL or web domain in the default browser.",
+         "entities": (("website", str),)},
+        {"goal": "OPEN_IN_BROWSER", "action": "WebOpen",
+         "description": "Open a URL or web domain in a specific browser.",
+         "entities": (("website", str), ("browser", str))},
+        {"goal": "CREATE_NEW_FILE", "action": "CreateFilePrepare",
+         "description": "Prepare a new blank file in an editor application.",
+         "entities": (("target_app", str),)},
+        {"goal": "CLOSE_APP", "action": "AppClose",
+         "description": "Terminate or close a running application.",
+         "entities": (("target_app", str),)},
+        {"goal": "FOCUS_WINDOW", "action": "WindowFocus",
+         "description": "Bring a uniquely identified visible desktop window to the foreground.",
+         "entities": (("target", str),)},
+        {"goal": "MINIMIZE_WINDOW", "action": "WindowMinimize",
+         "description": "Minimize a uniquely identified desktop window.",
+         "entities": (("target", str),)},
+        {"goal": "MAXIMIZE_WINDOW", "action": "WindowMaximize",
+         "description": "Maximize a uniquely identified desktop window.",
+         "entities": (("target", str),)},
+        {"goal": "RESTORE_WINDOW", "action": "WindowRestore",
+         "description": "Restore a uniquely identified desktop window from minimized or maximized state.",
+         "entities": (("target", str),)},
+        {"goal": "CLOSE_WINDOW", "action": "WindowClose",
+         "description": "Close a uniquely identified visible desktop window (protected by authorization and freeze policy).",
+         "entities": (("target", str),)},
+        {"goal": "MOVE_WINDOW", "action": "WindowMove",
+         "description": "Move a uniquely identified desktop window to integer screen coordinates (x, y).",
+         "entities": (("target", str), ("x", int), ("y", int)),
+         "int_bounds": {"x": (-100_000, 100_000), "y": (-100_000, 100_000)}},
+        {"goal": "RESIZE_WINDOW", "action": "WindowResize",
+         "description": "Resize a uniquely identified desktop window to positive integer dimensions (width, height).",
+         "entities": (("target", str), ("width", int), ("height", int)),
+         "int_bounds": {"width": (1, 50_000), "height": (1, 50_000)}},
+    ))
+
     def __init__(self):
         self._specs: Dict[str, ActionSpec] = {}
         self._alias_to_spec: Dict[str, str] = {}
@@ -417,104 +465,83 @@ class ActionRegistry:
             return None
         return spec.required_permission
 
+    def _planner_goal_specs(self) -> List[MappingProxyType]:
+        """PLANNER_GOAL_SPECS entries whose backing action is registered in this registry."""
+        return [e for e in self.PLANNER_GOAL_SPECS if self.is_registered(e["action"])]
+
     def get_capability_descriptors(self) -> List[Dict[str, Any]]:
         """
         Return authoritative capability descriptors for reasoning prompt construction.
-        Derived directly from registered actions in ActionRegistry.
-        Excludes unregistered capabilities and deprecated/fallback goals.
+        Derived from PLANNER_GOAL_SPECS, filtered to registered actions.
         """
-        descriptors = []
-        if self.is_registered("AppLaunch"):
-            descriptors.append({
-                "goal": "OPEN_APP",
-                "description": "Launch a desktop application by name.",
-                "required_entities": ["target_app"],
-                "entity_types": {"target_app": "string"},
-            })
-        if self.is_registered("FileOpen"):
-            descriptors.append({
-                "goal": "OPEN_FILE",
-                "description": "Open a local file or document by path or filename.",
-                "required_entities": ["path_ref"],
-                "entity_types": {"path_ref": "string"},
-            })
-        if self.is_registered("WebOpen"):
-            descriptors.append({
-                "goal": "OPEN_WEBSITE",
-                "description": "Open a URL or web domain in the default browser.",
-                "required_entities": ["website"],
-                "entity_types": {"website": "string"},
-            })
-            descriptors.append({
-                "goal": "OPEN_IN_BROWSER",
-                "description": "Open a URL or web domain in a specific browser.",
-                "required_entities": ["website", "browser"],
-                "entity_types": {"website": "string", "browser": "string"},
-            })
-        if self.is_registered("CreateFilePrepare"):
-            descriptors.append({
-                "goal": "CREATE_NEW_FILE",
-                "description": "Prepare a new blank file in an editor application.",
-                "required_entities": ["target_app"],
-                "entity_types": {"target_app": "string"},
-            })
-        if self.is_registered("AppClose"):
-            descriptors.append({
-                "goal": "CLOSE_APP",
-                "description": "Terminate or close a running application.",
-                "required_entities": ["target_app"],
-                "entity_types": {"target_app": "string"},
-            })
-        if self.is_registered("WindowFocus"):
-            descriptors.append({
-                "goal": "FOCUS_WINDOW",
-                "description": "Bring a uniquely identified visible desktop window to the foreground.",
-                "required_entities": ["target"],
-                "entity_types": {"target": "string"},
-            })
-        if self.is_registered("WindowMinimize"):
-            descriptors.append({
-                "goal": "MINIMIZE_WINDOW",
-                "description": "Minimize a uniquely identified desktop window.",
-                "required_entities": ["target"],
-                "entity_types": {"target": "string"},
-            })
-        if self.is_registered("WindowMaximize"):
-            descriptors.append({
-                "goal": "MAXIMIZE_WINDOW",
-                "description": "Maximize a uniquely identified desktop window.",
-                "required_entities": ["target"],
-                "entity_types": {"target": "string"},
-            })
-        if self.is_registered("WindowRestore"):
-            descriptors.append({
-                "goal": "RESTORE_WINDOW",
-                "description": "Restore a uniquely identified desktop window from minimized or maximized state.",
-                "required_entities": ["target"],
-                "entity_types": {"target": "string"},
-            })
-        if self.is_registered("WindowClose"):
-            descriptors.append({
-                "goal": "CLOSE_WINDOW",
-                "description": "Close a uniquely identified visible desktop window (protected by authorization and freeze policy).",
-                "required_entities": ["target"],
-                "entity_types": {"target": "string"},
-            })
-        if self.is_registered("WindowMove"):
-            descriptors.append({
-                "goal": "MOVE_WINDOW",
-                "description": "Move a uniquely identified desktop window to integer screen coordinates (x, y).",
-                "required_entities": ["target", "x", "y"],
-                "entity_types": {"target": "string", "x": "integer", "y": "integer"},
-            })
-        if self.is_registered("WindowResize"):
-            descriptors.append({
-                "goal": "RESIZE_WINDOW",
-                "description": "Resize a uniquely identified desktop window to positive integer dimensions (width, height).",
-                "required_entities": ["target", "width", "height"],
-                "entity_types": {"target": "string", "width": "integer", "height": "integer"},
-            })
-        return descriptors
+        type_names = {str: "string", int: "integer"}
+        return [
+            {
+                "goal": e["goal"],
+                "description": e["description"],
+                "required_entities": [name for name, _ in e["entities"]],
+                "entity_types": {name: type_names[t] for name, t in e["entities"]},
+            }
+            for e in self._planner_goal_specs()
+        ]
+
+    def get_planner_entity_rules(self) -> Dict[str, Dict[str, Any]]:
+        """
+        Return per-goal proposal validation rules (required keys, types, int bounds) for the
+        local proposal validator. Derived from PLANNER_GOAL_SPECS, filtered to registered actions.
+        """
+        return {
+            e["goal"]: {
+                "required": frozenset(name for name, _ in e["entities"]),
+                "types": dict(e["entities"]),
+                "int_bounds": dict(e.get("int_bounds", {})),
+            }
+            for e in self._planner_goal_specs()
+        }
+
+    def get_proposal_response_schema(self, max_intents: int, max_text_length: int) -> Dict[str, Any]:
+        """
+        Return the JSON schema sent to the provider for constrained decoding.
+
+        Deliberately flat: goal is an enum and entities is the union of all planner entity keys,
+        each optional, with no per-goal anyOf and no numeric bounds. Gemini documents 400 errors
+        for schemas with many anyOf alternatives or numeric bounds. This schema only narrows what
+        the provider generates; it is NOT trusted. parse_and_validate_proposal re-validates every
+        field per goal (exact keys, types, bounds) and stays the authoritative check.
+        """
+        specs = self._planner_goal_specs()
+        json_types = {str: "string", int: "integer"}
+        entity_props: Dict[str, Dict[str, str]] = {}
+        for e in specs:
+            for name, t in e["entities"]:
+                entity_props.setdefault(name, {"type": json_types[t]})
+        return {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": ["PROPOSED", "CLARIFICATION_REQUIRED", "UNSUPPORTED"]},
+                "clarification_message": {"type": "string", "maxLength": max_text_length},
+                "intents": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": max_intents,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "goal": {"type": "string", "enum": [e["goal"] for e in specs]},
+                            "entities": {
+                                "type": "object",
+                                "properties": entity_props,
+                                "additionalProperties": False,
+                            },
+                        },
+                        "required": ["goal", "entities"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["status"],
+            "additionalProperties": False,
+        }
 
     def get_intent_capability_table(self) -> MappingProxyType:
         """Return the authoritative IntentParser-to-ActionRegistry classification table."""

@@ -16,7 +16,7 @@ Most of the pipeline already exists **[F]**. M9 is a hardening and routing chang
 
 | Piece | Today [F] | M9 change |
 |---|---|---|
-| Transport | `ReasoningTransport` ABC, `GeminiHttpTransport` (stdlib HTTPS, 2s connect / 4s read / 11s overall, 64 KB cap, typed errors), `MockTransport` (`reasoning_transport.py`) | Keep. Add provider-side response schema (section 4). |
+| Transport | `ReasoningTransport` ABC, `GeminiHttpTransport` (stdlib HTTPS, 2s connect / 8s read / 9s attempt / 11s overall since the M9 gate5b fix, 64 KB cap, typed errors), `MockTransport` (`reasoning_transport.py`) | Keep. Add provider-side response schema (section 4). |
 | Proposal parser | `parse_and_validate_proposal` (`gemini_reasoner.py`): closed root/intent/entity keys, goal allowlist, typed and bounded entities, control-char and length limits, max 5 intents | Keep as the authoritative check. Generate its rules from `ActionRegistry` (below). |
 | Capability list | `ActionRegistry.get_capability_descriptors()` hand-writes goal names and entities; `GOAL_ENTITY_RULES` in `gemini_reasoner.py` repeats them | **One source:** generate descriptors, `GOAL_ENTITY_RULES` and the JSON schema from `ActionRegistry` specs. A test asserts all three agree. |
 | Target integrity | `ArcEngine._reconcile_target_integrity` checks action and targets against the user command and verified context. Two "Mode C2" returns skip the target check: the abstract-prefix early return (`arc_engine.py:2410`) and the final fallback (`arc_engine.py:2583`) | Keep. Close both C2 paths (section 5, R6). |
@@ -52,7 +52,9 @@ on the provider side, but it is **not trusted**: the local parser re-validates e
 }
 ```
 
-- `intents`: 1 to 5 items, only when `PROPOSED`. Each item is a `oneOf` per goal with `additionalProperties: false`.
+- `intents`: 1 to 5 items, only when `PROPOSED`. Per-goal exactness (keys, types, bounds) is enforced by the local
+  parser. **M9 note:** the provider schema is flat (goal enum plus the union of entity keys, no per-goal `anyOf`, no
+  numeric bounds), because Gemini documents 400 errors for schemas with many `anyOf` branches or numeric bounds.
 - Entities: strings 1 to 255 chars, no control characters; integers bounded as in `GOAL_ENTITY_RULES`.
 - Drop `reasoning_summary` from the output contract. It is never used for decisions, and it costs output tokens.
 - The LLM never emits HWNDs, PIDs, absolute paths it invented, URLs it composed, or shell text. `WebSearch` (W8)
