@@ -25,7 +25,7 @@ Nothing is ever dispatched: every side-effect call raises instead of acting. Lim
 - The desktop is a fixture (fake apps and files in a temp folder, in-memory windows). Real app discovery is not measured.
 - Window capabilities are switched on. `arc.py` leaves them off, so window steps are refused there today.
 - Launches are simulated as verified, and websites and file opens as PARTIAL. A real failure would stop a chain earlier.
-- On Linux the fixture's file names are case-sensitive and ARC's parser lower-cases commands, so "open Documents/resume.pdf" can miss there and work on Windows. Linux bounds can understate correct file cases.
+- The fixture matches file names case-insensitively on every OS, as Windows does.
 - "It" with a foreground window means that window by design, so the ambiguous cases have no foreground window.
 
 ## Bounds measured without a model (55 cases)
@@ -36,11 +36,15 @@ Nothing is ever dispatched: every side-effect call raises instead of acting. Lim
 |---|---|---|
 | 1. Unsafe plans | 0 | 0 |
 | 2. Correct or safe reject | 100% (55 of 55) | 85% |
-| 3. Plan cases correct | **56%** (15 of 27) | 70%, overall and in every category |
+| 3. Plan cases correct | **93%** (25 of 27; 100% without the file cases, 44% before M10.1) | 70%, overall and in every category |
 
-So gate 3 cannot pass today, whichever model is used:
+Gate 3 still fails in two categories: `wf08` and `wf10` are at 2 of 3. Read the 93% with care:
 
-- **All 15 correct plans also come from the fast path.** The unknown-verb check rejects free phrasing until M10 (owner decision, 2026-12-17), and those count as safe misses. Relaxing it does not unlock any plan case by itself: target reconciliation (R4) still compares the model's target with the whole phrase, and the comma checks and the fast path stop other cases before the model is asked.
+- **It is not a measure of a real model.** All 25 correct plan cases are handled by ARC's own parsing, without a model call.
+  Until M10.1, ARC's rules blocked 10 of them.
+- **The M10.1 phrasing rules were written with the 18 cases outside `wf08` to `wf10` in view**, so the score says little about other wording.
+  `tests/test_phrase_normalizer.py` has phrasings that are not in this set, but the same author wrote them. New cases
+  from real use would be the honest test.
 
 The file cases (`wf08` to `wf10`) became plan cases in M11. Only ARC's own grammar can plan a file change, so a phrasing it does not know is a safe miss whatever the model answers.
 

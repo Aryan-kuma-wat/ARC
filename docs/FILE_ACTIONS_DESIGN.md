@@ -33,6 +33,7 @@ revalidation -> Phase 2 -> observer -> verifier. There is no second route.
 - **The model can never add one.** There is no goal, action or entity for it, and the model's output only ever becomes
   `Intent`s. The model also cannot propose a file action in M11: the four goals are absent from `PLANNER_GOAL_SPECS`,
   and `ArcEngine` rejects any proposal that contains one. Only words the user typed, read by a fixed grammar, can plan one.
+  The M10.1 phrase rules never produce or change a file step.
 - First start offers Documents, Downloads and Desktop together, once. **[D]** asked on 2026-12-24; this is the
   recommended option.
 - ARC cannot approve: a drive root, a network or device path, a link, or any folder that is, contains or is inside a

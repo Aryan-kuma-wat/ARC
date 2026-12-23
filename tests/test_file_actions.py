@@ -29,6 +29,7 @@ from arc_engine import ArcEngine
 from execution_engine import ExecutionEngine
 from file_access import ApprovedFolders, FileAccessError
 from file_actions import FileCopyAction, FileMoveAction, FileRenameAction, FolderCreateAction, file_dispatch
+from file_command_parser import FILE_GOALS
 from gemini_reasoner import GeminiReasoner
 from intent_parser import IntentParser
 from models import (
@@ -640,6 +641,41 @@ class TestTheModelHasNoPart(FileTestCase):
             engine.process_command(command)
         self.assertEqual(approved.folders, before)
         self.assertFalse(store.exists())
+
+
+class TestEverydayPhrasings(FileTestCase):
+    """M10.1's phrase_normalizer rewrites text before parsing. It must never make or alter a file change."""
+
+    def test_file_steps_keep_the_text_as_typed(self):
+        engine = self.engine()
+        for command in COMMANDS:
+            for text in (command, f"please {command}", f"{command} please", f"can you {command}"):
+                with self.subTest(text):
+                    self.assertEqual(engine._normalize_phrasing(text), text)
+            with self.subTest(command, position="in a chain"):
+                text = f"{command} and show me my Downloads folder and {command}"
+                self.assertEqual(engine._normalize_phrasing(text),
+                                 f"{command} then open Downloads folder then {command}")
+
+    def test_no_rewrite_becomes_a_file_change(self):
+        engine = self.engine()
+        for text in ("I need notes.txt moved to Downloads", "put notes.txt on top", "put notes.txt in front",
+                     "put notes.txt from Documents in front", "open rename notes.txt to b.txt",
+                     "get me copy notes.txt to Downloads open", "I want to move notes.txt to Downloads",
+                     "work setup: move notes.txt from Documents to Downloads"):
+            with self.subTest(text):
+                intent = engine.intent_parser.parse(engine._normalize_phrasing(text))
+                self.assertNotIn(intent.goal, FILE_GOALS)
+                self.assert_refused(text)
+
+    def test_second_thing_without_a_verb_is_refused(self):
+        """"copy X to Documents and Downloads" must not copy once and then open Downloads."""
+        for text in ("copy report.docx from Downloads to Documents and Downloads",
+                     "create a folder called A in Documents and Downloads",
+                     "rename notes.txt in Documents to a.txt and Downloads",
+                     "move report.docx from Downloads to Documents then Downloads"):
+            with self.subTest(text):
+                self.assert_refused(text, "not clear what to do with 'Downloads'")
 
 
 class TestApprovedFolderList(FileTestCase):
