@@ -69,11 +69,19 @@ class PermissionRequest:
 _ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 # Render as blank space although Unicode does not class them as separators.
 _BLANK_LOOKALIKES = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+# Combining marks with no visible shape of their own (joiner, Khmer/Mongolian fillers, variation selectors).
+_INVISIBLE_MARKS = frozenset(
+    [0x034F, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)]
+)
 _LONG_SPACE_RUN = 4  # enough spaces could wrap the terminal line and fake a new plan line
 
 
 def show_text(value: Any) -> str:
-    """Quote untrusted text on one line, with every invisible or reordering character made visible."""
+    """
+    Quote untrusted text on one line, with every invisible or reordering character made visible. A quote in
+    the text becomes \\u0022, so the only quotes on screen are ARC's own. Backslashes stay as they are, to
+    keep Windows paths readable.
+    """
     text = value if isinstance(value, str) else str(value)
     if len(text) > MAX_VALUE_CHARS:
         raise UnshowablePlanError(f"a value is {len(text)} characters long")
@@ -86,18 +94,25 @@ def show_text(value: Any) -> str:
         out.append(f"[{spaces} spaces]" if spaces >= _LONG_SPACE_RUN else " " * spaces)
         spaces = 0
         category = unicodedata.category(ch)
-        if category in _ESCAPED_CATEGORIES or category == "Zs" or ch in _BLANK_LOOKALIKES:
+        if category in _ESCAPED_CATEGORIES or category == "Zs" or ch in _BLANK_LOOKALIKES \
+                or ord(ch) in _INVISIBLE_MARKS or ch == '"':  # a raw quote never appears inside a value
             out.append(f"\\u{ord(ch):04x}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08x}")
         else:
-            out.append('\\"' if ch == '"' else ch)
+            out.append(ch)
     return '"' + "".join(out)[: -len("\\u0000")] + '"'
 
 
 def _site(url: Any) -> str:
     """The host a URL really goes to, in ASCII, so 'google.com@evil.example' and look-alike letters show."""
+    if "\\" in url:
+        raise UnshowablePlanError("the address contains a backslash, so its real site is unclear")
     host = urllib.parse.urlparse(url).hostname or ""
     try:
-        return host.encode("idna").decode("ascii")
+        ascii_host = host.encode("idna")
+        if ascii_host.decode("idna") == host:
+            return ascii_host.decode("ascii")
+        # Python's IDNA rewrites some letters browsers keep (sharp s becomes "ss"): show the letter instead.
+        return host.encode("ascii", "backslashreplace").decode("ascii")
     except UnicodeError:
         return host.encode("ascii", "backslashreplace").decode("ascii")
 

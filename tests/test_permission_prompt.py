@@ -14,6 +14,7 @@ The desktop is the eval harness fixture: real resolvers and validation over temp
 where every side-effect call is recorded instead of performed.
 """
 
+import ast
 import io
 import os
 import sys
@@ -39,6 +40,7 @@ from permission import (
     render_request, show_text,
 )
 from trace_report import render_trace
+from web_resolver import WebResolver
 
 
 class ScriptedUser(PlanApprover):
@@ -348,6 +350,8 @@ class TestUntrustedTextCannotMisrepresentThePlan(PermissionTestCase):
         "blank braille": "a\u2800b",
         "tag character": "a\U000e0041b",
         "lone surrogate": "a\udc80b",
+        "grapheme joiner": "a\u034fb",
+        "variation selector": "a\ufe0fb",
     }
 
     def test_hidden_and_reordering_characters_are_escaped(self):
@@ -366,7 +370,9 @@ class TestUntrustedTextCannotMisrepresentThePlan(PermissionTestCase):
 
     def test_value_cannot_close_its_quote_or_pad_to_a_fake_line(self):
         shown = show_text('x"' + " " * 200 + "2. Open app")
-        self.assertIn('\\"', shown)
+        for text in ('x"', 'x\\"', 'x\\" App: "y', '"'):
+            with self.subTest(text):
+                self.assertNotIn('"', show_text(text)[1:-1])
         self.assertIn("[200 spaces]", shown)
         self.assertNotIn(" " * 4, shown)
 
@@ -391,9 +397,63 @@ class TestUntrustedTextCannotMisrepresentThePlan(PermissionTestCase):
             ("https://google.com@evil.example/x", "evil.example"),
             ("https://github.com.evil.example/", "github.com.evil.example"),
             ("https://g\u043e\u043egle.com/", "xn--ggle-55da.com"),
+            ("https://fa\u00df.de/", "fa\\xdf.de"),
         ):
             with self.subTest(url):
                 self.assertEqual(permission._site(url), site)
+
+
+    def test_url_that_browsers_and_python_read_differently_never_runs(self):
+        """Audit MEDIUM-1: a browser opens evil.example here, Python's parser says google.com."""
+        for url in ("https://evil.example\\@google.com/", "https://evil.example\\.google.com/",
+                    "https://google.com@evil.example/", "https://me:pw@evil.example/",
+                    "https://evil.example%2f.google.com/", "https://[::1]@google.com/"):
+            with self.subTest(url):
+                self.assertFalse(WebResolver._is_valid_http_url(url))
+                user = ScriptedUser(YES)
+                world = self.world(user)
+                self.run_command(world, f"open {url}")
+                self.assertEqual((user.shown, world.dispatched), ([], []))
+        with self.assertRaises(permission.UnshowablePlanError):
+            permission._site("https://evil.example\\@google.com/")
+        for url in ("https://github.com/@user", "https://example.com/a%20b?mail=a@b.c", "http://[::1]:8080/"):
+            with self.subTest(url):
+                self.assertTrue(WebResolver._is_valid_http_url(url))
+
+
+class TestEveryDispatchIsBehindThePrompt(unittest.TestCase):
+    """
+    Audit LOW-3: other test files approve every plan, so they would not notice a new route around the prompt.
+    This pins the only route: actions are run by ExecutionEngine.execute_plan, after the approval gate, and
+    the executor and app closer are used by actions only. A regression trap, not a proof (see TestM71 guard).
+    """
+
+    ROOT = Path(__file__).resolve().parent.parent
+    MANUAL_SCRIPTS = ("test_", "gate5", "verify_close_safety")
+
+    def references(self, names):
+        found = set()
+        for path in self.ROOT.glob("*.py"):
+            if path.name.startswith(self.MANUAL_SCRIPTS):
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+            for function in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+                for node in ast.walk(function):
+                    if isinstance(node, ast.Attribute) and node.attr in names:
+                        found.add((path.name, function.name, node.lineno))
+        return found
+
+    def test_actions_run_only_after_the_approval_gate(self):
+        runs = self.references({"execute"})
+        gates = [line for file, function, line in self.references({"_approve_locked_plan"})
+                 if (file, function) == ("execution_engine.py", "execute_plan")]
+        self.assertEqual({(file, function) for file, function, _ in runs}, {("execution_engine.py", "execute_plan")})
+        self.assertEqual(len(gates), 1)
+        self.assertGreater(min(line for *_, line in runs), gates[0])
+
+    def test_only_actions_use_the_executor_and_app_closer(self):
+        users = self.references({"execute_app", "execute_file", "execute_website", "close_app"})
+        self.assertEqual({file for file, *_ in users}, {"actions.py"})
 
 
 class TestConsoleApprover(PermissionTestCase):
