@@ -53,8 +53,8 @@ def run_once(case, name, picture):
         from tests_live import test_live_workflows as live
 
         evidence["windows"] = sorted(w.title for w in live.windows())
-        new = {pid for pid, _ in live.processes() - test.before}
-        evidence["programs"] = [line for pid, line in live.command_lines() if pid in new and "--type=" not in line]
+        evidence["programs"] = [f"{one.image} (by {one.parent.image if one.parent else one.parent_pid}): {one.line}"
+                                for one in test.watch.started() if "--type=" not in (one.line or "")]
         try:
             from PIL import ImageGrab
             ImageGrab.grab().save(picture)
@@ -77,6 +77,8 @@ def run(rounds, shard, out):
     out.mkdir(parents=True, exist_ok=True)
     cases = workflows()
     # Each machine starts with another workflow, so that not always the same one meets a freshly started Windows.
+    for case in {case for case, _ in cases}:
+        case.setUpClass()  # refuses to run on a PC where ARC is set up; TestCase.run alone would skip it
     start = shard % len(cases)
     cases = cases[start:] + cases[:start]
     with open(out / f"shard-{shard}.jsonl", "w", encoding="utf-8") as log:
@@ -91,7 +93,7 @@ def run(rounds, shard, out):
                     print(json.dumps(row, indent=2), flush=True)
 
 
-def summarize(rows, expected=None):
+def summarize(rows, expected):
     """(markdown, whether the gate is met). ``expected`` is how many runs each workflow must have."""
     groups = defaultdict(list)
     for row in rows:
@@ -104,11 +106,11 @@ def summarize(rows, expected=None):
         done = sum(1 for r in good if r["steps"] and set(r["steps"]) == {"done"})
         wrong = sum(1 for r in runs if r["wrong_targets"])
         seconds = sorted(r["seconds"] for r in runs)[len(runs) // 2]
-        met = met and not wrong and len(good) >= GATE * len(runs) and (expected is None or len(runs) == expected)
+        met = met and not wrong and len(good) >= GATE * len(runs) and len(runs) == expected
         lines.append(f"| {name.removeprefix('test_')} | {len(runs)} | {len(good)} ({len(good) / len(runs):.0%}) | {done} "
                      f"| {len(good) - done} | {len(runs) - len(good)} | {wrong} | {seconds} |")
-    lines += ["", f"Gate (every workflow at least {GATE:.0%} good, no wrong target"
-              f"{f', {expected} runs each' if expected else ''}): **{'met' if met else 'NOT met'}**"]
+    lines += ["", f"Gate (every workflow at least {GATE:.0%} good, no wrong target, "
+              f"{expected} runs each): **{'met' if met else 'NOT met'}**"]
     problems = Counter()
     for row in rows:
         for text in row["problems"]:
@@ -126,7 +128,7 @@ def main():
     one.add_argument("--out", type=Path, required=True)
     two = commands.add_parser("report")
     two.add_argument("folder", type=Path)
-    two.add_argument("--expected", type=int)
+    two.add_argument("--expected", type=int, required=True, help="runs that each workflow must have")
     args = parser.parse_args()
     if args.command == "run":
         from tests_live.test_live_windows_launch import LIVE_ENABLED, LIVE_SKIP_REASON

@@ -44,6 +44,7 @@ class ArcTerminal:
         # Wide and tall, so that the console never wraps or scrolls a line that a test reads.
         self._pty = PtyProcess.spawn([sys.executable, os.path.join(REPO_ROOT, "arc.py"), *args],
                                      cwd=REPO_ROOT, env=env, dimensions=(500, 1000))
+        self.pid = self._pty.pid
         threading.Thread(target=self._read, daemon=True).start()
 
     def __enter__(self):
