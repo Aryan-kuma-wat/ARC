@@ -1214,6 +1214,7 @@ class AppCloseAction(Action):
         super().__init__(name="AppClose", parameters={"app_name": app_name}, risk_level=RiskLevel.HIGH)
         self.app_closer = app_closer
         self._constructed_app_name = app_name
+        self._store_app_close: Optional[Dict[str, Any]] = None
 
     def validate(self) -> Tuple[bool, str]:
         # SAFETY FREEZE: Check if running inside development/controller environment
@@ -1267,10 +1268,20 @@ class AppCloseAction(Action):
                 "diagnostic": diag,
                 "app_name": app_name,
             }
+        store_close = getattr(self.app_closer, "last_store_app_close", None)
+        self._store_app_close = store_close if success and isinstance(store_close, dict) else None
         return success, message, {"app_name": app_name}
 
     def get_expected_state(self) -> ExpectedState:
         app_name = self.parameters.get("app_name", "")
+        if self._store_app_close is not None:
+            # The windows are the proof: Windows may keep a Store app's process after its window has closed.
+            return ExpectedState(
+                expect_process_running=False,
+                action_kind="store_app_close",
+                store_app_close=self._store_app_close,
+                description=f"No window of '{app_name}' is open.",
+            )
         proc_name = _resolve_process_name(app_name, self.app_closer)
         return ExpectedState(
             process_name=proc_name,
