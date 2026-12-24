@@ -124,4 +124,4 @@ The desktop interface in `arc-v2-ui/` is [on hold](arc-v2-ui/FROZEN-README.md). 
 
 ## License
 
-MIT
+[MIT](LICENSE)
