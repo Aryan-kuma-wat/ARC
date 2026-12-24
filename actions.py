@@ -1848,6 +1848,11 @@ class BaseWindowAction(Action, ABC):
             if window_matches_target(win, target_clean, resolved_proc_name=resolved_proc, match_mode=mode):
                 matches.append(win)
 
+        # M13.1: real apps also own hidden helper windows (every Notepad has "Default IME"). Every window action
+        # refuses a hidden window, so one is never a candidate next to a visible one. If only hidden windows
+        # match they are kept, and the action still refuses. Two visible matches stay ambiguous.
+        matches = [w for w in matches if w.is_visible] or matches
+
         if not matches:
             return False, f"Window not found matching target '{target_clean}'.", None, "WINDOW_NOT_FOUND", []
         if len(matches) > 1:

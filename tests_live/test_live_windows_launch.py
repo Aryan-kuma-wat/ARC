@@ -439,6 +439,7 @@ class TestLiveWindowControlsFromCommandLine(unittest.TestCase):
         report, trace = self.run_command("focus notepad then maximize it")
         foreground = self.engine.window_resolver.get_foreground_window()
         window = self.windows()[0]
+        self.assertTrue(trace.chain_steps and trace.chain_steps[0]["dispatched"], report)
         if trace.status is ExecutionStatus.SUCCESS:
             self.assertEqual((foreground.hwnd, window.display_state), (window.hwnd, WindowDisplayState.MAXIMIZED))
         else:
