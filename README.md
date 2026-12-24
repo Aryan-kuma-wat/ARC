@@ -34,6 +34,7 @@ Many assistants report success as soon as a command is sent. ARC is built around
 - Create folders, and copy, move or rename files, only inside folders you approved. ARC never deletes or replaces a file
 - Run several steps from one command
 - Tell you in plain language what it did after each command, and show the technical details with `trace`
+- Offer the steps that are left when a command stops partway. Type `continue` to see the plan for them
 - Keep a history of what it did, if you type `history on`
 - Run a command by a name you gave it, such as `run morning setup`
 
@@ -65,6 +66,7 @@ Common commands are parsed by fixed rules. With `--live`, requests the rules can
 | `execution_engine.py` | Validates, rechecks and runs each step |
 | `web_resolver.py`, `web_command_parser.py`, `saved_sites.py` | Website addresses, web searches and saved sites |
 | `file_access.py`, `file_actions.py` | Approved folders and file changes |
+| `recovery.py` | Works out which steps `continue` may offer |
 | `execution_memory.py` | Optional history of commands, and routines |
 | `observer.py`, `verifier.py` | Confirm what happened |
 | `activity_report.py`, `trace_report.py` | Plain "What I did" report and technical trace |
@@ -108,7 +110,7 @@ Name a command you use often. ARC shows the plan and asks each time you run it:
 > run morning setup
 ```
 
-The history is off until you type `history on`. ARC then keeps each command that did something, its steps and how they ended, for 90 days, and offers to name a command of several steps once it has worked three times. The records and routines are in one file on your computer that is not encrypted. The history is never sent anywhere and never gives a command extra permission. Sign-in details and everything after a `?` or `#` are cut out of web addresses in it. `history clear` deletes the records.
+The history is off until you type `history on`. ARC then keeps each command that did something, its steps and how they ended, for 90 days, and offers to name a command of several steps once it has run three times with no problem seen. The records and routines are in one file on your computer that is not encrypted. The history is never sent anywhere and never gives a command extra permission. It includes file names, window titles and search texts, but only the site of a web address. `history clear` deletes the records.
 
 Searches go to DuckDuckGo unless you name another engine ("search Bing for ..."). To change the default, set the `ARC_SEARCH_ENGINE` environment variable to `google` or `bing`. ARC doesn't read your browser's bookmarks. See the [browser design](docs/BROWSER_ACTIONS_DESIGN.md) for details and limits.
 

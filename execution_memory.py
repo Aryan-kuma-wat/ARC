@@ -16,7 +16,7 @@ Design rules:
   - Outcomes come from the execution trace. SUCCESS is stored only if ARC verified every step. Anything that does not
     add up is stored as UNKNOWN.
   - Little is kept. A command is stored only if at least one step ran, so refused, denied and misunderstood lines are
-    never written. Sign-in details, query and fragment are cut out of web addresses. Records leave after 90 days,
+    never written. Of a web address only the site is kept, because the rest can carry passwords and tokens. Records leave after 90 days,
     or earlier once there are 2000 newer ones. Old ones are deleted whenever ARC opens the file.
   - A damaged file is reported, and never repaired, replaced or ignored.
 
@@ -66,9 +66,9 @@ _ROUTINE_NAME = re.compile(r"[^\W_][\w \-]{0,39}")
 _NOT_A_NAME = frozenset({"it", "this", "that", "them", "these", "those", "again"})
 
 HIDDEN = "[hidden]"
-_SIGN_IN = re.compile(r"(?<=//)[^\s/?#]*@")
-# Everything after the first ? or # of a word that looks like an address, up to a closing quote.
-_QUERY = re.compile(r'((?://|\w\.|:\d)[^\s?#]*)[?#]\S+?(?="?(?:\s|$))')
+# show_text writes a quote inside a step as the six characters \u0022.
+_WORD = re.compile(r"(?P<open>(?:\\u0022|[\"'(<])*)(?P<text>\S+?)(?P<close>(?:\\u0022|\")*)(?=\s|$)")
+_SITE_NAME = re.compile(r"(?:[\w\-]+\.)+[^\W\d_][\w\-]+(?::\d+)?|[\w.\-]+:\d+|localhost", re.IGNORECASE)
 
 
 class MemoryStoreError(ValueError):
@@ -91,19 +91,39 @@ class CommandRecord:
 
     @property
     def worked(self) -> bool:
+        """ARC verified every step."""
+        return {self.outcome, *(step.outcome for step in self.steps)} == {"SUCCESS"}
+
+    @property
+    def partly_confirmed(self) -> bool:
         """
-        Every step was verified, or confirmed in part, which is the best result a website can have. ``outcome``
-        alone cannot tell: a chain that stopped halfway is PARTIAL too.
+        Every step ran and nothing was seen to go wrong, but ARC could not verify all of it. A website cannot do
+        better. ``outcome`` alone cannot tell: a chain that stopped halfway is PARTIAL too.
         """
-        return {self.outcome, *(step.outcome for step in self.steps)} <= {"SUCCESS", "PARTIAL"}
+        return not self.worked and {self.outcome, *(s.outcome for s in self.steps)} <= {"SUCCESS", "PARTIAL"}
 
 
 # ---- from a trace to a record --------------------------------------------------------------------------
 
 
+def _only_the_site(word: "re.Match[str]") -> str:
+    """The word itself, unless it holds a web address. Then everything after the site is cut."""
+    text = word["text"]
+    for scheme in ("", text[:text.find("://") + 3] if "://" in text else ""):
+        place, rest = re.fullmatch(r"([^/?#;\\]*)(.*)", text[len(scheme):], re.DOTALL).groups()
+        sign_in, at, site = place.rpartition("@")
+        if scheme or (_SITE_NAME.fullmatch(site.rstrip(".,:)")) and not rest.startswith("\\")):
+            cut = rest if rest in ("", "/") else "/" + HIDDEN
+            return word["open"] + scheme + (HIDDEN if sign_in else "") + at + site + cut + word["close"]
+    return word[0]
+
+
 def without_secrets(text: str) -> str:
-    """Cut sign-in details, query and fragment out of every web address: they can carry passwords and tokens."""
-    text = _QUERY.sub(lambda m: m[1] + HIDDEN, _SIGN_IN.sub(HIDDEN + "@", text))
+    """
+    Keep only the site of every web address. Sign-in details, path, query and fragment can carry passwords and
+    tokens, and nothing tells a token from a page name. A file path that starts like a site is cut too.
+    """
+    text = _WORD.sub(_only_the_site, text)
     return text if len(text) <= MAX_TEXT else text[:MAX_TEXT] + "..."
 
 
@@ -259,9 +279,9 @@ class ExecutionMemory:
         with self._open() as connection:
             return connection.execute("DELETE FROM command").rowcount
 
-    def times_worked(self, typed: str) -> int:
-        """How many kept runs of exactly this command worked."""
-        return sum(r.worked for r in self.recent(KEEP_COMMANDS) if r.typed == typed and not r.shortened)
+    def runs_of(self, command: str) -> List[CommandRecord]:
+        """The kept runs of exactly this command, oldest first."""
+        return [r for r in self.recent(KEEP_COMMANDS) if r.typed == command and not r.shortened]
 
     # ---- routines ----
 
