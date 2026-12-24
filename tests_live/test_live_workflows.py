@@ -282,7 +282,7 @@ class TestWindows(WorkflowCase):
         other = self.store_window("Windows Security")
         for minimized in (False, True):
             with self.subTest(close_while_minimized=minimized):
-                self.run_goal("Open Settings", "Open app")
+                self.assert_ends(self.run_exact_open("Open Settings"), DONE)
                 self.assertTrue(_wait_until(lambda: self.store_window("Settings"), 30), "Settings must open")
                 settings = self.store_window("Settings")
                 self.assertEqual(owner(settings), owner(other), "both windows must have the same owner")
