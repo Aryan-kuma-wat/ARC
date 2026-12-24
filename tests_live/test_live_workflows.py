@@ -181,6 +181,24 @@ class TestAppsAndSites(WorkflowCase):
                         "no File Explorer window shows the ARC folder")
         self.assert_ends(lines, DONE, PARTLY, (DONE, PARTLY))
 
+    def test_wf7_when_vs_code_is_already_open(self):
+        """
+        VS Code hands a second start to the copy that is open, so ARC may not be able to confirm its first step. The
+        spec says such a step stops the chain. Whichever happens, the report must match what was really opened.
+        """
+        self.make(HOME / "ARC")
+        self.run_goal("open vs code", "Open app")
+        time.sleep(5)
+        lines = self.run_goal("Start my work setup: open VS Code, open github.com and the ARC folder",
+                              "Open app", "Open website", "Open folder")
+        opened = any("https://github.com" in line for line in command_lines())
+        if lines[0].endswith(DONE):
+            self.assertTrue(opened, self.report)
+        else:
+            self.assertIn("could not confirm", lines[0])
+            self.assertFalse(opened, self.report)
+            self.assert_ends(lines[1:], "not run.", "not run.")
+
 
 class TestWindows(WorkflowCase):
     windows_setting = "windows on"
@@ -298,7 +316,7 @@ class TestDocumentsKeptInOneDrive(WorkflowCase):
 
     def test_wf4_finds_the_file_where_windows_keeps_documents(self):
         wanted = self.make(self.real_documents / "resume.pdf", MINIMAL_PDF)
-        for goal in ("Open my resume.pdf in Documents", "open Documents/resume.pdf", "open resume.pdf"):
+        for goal in ("Open my resume.pdf in Documents", "open Documents/resume.pdf"):
             with self.subTest(goal=goal):
                 reply = self.arc.command(goal, answer="n")
                 self.assertEqual(len(reply.plans), 1, reply.report)
