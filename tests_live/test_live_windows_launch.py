@@ -383,5 +383,72 @@ class TestLiveBrowser(unittest.TestCase):
                 self.assertTrue(_notepad_pids() - before, "the step after the website must run")
 
 
+@unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
+class TestLiveWindowControlsFromCommandLine(unittest.TestCase):
+    """
+    M13.1: the engine arc.py builds after "windows on", against a real Notepad window. Each result must match the
+    window's real state: SUCCESS only if the window really changed.
+    """
+
+    def setUp(self):
+        import arc
+        from activity_report import ApprovalMemory
+        from file_access import ApprovedFolders
+        from saved_sites import SavedSites
+        from window_setting import WindowSetting
+
+        before = _notepad_pids()
+        self.addCleanup(lambda: _kill(_notepad_pids() - before))
+        setting = WindowSetting()
+        setting._on = True  # what "windows on" leaves behind; nothing is saved on the runner
+        self.arc = arc
+        self.memory = ApprovalMemory(_approve_all())
+        self.engine = arc.build_engine(False, self.memory, ApprovedFolders(), SavedSites(), setting)
+        self.run_command("open notepad")
+        self.assertTrue(_wait_until(lambda: len(self.windows()) == 1, 15), self.windows())
+
+    def windows(self):
+        return self.engine.window_resolver.find_windows_by_title("Notepad")
+
+    def run_command(self, command):
+        report, traces = self.arc.run_command(self.engine, self.memory, command)
+        print(f"\n[live] {command!r}\n{report}")
+        return report, traces[-1]
+
+    def test_window_steps_really_happen(self):
+        from models import ExecutionStatus
+        from window_resolver import WindowDisplayState
+
+        for command, state in (("maximize notepad", WindowDisplayState.MAXIMIZED),
+                               ("minimize notepad", WindowDisplayState.MINIMIZED),
+                               ("restore notepad", None)):
+            with self.subTest(command=command):
+                _report, trace = self.run_command(command)
+                self.assertEqual(trace.status, ExecutionStatus.SUCCESS)
+                now = self.windows()[0].display_state
+                if state is None:
+                    self.assertNotEqual(now, WindowDisplayState.MINIMIZED)
+                else:
+                    self.assertEqual(now, state)
+
+    def test_focus_and_maximize_is_reported_honestly(self):
+        """Workflow 3. Windows may refuse a focus change, so the report is compared with the real foreground."""
+        from models import ExecutionStatus
+        from window_resolver import WindowDisplayState
+
+        report, trace = self.run_command("focus notepad then maximize it")
+        foreground = self.engine.window_resolver.get_foreground_window()
+        window = self.windows()[0]
+        if trace.status is ExecutionStatus.SUCCESS:
+            self.assertEqual((foreground.hwnd, window.display_state), (window.hwnd, WindowDisplayState.MAXIMIZED))
+        else:
+            self.assertNotEqual(window.display_state, WindowDisplayState.MAXIMIZED, report)
+
+    def test_close_really_closes(self):
+        report, _trace = self.run_command("close notepad")
+        self.assertTrue(_wait_until(lambda: not self.windows(), 15), report)
+        self.assertNotIn("not run", report.lower())
+
+
 if __name__ == "__main__":
     unittest.main()

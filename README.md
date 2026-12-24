@@ -35,7 +35,7 @@ Many assistants report success as soon as a command is sent. ARC is built around
 - Run several steps from one command
 - Tell you in plain language what it did after each command, and show the technical details with `trace`
 
-The engine also has actions to focus, minimize, maximize, restore, move, resize and close windows. These need explicit authorization, and the command line does not enable them yet.
+ARC can also focus, minimize, maximize, restore, move, resize and close windows. This is off until you type `windows on`, and ARC still asks before every step. `windows off` turns it off again.
 
 ## How it works
 
