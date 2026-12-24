@@ -10,7 +10,7 @@ import sys
 import time
 from activity_report import ApprovalMemory, plain_line, what_i_did
 from arc_engine import ArcEngine
-from execution_memory import KEEP_COMMANDS, KEEP_DAYS, ExecutionMemory, MemoryStoreError, make_record
+from execution_memory import KEEP_DAYS, ExecutionMemory, MemoryStoreError, make_record
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
 from saved_sites import SavedSiteError, SavedSites, normal_name
 from permission import ApprovalDecision, ConsoleApprover, PermissionRequest, PlanStep, show_text
@@ -80,7 +80,7 @@ _SUGGEST_AT = 3  # exactly, so that ARC says it once
 def remember(history, command, traces, approved, failed_midway=False):
     """
     Add a finished command to the history. Returns a line for the user, or an empty string: why it was not added, or
-    an offer to name a command of several steps that has now worked a few times.
+    an offer to name a command of several steps that has now run a few times with no problem seen.
     """
     if history is None:
         return ""
@@ -89,14 +89,17 @@ def remember(history, command, traces, approved, failed_midway=False):
         kept = record is not None and history.record(record)
     except Exception as e:  # the command has already run, so its report must still reach the user
         return f"\nNot added to the history: {plain_line(e)}"
-    if not kept or not record.worked or len(record.steps) < 2 or record.shortened:
+    if not kept or not (record.worked or record.partly_confirmed) or len(record.steps) < 2 or record.shortened:
         return ""
     try:
-        if history.times_worked(record.typed) != _SUGGEST_AT or command in history.routines().values():
+        runs = [r for r in history.runs_of(command) if r.worked or r.partly_confirmed]
+        if len(runs) != _SUGGEST_AT or command in history.routines().values():
             return ""
     except MemoryStoreError:  # only an offer is lost
         return ""
-    return f"\nThis has worked {_SUGGEST_AT} times. To give it a name, type: routines add <name>: {plain_line(command)}"
+    so_far = "worked" if all(r.worked for r in runs) else "run"
+    return (f"\nThis has {so_far} {_SUGGEST_AT} times. To give it a name, type: "
+            f"routines add <name>: {plain_line(command)}")
 
 
 def run_command(engine, memory, command, history=None):
@@ -246,14 +249,14 @@ ROUTINES_HELP = (
 )
 
 
-def _routine_line(name, command, records):
-    runs = [r for r in records if r.typed == command]
+def _routine_line(name, command, runs):
     line = f"  {show_text(name)}: {show_text(command)}"
     if not runs:
         return line
-    good = sum(r.worked for r in runs)
-    line += f"\n       Worked {good} of the last {len(runs)} time{'' if len(runs) == 1 else 's'}."
-    bad = next((r for r in reversed(runs) if not r.worked), None)
+    line += f"\n       ARC checked that it worked {sum(r.worked for r in runs)} of the last {len(runs)} times"
+    partly = sum(r.partly_confirmed for r in runs)
+    line += f", and could confirm only part of it {partly} more." if partly else "."
+    bad = next((r for r in reversed(runs) if not (r.worked or r.partly_confirmed)), None)
     step = bad and next(((n, s) for n, s in enumerate(bad.steps, 1) if s.outcome not in ("SUCCESS", "PARTIAL")), None)
     if step:
         line += f" Last problem: step {step[0]}, {plain_line(step[1].what)}: {_HISTORY_WORDS.get(step[1].outcome, 'result unknown')}."
@@ -278,8 +281,7 @@ def handle_routines_command(command, history, engine):
             return f"Saved. Say 'run {history.add_routine(name, does)}' to run it."
         if verb == "remove" and rest:
             return f"Removed {show_text(history.remove_routine(rest))}."
-        records = history.recent(KEEP_COMMANDS)
-        listed = "\n".join(_routine_line(n, c, records) for n, c in history.routines().items()) or "  (none)"
+        listed = "\n".join(_routine_line(n, c, history.runs_of(c)) for n, c in history.routines().items()) or "  (none)"
     except MemoryStoreError as exc:
         return f"Not done: {plain_line(exc)}"
     return f"Routines:\n{listed}\n{ROUTINES_HELP}"
@@ -298,6 +300,7 @@ def routine_named(command, history):
 
 HISTORY_HELP = (
     f"With the history on, ARC keeps each command that did something, its steps and how they ended, for {KEEP_DAYS} days.\n"
+    "That includes file names, window titles and what you searched for. Of a web address it keeps only the site.\n"
     "It stays in a file on this computer that is not encrypted. ARC does not send it anywhere.\n"
     "  history <number>   show that many commands\n"
     "  history on\n"

@@ -634,6 +634,15 @@ class TestEveryDispatchIsBehindThePrompt(unittest.TestCase):
         bound = {ast.unparse(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign)
                  for t in n.targets if ast.unparse(t) == "connection"}
         self.assertEqual({value.split("(")[0] for value in bound}, {"None", "sqlite3.connect"})
+        within = {ast.unparse(item.context_expr) for n in ast.walk(tree) if isinstance(n, ast.With)
+                  for item in n.items if item.optional_vars is not None}
+        self.assertEqual(within, {"self._open()"})
+        helpers = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                   and "connection" in {a.arg for a in ast.walk(n.args) if isinstance(a, ast.arg)}}
+        self.assertEqual(helpers, {"_keeping", "_drop_old"})
+        given = {ast.unparse(a) for n in ast.walk(tree) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Attribute) and n.func.attr in helpers for a in n.args}
+        self.assertEqual(given, {"connection"})
         imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | {
             alias.name for n in ast.walk(tree) if isinstance(n, ast.Import) for alias in n.names}
         self.assertFalse(imported & {"actions", "action_registry", "executor", "app_closer", "execution_engine",

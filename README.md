@@ -108,7 +108,7 @@ Name a command you use often. ARC shows the plan and asks each time you run it:
 > run morning setup
 ```
 
-The history is off until you type `history on`. ARC then keeps each command that did something, its steps and how they ended, for 90 days, and offers to name a command of several steps once it has worked three times. The records and routines are in one file on your computer that is not encrypted. The history is never sent anywhere and never gives a command extra permission. Sign-in details and everything after a `?` or `#` are cut out of web addresses in it. `history clear` deletes the records.
+The history is off until you type `history on`. ARC then keeps each command that did something, its steps and how they ended, for 90 days, and offers to name a command of several steps once it has run three times with no problem seen. The records and routines are in one file on your computer that is not encrypted. The history is never sent anywhere and never gives a command extra permission. It includes file names, window titles and search texts, but only the site of a web address. `history clear` deletes the records.
 
 Searches go to DuckDuckGo unless you name another engine ("search Bing for ..."). To change the default, set the `ARC_SEARCH_ENGINE` environment variable to `google` or `bing`. ARC doesn't read your browser's bookmarks. See the [browser design](docs/BROWSER_ACTIONS_DESIGN.md) for details and limits.
 

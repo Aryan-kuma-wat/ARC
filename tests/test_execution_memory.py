@@ -134,20 +134,30 @@ class TestRecord(unittest.TestCase):
 
     def test_secrets_are_cut_out_of_addresses(self):
         for typed, kept in (
-            ("open https://me:hunter2@site.com/a", "open https://[hidden]@site.com/a"),
-            ("open site.com/reset?token=hunter2 then open notepad", "open site.com/reset[hidden] then open notepad"),
+            ("open https://me:hunter2@site.com/a", "open https://[hidden]@site.com/[hidden]"),
+            ("open me:hunter2@site.com", "open [hidden]@site.com"),
+            ("open site.com/reset?token=hunter2 then open notepad", "open site.com/[hidden] then open notepad"),
+            ("open https://site.com/magic/hunter2", "open https://site.com/[hidden]"),
+            ("open site.co.uk/hunter2.", "open site.co.uk/[hidden]"),
+            ("open site.com;hunter2", "open site.com/[hidden]"),
             ("open https://site.com/#hunter2", "open https://site.com/[hidden]"),
+            ("open https://site.com?hunter2", "open https://site.com/[hidden]"),
+            ("open https://[::1]:80/hunter2", "open https://[::1]:80/[hidden]"),
+            ("open url=https://site.com/hunter2", "open url=https://site.com/[hidden]"),
             ("open http://localhost:80/?k='hunter2'", "open http://localhost:80/[hidden]"),
             ("open localhost:8888/?token=hunter2", "open localhost:8888/[hidden]"),
-            ('Open "site.com?a=hunter2" now', 'Open "site.com[hidden]" now'),
-            ('open site.com?a="hunter2"', 'open site.com[hidden]"'),
+            ('Open "site.com/hunter2" now', 'Open "site.com/[hidden]" now'),
+            ('open site.com?a="hunter2"', 'open site.com/[hidden]"'),
         ):
             with self.subTest(typed=typed):
                 self.assertEqual(without_secrets(typed), kept)
                 made = make_record(typed, [chain_trace([(typed, S.SUCCESS, True)], S.SUCCESS)], [])
                 self.assertTrue(made.shortened)
                 self.assertNotIn("hunter2", repr(made))
-        for typed in ("search the web for what is rust?", "open C# notes", "rename a.txt to b.txt"):
+        for typed in ("search the web for what is rust?", "open C# notes", "rename a.txt to b.txt",
+                      "open github.com", "open https://github.com/", "open github.com, please", "open C:\\a.b\\c.txt",
+                      "move a.txt from Downloads/x to Documents/b.old/c", "open C:/a.b/c.txt", "open notes.old\\a.txt",
+                      "search the web for and/or", 'Open file "C:\\my.files\\a b.txt"'):
             with self.subTest(typed=typed):
                 self.assertEqual(without_secrets(typed), typed)
 
@@ -336,7 +346,7 @@ class TestThroughArc(StoreCase):
     def test_a_lost_offer_is_not_called_a_lost_record(self):
         self.turned_on()
         worked = [chain_trace([("a", S.SUCCESS, True), ("b", S.SUCCESS, True)], S.SUCCESS)]
-        with mock.patch.object(self.store, "times_worked", side_effect=MemoryStoreError("x")):
+        with mock.patch.object(self.store, "runs_of", side_effect=MemoryStoreError("x")):
             self.assertEqual(arc.remember(self.store, "a then b", worked, []), "")
         self.assertEqual(len(self.store.recent(5)), 1)
 
@@ -440,7 +450,7 @@ class TestRoutines(StoreCase):
             self.store.record(record(self.MORNING, outcome="SUCCESS" if how == "SUCCESS" else "PARTIAL", steps=(
                 StepRecord("Open app 'notepad'", "SUCCESS"), StepRecord("Open website", how))))
         shown = self.ask("routines")
-        self.assertIn("Worked 2 of the last 3 times. Last problem: step 2, Open website: did not work.", shown)
+        self.assertIn("ARC checked that it worked 1 of the last 3 times, and could confirm only part of it 1 more. Last problem: step 2, Open website: did not work.", shown)
 
     def test_offer_comes_once_and_only_for_several_steps_that_worked(self):
         self.turned_on()
@@ -449,7 +459,11 @@ class TestRoutines(StoreCase):
             entries = [(f"step {n}", S.SUCCESS if status is S.SUCCESS else status, True) for n in range(steps)]
             return arc.remember(self.store, command, [chain_trace(entries, status)], [])
 
-        self.assertEqual([bool(run("a then b", S.SUCCESS)) for _ in range(5)], [False, False, True, False, False])
+        offers = [run("a then b", S.SUCCESS) for _ in range(5)]
+        self.assertEqual([bool(offer) for offer in offers], [False, False, True, False, False])
+        self.assertIn("This has worked 3 times", offers[2])
+        offers = [run("l then m", how) for how in (S.SUCCESS, S.PARTIAL, S.SUCCESS)]
+        self.assertIn("This has run 3 times", offers[2], "partly confirmed is not called worked")
         self.assertEqual([run("c then d", S.FAILED) for _ in range(4)], [""] * 4)
         self.assertEqual([run("e", S.SUCCESS, steps=1) for _ in range(4)], [""] * 4)
         self.assertEqual([run("open x.com/?t=1 then g", S.SUCCESS) for _ in range(4)], [""] * 4)
