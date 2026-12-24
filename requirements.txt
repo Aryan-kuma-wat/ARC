@@ -1,4 +1,1 @@
-fuzzywuzzy
-python-Levenshtein
-pyautogui
-pywin32
+# ARC needs only Python's own standard library. The tests and the installer build name their own tools.

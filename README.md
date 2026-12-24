@@ -74,12 +74,11 @@ Common commands are parsed by fixed rules. With `--live`, requests the rules can
 
 ## Run it
 
-Needs Windows and Python. CI uses Python 3.12.
+Needs Windows and Python. It needs no other packages. CI uses Python 3.12.
 
 ```bash
 git clone https://github.com/Aryan-kuma-wat/ARC.git
 cd ARC
-pip install -r requirements.txt
 python arc.py
 ```
 

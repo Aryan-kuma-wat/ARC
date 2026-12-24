@@ -81,6 +81,7 @@ the report says what was done and what was not. ARC does not undo steps.
 | The wrong window closes | Closing needs a single-use grant, bound to one step of one engine. Each window gets the same request as its X button. No keys are sent | `test_unit_gate5d27_direct_close_boundary.py`, `test_store_app_windows.py` |
 | A fake program under a known name | A program must be in a trusted install folder, shortcuts are followed to the program that they start, and links are refused | `test_unit_execution_boundary.py` |
 | A fake Windows tool in the current folder | ARC starts its Windows tools by their full path | `test_unit_execution_boundary.py` |
+| Harmful code in a package that ARC depends on | There is none: ARC uses only Python's standard library | `test_unit_execution_boundary.py` |
 | Leaving an approved folder with `..`, a link or a short name | Strict path reading, and a check of the real path | `test_file_actions.py` |
 | Overwriting or losing a file | Windows refuses an existing target. There is no delete action | `test_file_actions.py` |
 | An address that is not what it seems | Only `http` and `https`, no user names in addresses, and the prompt shows the real host | `test_web_actions.py` |

@@ -20,6 +20,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -524,15 +525,28 @@ class TestWindowsToolsFullPath(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(KeyError):
                 windows_program(name)
 
+    def test_arc_imports_only_the_standard_library(self):
+        """Every other package would be more code that runs with ARC's access."""
+        own = {os.path.basename(p)[:-3] for p in glob.glob(os.path.join(self.ROOT, "*.py"))}
+        for name, tree in self.sources():
+            for node in ast.walk(tree):
+                modules = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                           else [node.module] if isinstance(node, ast.ImportFrom) else [])
+                for module in modules:
+                    with self.subTest(file=name, module=module):
+                        self.assertIn(module.split(".")[0], own | sys.stdlib_module_names)
+
+    def sources(self):
+        for path in glob.glob(os.path.join(self.ROOT, "*.py")):
+            name = os.path.basename(path)
+            if not name.startswith(("test_", "gate5", "verify_")):  # manual scripts, not part of ARC
+                with open(path, encoding="utf-8") as fh:
+                    yield name, ast.parse(fh.read())
+
     def test_no_code_starts_a_program_by_bare_name(self):
         """Reads the source, so that a new call cannot bring the problem back."""
         checked = 0
-        for path in glob.glob(os.path.join(self.ROOT, "*.py")):
-            name = os.path.basename(path)
-            if name.startswith(("test_", "gate5", "verify_")):  # manual scripts, not part of ARC
-                continue
-            with open(path, encoding="utf-8") as fh:
-                tree = ast.parse(fh.read())
+        for name, tree in self.sources():
             for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
                 if ast.unparse(call.func) not in ("subprocess.run", "subprocess.Popen", "subprocess.call",
                                                   "subprocess.check_output", "subprocess.check_call", "os.system"):
