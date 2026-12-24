@@ -58,6 +58,7 @@ Common commands are parsed by fixed rules. With `--live`, requests the rules can
 | File | Role |
 |---|---|
 | `arc.py` | Command line |
+| `arc_window.py` | The same session in a desktop window |
 | `arc_engine.py` | Runs the pipeline |
 | `intent_parser.py`, `chain_parser.py` | Turn text into intents |
 | `gemini_reasoner.py` | Optional language model proposals |
@@ -81,6 +82,14 @@ cd ARC
 pip install -r requirements.txt
 python arc.py
 ```
+
+To use a window instead of the terminal:
+
+```bash
+python arc.py --window
+```
+
+It takes the same commands and shows the same plans. Click **Yes, do this** to run a plan; Enter and Escape mean no. It needs Tk, which the Python installer for Windows includes. The installed `ARC.exe` doesn't have the window yet.
 
 Type `help` inside ARC for examples. Run one command and print its trace:
 

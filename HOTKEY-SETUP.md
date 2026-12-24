@@ -14,6 +14,7 @@ The shortcut uses the Python in ARC's `venv` or `.venv` folder if there is one, 
 |---|---|
 | Use other keys | Add `-Hotkey "CTRL+ALT+J"` |
 | Start with Gemini on | Add `-Live` (your commands are then sent to Google) |
+| Open ARC's window instead of the terminal | Add `-Window` |
 | Choose the Python to use | Add `-Python "C:\full\path\python.exe"` |
 | Move the ARC folder | Run the command again from the new place |
 | Remove it | Delete "ARC" from the Start menu |

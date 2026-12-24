@@ -9,7 +9,7 @@ through `CLAUDE.md`). Keep this file under ~8 KB; it is loaded on every request.
 ARC (Action & Reasoning Core) turns natural-language goals into authorized,
 verified actions on a Windows desktop. Pipeline:
 
-`arc.py` CLI -> `arc_engine.ArcEngine` -> `chain_parser` -> `intent_parser` /
+`arc.py` CLI (or its window, `arc_window.py`) -> `arc_engine.ArcEngine` -> `chain_parser` -> `intent_parser` /
 `gemini_reasoner` -> `context_resolver` -> `planner` -> `plan_validator` ->
 `execution_engine.ExecutionEngine` (Phase 1 whole-chain prevalidation, `permission.py`
 approval prompt, Phase 2 per-action revalidation + dispatch) -> `actions.*Action` -> `executor` /
@@ -20,7 +20,7 @@ Security-critical files (treat every change as an audit target): `execution_engi
 `actions.py`, `executor.py`, `close_authorization.py`, `app_resolver.py`,
 `windows_resolver.py`, `permission.py`, `arc_engine.py`, `intent_parser.py`, `context_resolver.py`, `models.py`,
 `reasoning_transport.py`, `file_access.py`, `file_actions.py` (docs/FILE_ACTIONS_DESIGN.md), `web_resolver.py`, `web_command_parser.py`,
-`saved_sites.py` (docs/BROWSER_ACTIONS_DESIGN.md), `execution_memory.py`, `recovery.py`.
+`saved_sites.py` (docs/BROWSER_ACTIONS_DESIGN.md), `execution_memory.py`, `recovery.py`, `arc_window.py`.
 
 ## Non-negotiable engineering principles
 
