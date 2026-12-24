@@ -41,7 +41,7 @@ from reasoning_transport import (
     TransportError,
     TransportTimeoutError,
 )
-from permission import PlanApprover
+from permission import PlanApprover, typed_open
 from phrase_normalizer import PhraseNormalizer
 from plan_validator import PlanValidator
 from window_resolver import IWindowResolver, WindowResolverError
@@ -216,6 +216,9 @@ class ArcEngine:
         )
         self.context_store = ContextStore()
         self.context_resolver = ContextResolver()
+
+        # The line the user typed, before any rewriting, while process_command runs it
+        self._typed_line: Optional[str] = None
 
         # Request-scoped temporary handoff for reasoning proposals and preflight failures
         self._request_proposals: Optional[Dict[int, ReasoningProposal]] = None
@@ -609,10 +612,12 @@ class ArcEngine:
         depth = getattr(self, "_trace_wrap_depth", 0)
         before = self._engine_trace_ids() if depth == 0 else None
         self._trace_wrap_depth = depth + 1
+        self._typed_line = command if depth == 0 else None
         try:
             message = self._process_command_impl(command)
         finally:
             self._trace_wrap_depth = depth
+            self._typed_line = None
         if before is not None:
             self._record_no_dispatch_if_untraced(before, command, message)
         return message
@@ -622,10 +627,12 @@ class ArcEngine:
         depth = getattr(self, "_trace_wrap_depth", 0)
         before = self._engine_trace_ids() if depth == 0 else None
         self._trace_wrap_depth = depth + 1
+        self._typed_line = command if depth == 0 else None
         try:
             result = self._process_command_to_result_impl(command)
         finally:
             self._trace_wrap_depth = depth
+            self._typed_line = None
         if before is not None and isinstance(result, ExecutionResult):
             trace_id = self._record_no_dispatch_if_untraced(
                 before, command, result.message, result.status, result.failure_category
@@ -779,8 +786,10 @@ class ArcEngine:
                 )
 
             # Fast-Path vs Reasoner check
+            typed_line = None
             if self._is_direct_command(intent):
                 intents_to_plan = [intent]
+                typed_line = self._unambiguous_typed_line()
             else:
                 proposal, failure_res = self._safe_propose(command)
                 if failure_res is not None:
@@ -861,7 +870,8 @@ class ArcEngine:
                     failure_category=val_cat or FailureCategory.ACTION_VALIDATION_FAILED
                 )
 
-            result = self._execute_plan_safely(plan)
+            with self.execution_engine.typed_line_scope(typed_line):
+                result = self._execute_plan_safely(plan)
             if resolved_intents:
                 self.context_store.update_from_execution(result, resolved_intents[0])
             return result
@@ -869,6 +879,13 @@ class ArcEngine:
             if is_outermost:
                 self._request_proposals = None
                 self._request_failures = None
+
+    def _unambiguous_typed_line(self) -> Optional[str]:
+        """The line the user typed, or None for a chain or a target that is also a file or folder on this computer."""
+        request = typed_open(self._typed_line)
+        if request is None or ChainParser.is_chained_command(self._typed_line) or self.file_resolver.resolve(request[1]):
+            return None
+        return self._typed_line
 
     def _execute_plan_safely(self, plan: Plan) -> ExecutionResult:
         """Execute a validated plan, converting expected resolver exceptions into structured FAILED outcomes."""
@@ -1113,8 +1130,10 @@ class ArcEngine:
             )
 
         # Fast-Path vs Reasoner Check
+        typed_line = None
         if self._is_direct_command(intent):
             intents_to_plan = [intent]
+            typed_line = self._unambiguous_typed_line()
         else:
             # Check for failure recorded during preflight
             if self._request_failures is not None and step_index in self._request_failures:
@@ -1232,7 +1251,8 @@ class ArcEngine:
                     sel_prompt = self._present_selection(search_results, entity)
                     return StepExecutionResult(message=sel_prompt, success=True, execution_status=ExecutionStatus.SUCCESS)
 
-        result = self._execute_plan_safely(plan)
+        with self.execution_engine.typed_line_scope(typed_line):
+            result = self._execute_plan_safely(plan)
         self.context_store.update_from_execution(result, primary_intent)
         return StepExecutionResult(
             message=result.message,

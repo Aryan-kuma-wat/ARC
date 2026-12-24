@@ -50,7 +50,9 @@ sites remove portfolio
 
 - The list is `saved_sites.json` in ARC's settings folder. `arc.py` handles the command before the engine, so no plan and
   no model output can change it.
-- A saved site gives no permission. Opening one goes through the same checks, and the prompt shows the real address.
+- Opening a saved site goes through the same checks. "open <name>" opens it without a question (owner decision,
+  2026-12-24), and ARC prints the real address as it opens. Someone who can change `saved_sites.json` can therefore
+  change where a name leads without ARC asking.
 - Built-in site names win over saved ones, and the names of apps are refused.
 - Each entry is checked again when the list is loaded. If one is invalid, no saved site is used, the problem is
   reported, and the file is not overwritten.
@@ -85,6 +87,9 @@ exactly the approved address and that the next step of a chain still runs.
 
 - **PARTIAL is the best result.** ARC sees that a browser started, not which page it shows **[F]**. A browser that was
   already running and shows no new process gives NOT_VERIFIED, which stops a chain.
+- An address typed or pasted as "open <address>" opens without a question when `WebResolver.exact_address` is sure it is
+  a website. IP addresses, `xn--` names, look-alike letters, unusual endings without `https://` and names that are also
+  a file still ask.
 - A website can redirect after it opens. ARC approves the address, not the page.
 - The search engine sees the search text, and the browser may keep it in its history.
 - Search text without quotes cannot contain "and" or "then" as a word, and no search text can contain a comma,
