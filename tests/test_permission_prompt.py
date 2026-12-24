@@ -568,14 +568,21 @@ class TestResolvesExactly(unittest.TestCase):
             return resolver.resolves_exactly(name)
 
     def test_only_the_named_app(self):
-        store = {"slack helper": "Slack.Helper_x!App", "calculator": "Calc_x!App"}
+        store = {"slack helper": "Slack.Helper_x!App", "calculator": "Calc_x!App",
+                 "uninstall": "{6D809377-6AF0}\\Foo\\uninstall.exe", "whatsapp": "WhatsApp_x!App"}
         for name, found, exact in (
             ("notepad", "C:\\Windows\\System32\\notepad.exe", True),
             ("command prompt", "C:\\Windows\\System32\\cmd.exe", True),
             ("calculator", "C:\\Windows\\System32\\win32calc.exe", True),
             ("ms word", "C:\\Office\\WINWORD.EXE", True),
-            ("vlc media player", "C:\\Menu\\VLC media player.lnk", True),
+            ("visual studio code", "C:\\Menu\\Visual Studio Code.lnk", True),
             ("calculator", "uwp:Calc_x!App", True),
+            ("whatsapp", "uwp:WhatsApp_x!App", True),
+            ("uninstall", "uwp:{6D809377-6AF0}\\Foo\\uninstall.exe", False),
+            ("uninstall", "C:\\Menu\\Foo\\Uninstall.lnk", False),
+            ("readme", "C:\\Menu\\Foo\\Readme.lnk", False),
+            ("setup", "C:\\Program Files\\Foo\\setup.exe", False),
+            ("vlc media player", "C:\\Menu\\VLC media player.lnk", False),
             ("slack", "uwp:Slack.Helper_x!App", False),
             ("calculator", "uwp:Other_x!App", False),
             ("vlc", "C:\\Menu\\VLC media player.lnk", False),

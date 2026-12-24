@@ -291,7 +291,7 @@ class WebResolver:
         labels = authority.split(":")[0].split(".")
         if not self._is_valid_multi_label_domain(authority) or any(label.startswith("xn--") for label in labels):
             return None
-        clear = "://" in typed or labels[0] == "www" or labels[-1] in _WEBSITE_ENDINGS
+        clear = "://" in typed or labels[-1] in _WEBSITE_ENDINGS
         return url if clear else None
 
     @staticmethod

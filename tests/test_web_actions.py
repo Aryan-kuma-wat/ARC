@@ -444,7 +444,7 @@ class TestSavedSites(WebTestCase):
         web = self.world(sites=self.sites(portfolio=self.ADDRESS)).engine.web_resolver
         for typed, address in (
             ("portfolio", self.ADDRESS), ("GitHub", "https://github.com"), ("claude.ai", "https://claude.ai"),
-            ("amazon.in", "https://amazon.in"), ("www.rust-lang.shop", "https://www.rust-lang.shop"),
+            ("amazon.in", "https://amazon.in"), ("www.rust-lang.org", "https://www.rust-lang.org"), ("www.evil", None), ("www.rust-lang.shop", None),
             ("https://a.museum/X?y=Z", "https://a.museum/X?y=Z"),
             ("my portfolio", self.ADDRESS), ("my github", None), ("app.config", None), ("script.py", None), ("notes.md", None),
             ("https://localhost/", None), ("http://127.0.0.1/", None), ("https://[::1]/", None),

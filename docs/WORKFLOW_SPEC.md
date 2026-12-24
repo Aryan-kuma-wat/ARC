@@ -12,7 +12,8 @@ and in the live CI lane where Windows-only. Labels: **[F]** checked in the repo,
 - **Honest results.** `SUCCESS` only with verifier evidence. Otherwise `NOT_VERIFIED`, `PARTIAL`, `FAILED` or rejected.
 - Native capabilities stay opt-in (`allow_*`). The M10 permission prompt shows the full plan before Phase 2.
 - One app or website that the user names exactly ("open notepad", "open github.com") opens without a question (owner
-  decision, 2026-12-24). It passes the same checks, and ARC prints what it opens. Files, folders, searches, windows,
+  decision, 2026-12-24). It passes the same checks, and ARC prints what it opens. The app must be one whose program
+  ARC knows or a Store app: other Start Menu entries ("Uninstall", "Readme") ask. Files, folders, searches, windows,
   closes, chains, a model's plan, looser wording and anything ARC is unsure about still ask.
 - File writes (M11) are allowed only inside user-approved roots. No delete, no overwrite.
 

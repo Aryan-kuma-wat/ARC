@@ -38,8 +38,8 @@ HELP = """Type what you want, for example:
   search the web for rust ownership
   create a folder called Reports in Documents
   move report.docx from Downloads to Documents
-One app or website that you name exactly opens at once. For everything else ARC shows you the exact plan first,
-and nothing runs unless you answer y.
+One well-known app, Store app or website that you name exactly opens at once. For everything else ARC shows you the
+exact plan first, and nothing runs unless you answer y.
 
 Other commands:
   trace        technical details of the last command ('trace json' to export them)
