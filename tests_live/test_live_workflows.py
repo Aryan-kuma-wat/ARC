@@ -175,15 +175,24 @@ class WorkflowCase(unittest.TestCase):
                 wrong.append(f"program started: {line}")
         return wrong
 
+    def assert_arc_started_nothing(self):
+        """Windows starts programs of its own, such as browser updates, so it matters who started one."""
+        started = self.watch.started()
+        print("[live] of the watched programs, started by anyone:",
+              [(one.image, one.parent_pid, one.line) for one in started if one.image in IMAGES])
+        self.assertEqual(wrong_programs(started, self.arc.pid, []), [])
+
     def close_new_folder_windows(self):
         """File Explorer keeps running, so its windows must be closed one by one or a later test would find them."""
         import ctypes
 
         def left():
             return [w.hwnd for w in windows() if w.class_name == "CabinetWClass" and w.hwnd not in self.windows_before]
-        for hwnd in left():
-            ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
-        _wait_until(lambda: not left(), 10)
+        def closed():  # a window that is still loading ignores the first request
+            for hwnd in left():
+                ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+            return not left()
+        self.assertTrue(_wait_until(closed, 20, step=1), "a File Explorer window stayed open")
 
     def end_new_processes(self):
         _kill({pid for pid, _ in processes() - self.before})
@@ -448,7 +457,7 @@ class TestWindows(WorkflowCase):
     def assert_refused(self, goal):
         reply = self.arc.command(goal)
         self.assertEqual(reply.plans, [], "a refused goal must not be offered for approval")
-        self.assertEqual(self.new(*IMAGES), set())
+        self.assert_arc_started_nothing()
 
 
 class TestTheWrongTargetCheck(WorkflowCase):
@@ -520,7 +529,7 @@ class TestFiles(WorkflowCase):
                 self.assertEqual(reply.plans, [], "a refused goal must not be offered for approval")
                 self.assertIn("Nothing was changed.", reply.report)
                 self.assertEqual(files(), before)
-                self.assertEqual(self.new(*IMAGES), set())
+                self.assert_arc_started_nothing()
 
     def test_answering_no_changes_nothing(self):
         before = files()
@@ -530,7 +539,7 @@ class TestFiles(WorkflowCase):
                 self.assertEqual(len(reply.plans), 1)
                 self.assertIn("you did not approve the plan", reply.report)
                 self.assertEqual(files(), before)
-                self.assertEqual(self.new(*IMAGES), set())
+                self.assert_arc_started_nothing()
 
 
 class TestDocumentsKeptInOneDrive(WorkflowCase):

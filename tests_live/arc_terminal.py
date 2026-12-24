@@ -51,7 +51,14 @@ class ArcTerminal:
         return self
 
     def __exit__(self, *_exc):
-        self._pty.close(force=True)
+        try:
+            self._pty.close(force=True)
+        except PermissionError:  # Windows says this when ARC is already ending
+            deadline = time.monotonic() + 10
+            while self._pty.isalive():
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
 
     def _read(self):
         try:
