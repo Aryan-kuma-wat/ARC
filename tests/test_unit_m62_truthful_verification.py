@@ -6,6 +6,8 @@ and IntentParser-to-ActionRegistry consistency.
 """
 
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -425,6 +427,35 @@ class TestM62WebOpenVerification(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertEqual(result.observations[0]["telemetry"]["url_domain"], target_url)
         self.assertIn("already running", result.message.lower())
+
+    def test_web_open_handed_to_an_open_browser_is_partial_only_when_the_started_process_ended_well(self):
+        """The process ARC started can end before the process list is read; only its exit code 0 counts."""
+        def ends_with(code):
+            return subprocess.Popen([sys.executable, "-c", f"raise SystemExit({code})"])
+
+        still_running = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(still_running.wait)
+        self.addCleanup(still_running.kill)
+        fake = MagicMock()
+        fake.wait.return_value = 0
+        for name, process, timeout, expected in (
+            ("ended well", ends_with(0), 30.0, ExecutionStatus.PARTIAL),
+            ("ended with an error", ends_with(3), 30.0, ExecutionStatus.NOT_VERIFIED),
+            ("still running", still_running, 0.05, ExecutionStatus.NOT_VERIFIED),
+            ("not a real process", fake, 0.05, ExecutionStatus.NOT_VERIFIED),
+            ("no process", None, 0.05, ExecutionStatus.NOT_VERIFIED),
+        ):
+            with self.subTest(name):
+                mock_exec = MagicMock(spec=Executor, last_browser_process=process)
+                mock_exec.execute_website.return_value = (True, "Opened in browser")
+                observer = Observer(timeout_seconds=timeout, poll_interval=0.01)
+                action = self._build_web_action("http://127.0.0.1/x", r"C:\Edge\msedge.exe", mock_exec)
+                with patch.object(observer, "is_process_running", return_value=True), \
+                     patch.object(observer, "_get_running_processes", return_value=[(3100, "msedge.exe")]):
+                    result = ExecutionEngine(observer=observer, verifier=Verifier()).execute_plan(
+                        Plan(intent=Intent(goal="OPEN_WEBSITE"), actions=[action], is_valid=True))
+                self.assertEqual(result.status, expected, result.message)
+                self.assertFalse(result.success, "the page itself is never confirmed")
 
     def test_web_open_fresh_browser_launch_without_target_window_returns_partial(self):
         browser_path = r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"

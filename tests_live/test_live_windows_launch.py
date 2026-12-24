@@ -381,6 +381,8 @@ class TestLiveBrowser(unittest.TestCase):
                 before = _notepad_pids()
                 self.run_and_wait(f"open {self.address}/Chain{number} then open notepad", f"/Chain{number}")
                 self.assertTrue(_notepad_pids() - before, "the step after the website must run")
+                # What Observer relies on when it sees no new browser process.
+                self.assertEqual(self.engine.executor.last_browser_process.wait(timeout=15), 0)
 
 
 @unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
