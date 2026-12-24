@@ -265,7 +265,7 @@ class TestEntryPoint(unittest.TestCase):
             out = subprocess.run([*shell, "-Command", read], check=True, timeout=60, capture_output=True, text=True)
         target, arguments, hotkey = out.stdout.strip().splitlines()
         self.assertTrue(target.lower().endswith("python.exe"), target)
-        self.assertEqual(arguments, f'"{script}"')
+        self.assertEqual(arguments, f'"{script.with_name("arc.py")}"')
         self.assertEqual({part.lower() for part in hotkey.split("+")}, {"ctrl", "alt", "k"})
 
 
