@@ -82,8 +82,8 @@ class TestApprover(unittest.TestCase):
 
     def test_the_first_answer_counts(self):
         question = Question("x")
-        question.answer(False)
-        question.answer(True)
+        self.assertFalse(question.answer(False))
+        self.assertFalse(question.answer(True))
         self.assertFalse(question.wait())
 
     def test_it_shows_what_the_terminal_shows(self):
@@ -312,6 +312,29 @@ class TestWindow(WindowCase):
         self.window.close()
         self.until(lambda: not self.alive())
         self.assertEqual(self.sessions[0].decisions, [NO, NO])
+
+    def test_a_question_that_closing_answered_is_not_shown(self):
+        """Audit LOW-1: closed after the plan was posted and before the window showed it, it could show a false yes."""
+        self.open(plan())
+        self.ready()
+        self.window.send("go")
+        wait_for(lambda: self.window._worker.approver._open_question)  # without letting the window look
+        time.sleep(0.05)
+        self.window.close()
+        self.until(lambda: not self.alive() or self.window._ended)
+        self.assertEqual(self.sessions[0].decisions, [NO])
+        self.assertIsNone(self.window._question)
+
+    def test_the_window_reports_the_answer_that_counted(self):
+        self.open(plan())
+        self.ask()
+        self.until(self.yes_enabled)
+        self.window._question.answer(False)
+        self.window.yes.invoke()
+        self.ready()
+        self.assertEqual(self.sessions[0].decisions, [NO])
+        self.assertIn("You answered no.", self.talk())
+        self.assertNotIn("You answered yes.", self.talk())
 
     def test_closing_waits_for_the_running_step(self):
         release = threading.Event()

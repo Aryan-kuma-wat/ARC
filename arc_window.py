@@ -40,11 +40,13 @@ class Question:
         self._answered = threading.Event()
         self._yes = False
 
-    def answer(self, yes: bool) -> None:
+    def answer(self, yes: bool) -> bool:
+        """Give an answer. Returns the one that counts, which can be an earlier one."""
         with self._lock:
             if not self._answered.is_set():
                 self._yes = yes is True
                 self._answered.set()
+            return self._yes
 
     def wait(self) -> bool:
         self._answered.wait()
@@ -266,9 +268,8 @@ class ArcWindow:
         self._question = None
         self.panel.pack_forget()
         self.root.title(_TITLE_WORKING)
-        self.say(question.text + ("\nYou answered yes." if yes else "\nYou answered no."))
+        self.say(question.text + ("\nYou answered yes." if question.answer(yes) else "\nYou answered no."))
         self.status.configure(text="Working...")
-        question.answer(yes)
         return "break"
 
     # ---- events and closing ----
@@ -281,7 +282,7 @@ class ArcWindow:
                 break
             if kind == "say":
                 self.say(value)
-            elif kind == "ask":
+            elif kind == "ask" and not self._closing:  # closing has already answered it with no
                 self._ask(value)
             elif kind == "ready" and not self._closing:
                 self._set_busy(False, "Ready. Type what you want, or press Help.")
