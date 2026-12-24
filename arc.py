@@ -12,6 +12,8 @@ from activity_report import ApprovalMemory, plain_line, what_i_did
 from arc_engine import ArcEngine
 from execution_memory import KEEP_DAYS, ExecutionMemory, MemoryStoreError, make_record
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
+from gemini_reasoner import GeminiReasoner
+from reasoning_transport import OllamaTransport, TransportError, local_model_name
 from recovery import steps_left
 from saved_sites import SavedSiteError, SavedSites, normal_name
 from permission import ApprovalDecision, ConsoleApprover, PermissionRequest, PlanStep, show_text
@@ -25,6 +27,13 @@ LIVE_DISCLOSURE = (
     "Live Gemini reasoning is enabled.\n"
     "User commands and permitted context may be transmitted to an external provider.\n"
     "API usage may incur costs. Local validation and execution controls remain active."
+)
+
+LOCAL_DISCLOSURE = (
+    "[Local Model Mode]\n"
+    "Requests that ARC's fixed rules can't handle go to {model}, which Ollama runs on this computer.\n"
+    "They are not sent to an online model, and there is no API cost. An answer can take up to two minutes.\n"
+    "The model can only suggest steps. ARC checks them and asks you first, as always."
 )
 
 OFFLINE_DISCLOSURE = (
@@ -361,7 +370,7 @@ def handle_history_command(command, history, approver):
         return f"Not done: {plain_line(exc)}"
 
 
-def build_engine(live, approver, approved_folders, saved_sites, window_setting):
+def build_engine(live, approver, approved_folders, saved_sites, window_setting, local_model=None):
     """
     The engine for this session. Window actions are authorized only while the setting is on. An engine's
     authorization never changes, so arc.py builds a new one when the setting does.
@@ -375,8 +384,9 @@ def build_engine(live, approver, approved_folders, saved_sites, window_setting):
             windows = dict(allowed, window_resolver=WindowsApiResolver(**allowed))
         except (AttributeError, ImportError, OSError) as exc:  # not Windows: no window can be controlled
             print(f"Window controls do not work on this computer ({type(exc).__name__}).")
-    engine = ArcEngine(live=live, plan_approver=approver, allow_files=True, approved_folders=approved_folders,
-                       saved_sites=saved_sites, **windows)
+    model = {"reasoner": GeminiReasoner(transport=OllamaTransport(local_model))} if local_model else {"live": live}
+    engine = ArcEngine(plan_approver=approver, allow_files=True, approved_folders=approved_folders,
+                       saved_sites=saved_sites, **model, **windows)
     engine.state = ArcEngine.STATE_ACTIVE
     return engine
 
@@ -416,14 +426,25 @@ def main():
     live = "--live" in raw_args
     show_trace = "--trace" in raw_args
     trace_json = "--trace-json" in raw_args
-    cmd_args = [arg for arg in raw_args if arg not in ("--live", "--trace", "--trace-json")]
+    cmd_args = [arg for arg in raw_args if arg not in ("--live", "--local", "--trace", "--trace-json")]
+    local_model, disclosure = None, LIVE_DISCLOSURE if live else OFFLINE_DISCLOSURE
+    if "--local" in raw_args:
+        if live:
+            print("Use --live or --local, not both.")
+            return
+        try:
+            local_model = local_model_name()
+        except TransportError as exc:
+            print(exc)
+            return
+        disclosure = LOCAL_DISCLOSURE.format(model=local_model)
 
     approver = ConsoleApprover(open_without_asking=True)
     memory = ApprovalMemory(approver)
     approved_folders = ApprovedFolders.load()
     saved_sites, window_setting = SavedSites.load(), WindowSetting.load()
     history = ExecutionMemory()
-    engine = build_engine(live, memory, approved_folders, saved_sites, window_setting)
+    engine = build_engine(live, memory, approved_folders, saved_sites, window_setting, local_model)
 
     def settings_command(command):
         """The reply to a command that ARC answers without the engine, or None."""
@@ -433,7 +454,7 @@ def main():
         was_on = window_setting.on
         reply = handle_windows_command(command, window_setting, approver)
         if window_setting.on != was_on:
-            engine = build_engine(live, memory, approved_folders, saved_sites, window_setting)
+            engine = build_engine(live, memory, approved_folders, saved_sites, window_setting, local_model)
         if reply is None:
             reply = handle_folders_command(command, approved_folders, approver)
         if reply is None:
@@ -468,8 +489,8 @@ def main():
         if settings_reply is not None:
             print(settings_reply)
         elif command:
-            if live:
-                print(LIVE_DISCLOSURE)
+            if live or local_model:
+                print(disclosure)
             report, traces = run(command)
             print(report)
             if show_trace or trace_json:
@@ -480,10 +501,7 @@ def main():
     print("=" * 60)
     print("ARC - Action & Reasoning Core")
     print("=" * 60)
-    if live:
-        print(LIVE_DISCLOSURE)
-    else:
-        print(OFFLINE_DISCLOSURE)
+    print(disclosure)
     print()
     print("ARC is ready. Type what you want, 'help' for examples, or 'exit' to quit.")
     print()

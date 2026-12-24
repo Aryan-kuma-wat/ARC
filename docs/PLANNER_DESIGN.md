@@ -39,6 +39,12 @@ of new network code.
 That switch is one new `ReasoningTransport` subclass. It must use the official `anthropic` SDK, and the same parser
 must sit behind it. **[D]** One provider in production; multi-LLM stays out of scope for v1.
 
+**M17 (2026-12-24):** the owner's development directive asks for model independence, so ARC can now also use a model
+that Ollama runs on this computer (`--local`, `OllamaTransport`). It is an addition: Gemini stays the default of
+`--live`, there is no fallback between the two, and one session uses one provider. Both share `HttpTransport` (deadlines,
+size cap, typed errors, telemetry), the prompt and the parser. The class docstring explains how ARC avoids Ollama's cloud
+models. No local model has passed the gate in section 9, and ARC names no default one for that reason.
+
 ## 4. Proposal schema
 
 Generated from `ActionRegistry` at startup and sent as the provider's response schema. It is constrained decoding

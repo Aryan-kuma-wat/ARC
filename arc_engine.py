@@ -37,7 +37,7 @@ from gemini_reasoner import GeminiReasoner
 from reasoning_transport import (
     ReasoningTransport,
     MockTransport,
-    GeminiHttpTransport,
+    HttpTransport,
     TransportError,
     TransportTimeoutError,
 )
@@ -243,9 +243,9 @@ class ArcEngine:
 
     @property
     def is_live_mode(self) -> bool:
-        """Return True if the engine's active reasoner uses a live transport."""
+        """Return True if the engine's active reasoner asks a real model, online or on this computer."""
         transport = getattr(self.reasoner, "transport", None)
-        return isinstance(transport, GeminiHttpTransport)
+        return isinstance(transport, HttpTransport)
 
     def _safe_propose(self, raw_command: str) -> Tuple[Optional[ReasoningProposal], Optional[StepExecutionResult]]:
         """

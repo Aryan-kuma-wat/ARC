@@ -1,7 +1,7 @@
 """
 ARC Reasoning Transport Component - Milestone 2B.2 & 2B.5
 Defines the transport abstraction, typed transport exceptions, deterministic MockTransport,
-and production-ready standard library HTTPS GeminiHttpTransport.
+the standard library HTTPS GeminiHttpTransport, and OllamaTransport for a model on this computer (M17).
 Provides a decoupled communication interface for external reasoning providers.
 """
 
@@ -27,6 +27,13 @@ CHUNK_READ_SIZE = 4096
 DEFAULT_ENDPOINT_HOST = "generativelanguage.googleapis.com"
 DEFAULT_ENDPOINT_PORT = 443
 MODEL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9.-]+$")
+
+# Fixed on purpose: "on this computer" must not depend on a setting, an environment variable or a DNS answer.
+LOCAL_MODEL_HOST = "127.0.0.1"
+LOCAL_MODEL_PORT = 11434  # Ollama's default
+LOCAL_MODEL_VARIABLE = "ARC_LOCAL_MODEL"
+# [namespace/]name[:tag], such as "qwen3:4b". No registry host, so no second colon.
+LOCAL_MODEL_PATTERN = re.compile(r"(?:\w[\w.-]*/)*\w[\w.-]*(?::\w[\w.-]*)?", re.ASCII)
 
 
 class TransportError(Exception):
@@ -121,87 +128,85 @@ class MockTransport(ReasoningTransport):
         self.error_to_raise = None
 
 
-class GeminiHttpTransport(ReasoningTransport):
+class HttpTransport(ReasoningTransport):
     """
-    Standard-library HTTPS transport for Google Gemini generateContent REST API.
-    Enforces secure credential handling, bounded timeouts, strict retry boundaries,
-    and payload size limits with zero external network dependencies.
+    What ARC's real providers share: one bounded HTTP request with typed errors, no redirects, no proxy from the
+    environment, no third-party packages, and telemetry without prompts or keys.
 
-    Timeouts: generateContent is non-streaming, so the provider sends no bytes until the whole
-    response is generated. The socket read timeout therefore bounds the full model latency, not
-    an idle gap. A live run with read_timeout=4.0 timed out at about 4.3 s with zero response
-    bytes (gate5b, 2026-12-23), so the defaults give the read 8 s inside a 9 s attempt and keep
-    the 11 s overall cap. Only pre-transmission failures are retried, so a read timeout ends the
-    request after one attempt.
+    A provider adds two methods: ``_prepare`` (which model, and the request) and ``_read_answer`` (the text in the
+    reply). Neither is trusted to judge the text: ``parse_and_validate_proposal`` does that for every provider.
     """
+
+    PROVIDER = ""
 
     def __init__(
         self,
-        api_key: Optional[str] = None,
-        model: Optional[str] = None,
-        connect_timeout: float = 2.0,
-        read_timeout: float = 8.0,
-        attempt_timeout: float = 9.0,
-        overall_timeout: float = 11.0,
-        backoff_seconds: float = 1.0,
-        max_attempts: int = 2,
-        host: str = DEFAULT_ENDPOINT_HOST,
-        port: int = DEFAULT_ENDPOINT_PORT,
+        host: str,
+        port: int,
+        connect_timeout: float,
+        read_timeout: float,
+        attempt_timeout: float,
+        overall_timeout: float,
+        backoff_seconds: float,
+        max_attempts: int,
     ):
-        self.api_key = api_key
-        self.model = model
+        self.host = host
+        self.port = port
         self.connect_timeout = float(connect_timeout)
         self.read_timeout = float(read_timeout)
         self.attempt_timeout = float(attempt_timeout)
         self.overall_timeout = float(overall_timeout)
         self.backoff_seconds = float(backoff_seconds)
         self.max_attempts = int(max_attempts)
-        self.host = host
-        self.port = port
         self._telemetry_history: List[Dict[str, Any]] = []
 
-    def _create_connection(self, host: str, port: int, timeout: float) -> http.client.HTTPSConnection:
-        """Create HTTPS connection using standard library with default TLS context."""
-        context = ssl.create_default_context()
-        return http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
+    @abstractmethod
+    def _create_connection(self, host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+        """An unopened connection to the provider."""
 
-    def _format_gemini_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """Convert ARC reasoning request payload dictionary into Gemini REST format."""
+    @abstractmethod
+    def _prepare(self, payload: Dict[str, Any]) -> Tuple[str, str, Dict[str, Any], Dict[str, str]]:
+        """The model name, path, request body and headers. Raises a TransportError if the request can't be made."""
+
+    @abstractmethod
+    def _read_answer(self, reply: Any, http_status: int) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """The generated text and the token counts in a decoded reply. Raises a TransportError if there is no text."""
+
+    @staticmethod
+    def _split_payload(payload: Dict[str, Any]) -> Tuple[str, str, Optional[Dict[str, Any]]]:
+        """
+        ARC's request as (instructions, prompt text, response schema). The schema only narrows what a provider
+        generates (M9), so it never goes into the prompt, and the caller still validates the answer locally.
+        """
         if not isinstance(payload, dict):
             raise TransportError("Reasoning payload must be a dictionary.")
-
-        system_instruction = payload.get("instructions")
-        # M9: 'response_schema' goes to generationConfig for constrained decoding, never into
-        # the prompt text. The caller still validates the response locally.
-        response_schema = payload.get("response_schema")
-        if response_schema is not None and not isinstance(response_schema, dict):
+        schema = payload.get("response_schema")
+        if schema is not None and not isinstance(schema, dict):
             raise TransportError("Reasoning payload 'response_schema' must be a dictionary.")
-        user_content = {
-            k: v for k, v in payload.items() if k not in ("instructions", "response_schema")
-        }
-        prompt_text = json.dumps(user_content, indent=2) if user_content else json.dumps(payload, indent=2)
+        instructions = payload.get("instructions")
+        user_content = {k: v for k, v in payload.items() if k not in ("instructions", "response_schema")}
+        return (instructions.strip() if isinstance(instructions, str) else "",
+                json.dumps(user_content or payload, indent=2), schema)
 
-        req_body: Dict[str, Any] = {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [{"text": prompt_text}]
-                }
-            ],
-            "generationConfig": {
-                "temperature": 0.0,
-                "responseMimeType": "application/json"
-            }
-        }
-        if response_schema:
-            req_body["generationConfig"]["responseJsonSchema"] = response_schema
+    def _status_error(self, http_status: int) -> TransportError:
+        """The typed error for any status other than 200."""
+        if http_status in (401, 403):
+            return TransportAuthError(
+                f"Provider rejected authentication with HTTP status {http_status}.", http_status=http_status
+            )
+        if http_status == 429:
+            return TransportRateLimitError(
+                "Provider rate limit or quota exceeded (HTTP 429).", http_status=http_status
+            )
+        return TransportError(f"Provider returned HTTP error {http_status}.", http_status=http_status)
 
-        if system_instruction and isinstance(system_instruction, str) and system_instruction.strip():
-            req_body["systemInstruction"] = {
-                "parts": [{"text": system_instruction.strip()}]
-            }
-
-        return req_body
+    def _not_sent(self, error: TransportError, category: str, model: str, request_bytes: int = 0) -> TransportError:
+        """Record a request that was refused before anything was sent, and return the error to raise."""
+        self._record_telemetry(
+            model=model, latency_ms=0.0, attempts=0, http_status=None, success=False, error_category=category,
+            retried=False, request_bytes=request_bytes, response_bytes=0
+        )
+        return error
 
     def _record_telemetry(
         self,
@@ -218,7 +223,7 @@ class GeminiHttpTransport(ReasoningTransport):
     ):
         """Record privacy-safe structured execution telemetry without secrets or raw payloads."""
         record = {
-            "provider": "google-gemini",
+            "provider": self.PROVIDER,
             "model": model,
             "latency_ms": round(latency_ms, 2),
             "attempts": attempts,
@@ -307,10 +312,10 @@ class GeminiHttpTransport(ReasoningTransport):
 
     def send(self, payload: Dict[str, Any]) -> str:
         """
-        Send constructed reasoning request to Gemini REST API and return generated text.
+        Send the reasoning request to the provider and return the generated text.
 
         Raises:
-            TransportAuthError: When API key is missing, empty, or rejected (401/403).
+            TransportAuthError: When credentials are missing or rejected (401/403).
             TransportTimeoutError: When per-attempt or overall deadline is exceeded.
             TransportRateLimitError: When HTTP 429 quota is exceeded.
             TransportPayloadLimitError: When request or response exceeds 64 KB.
@@ -320,64 +325,15 @@ class GeminiHttpTransport(ReasoningTransport):
         overall_start = time.monotonic()
         overall_deadline = overall_start + self.overall_timeout
 
-        # 1. Credential validation
-        api_key = self.api_key or os.environ.get("GEMINI_API_KEY")
-        if not api_key or not isinstance(api_key, str) or not api_key.strip():
-            self._record_telemetry(
-                model=self.model or DEFAULT_GEMINI_MODEL,
-                latency_ms=0.0,
-                attempts=0,
-                http_status=None,
-                success=False,
-                error_category="AUTH_ERROR",
-                retried=False,
-                request_bytes=0,
-                response_bytes=0
-            )
-            raise TransportAuthError("GEMINI_API_KEY environment variable is missing or empty.")
+        # 1. Provider-specific checks and request format
+        clean_model, endpoint_path, req_body, headers = self._prepare(payload)
 
-        # 2. Model resolution and validation
-        model_name = self.model or os.environ.get("ARC_GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
-        if not model_name or not isinstance(model_name, str) or not MODEL_NAME_PATTERN.match(model_name.strip()):
-            self._record_telemetry(
-                model=str(model_name),
-                latency_ms=0.0,
-                attempts=0,
-                http_status=None,
-                success=False,
-                error_category="INVALID_MODEL",
-                retried=False,
-                request_bytes=0,
-                response_bytes=0
-            )
-            raise TransportError(f"Invalid model identifier: '{model_name}'. Model names must match pattern ^[a-zA-Z0-9.-]+$")
-
-        clean_model = model_name.strip()
-
-        # 3. Request serialization and preflight size limit check
-        req_body = self._format_gemini_request(payload)
+        # 2. Request serialization and preflight size limit check
         request_bytes = json.dumps(req_body).encode("utf-8")
         if len(request_bytes) > MAX_PAYLOAD_BYTES:
-            self._record_telemetry(
-                model=clean_model,
-                latency_ms=0.0,
-                attempts=0,
-                http_status=None,
-                success=False,
-                error_category="PAYLOAD_LIMIT",
-                retried=False,
-                request_bytes=len(request_bytes),
-                response_bytes=0
-            )
-            raise TransportPayloadLimitError(
+            raise self._not_sent(TransportPayloadLimitError(
                 f"Request payload size ({len(request_bytes)} bytes) exceeds maximum limit of {MAX_PAYLOAD_BYTES} bytes."
-            )
-
-        endpoint_path = f"/v1beta/models/{clean_model}:generateContent"
-        headers = {
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key.strip(),
-        }
+            ), "PAYLOAD_LIMIT", clean_model, len(request_bytes))
 
         last_error: Optional[Exception] = None
         attempts_made = 0
@@ -451,22 +407,8 @@ class GeminiHttpTransport(ReasoningTransport):
                 response = conn.getresponse()
                 http_status = response.status
 
-                # Handle HTTP Status codes
-                if http_status in (401, 403):
-                    raise TransportAuthError(
-                        f"Provider rejected authentication with HTTP status {http_status}.",
-                        http_status=http_status
-                    )
-                elif http_status == 429:
-                    raise TransportRateLimitError(
-                        "Provider rate limit or quota exceeded (HTTP 429).",
-                        http_status=http_status
-                    )
-                elif http_status >= 400:
-                    raise TransportError(
-                        f"Provider returned HTTP error {http_status}.",
-                        http_status=http_status
-                    )
+                if http_status != 200:
+                    raise self._status_error(http_status)
 
                 # Bounded read of response body (64 KB ceiling)
                 total_bytes_read = 0
@@ -479,7 +421,8 @@ class GeminiHttpTransport(ReasoningTransport):
                     remaining = attempt_deadline - time.monotonic()
                     if remaining <= 0:
                         raise TransportTimeoutError("Per-attempt deadline exceeded while reading response body.")
-                    if sock:
+                    # After a complete "Connection: close" reply the socket is already closed, and read1() returns b"".
+                    if sock and sock.fileno() != -1:
                         sock.settimeout(min(self.read_timeout, remaining))
                     chunk = response.read1(CHUNK_READ_SIZE)
                     if not chunk:
@@ -503,45 +446,11 @@ class GeminiHttpTransport(ReasoningTransport):
                 except UnicodeDecodeError as err:
                     raise TransportError(f"Provider response could not be decoded as UTF-8: {err}", http_status=http_status)
 
-                # Parse JSON and extract candidate generated text
                 try:
                     resp_data = json.loads(response_text)
-                except (json.JSONDecodeError, ValueError) as err:
+                except (ValueError, RecursionError) as err:
                     raise TransportError(f"Provider response was not valid JSON: {err}", http_status=http_status)
-
-                candidates = resp_data.get("candidates")
-                if not candidates or not isinstance(candidates, list):
-                    if "error" in resp_data and isinstance(resp_data["error"], dict):
-                        err_msg = resp_data["error"].get("message", "Unknown provider error")
-                        raise TransportError(f"Provider returned error: {err_msg}", http_status=http_status)
-                    raise TransportError("Provider response missing 'candidates' list.", http_status=http_status)
-
-                first_candidate = candidates[0]
-                content = first_candidate.get("content")
-                if not content or not isinstance(content, dict):
-                    raise TransportError("Provider response candidate missing 'content'.", http_status=http_status)
-
-                parts = content.get("parts")
-                if not parts or not isinstance(parts, list):
-                    raise TransportError("Provider response content missing 'parts'.", http_status=http_status)
-
-                first_part = parts[0]
-                if not isinstance(first_part, dict) or "text" not in first_part:
-                    raise TransportError("Provider response part missing 'text'.", http_status=http_status)
-
-                generated_text = first_part["text"]
-                if not isinstance(generated_text, str):
-                    raise TransportError("Provider response 'text' is not a string.", http_status=http_status)
-
-                # Extract token usage metadata if available
-                token_usage = None
-                if "usageMetadata" in resp_data and isinstance(resp_data["usageMetadata"], dict):
-                    usage = resp_data["usageMetadata"]
-                    token_usage = {
-                        "prompt_tokens": usage.get("promptTokenCount"),
-                        "candidate_tokens": usage.get("candidatesTokenCount"),
-                        "total_tokens": usage.get("totalTokenCount"),
-                    }
+                generated_text, token_usage = self._read_answer(resp_data, http_status)
 
                 # Record success telemetry
                 elapsed_ms = (time.monotonic() - overall_start) * 1000.0
@@ -609,3 +518,224 @@ class GeminiHttpTransport(ReasoningTransport):
         if last_error:
             raise last_error
         raise TransportError("Request failed without specific exception.")
+
+
+class GeminiHttpTransport(HttpTransport):
+    """
+    Standard-library HTTPS transport for Google Gemini generateContent REST API.
+    Enforces secure credential handling, bounded timeouts, strict retry boundaries,
+    and payload size limits with zero external network dependencies.
+
+    Timeouts: generateContent is non-streaming, so the provider sends no bytes until the whole
+    response is generated. The socket read timeout therefore bounds the full model latency, not
+    an idle gap. A live run with read_timeout=4.0 timed out at about 4.3 s with zero response
+    bytes (gate5b, 2026-12-23), so the defaults give the read 8 s inside a 9 s attempt and keep
+    the 11 s overall cap. Only pre-transmission failures are retried, so a read timeout ends the
+    request after one attempt.
+    """
+
+    PROVIDER = "google-gemini"
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        connect_timeout: float = 2.0,
+        read_timeout: float = 8.0,
+        attempt_timeout: float = 9.0,
+        overall_timeout: float = 11.0,
+        backoff_seconds: float = 1.0,
+        max_attempts: int = 2,
+        host: str = DEFAULT_ENDPOINT_HOST,
+        port: int = DEFAULT_ENDPOINT_PORT,
+    ):
+        super().__init__(host, port, connect_timeout, read_timeout, attempt_timeout, overall_timeout,
+                         backoff_seconds, max_attempts)
+        self.api_key = api_key
+        self.model = model
+
+    def _create_connection(self, host: str, port: int, timeout: float) -> http.client.HTTPSConnection:
+        """Create HTTPS connection using standard library with default TLS context."""
+        context = ssl.create_default_context()
+        return http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
+
+    def _format_gemini_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Convert ARC reasoning request payload dictionary into Gemini REST format."""
+        system_instruction, prompt_text, response_schema = self._split_payload(payload)
+
+        req_body: Dict[str, Any] = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [{"text": prompt_text}]
+                }
+            ],
+            "generationConfig": {
+                "temperature": 0.0,
+                "responseMimeType": "application/json"
+            }
+        }
+        if response_schema:
+            req_body["generationConfig"]["responseJsonSchema"] = response_schema
+
+        if system_instruction:
+            req_body["systemInstruction"] = {
+                "parts": [{"text": system_instruction}]
+            }
+
+        return req_body
+
+    def _prepare(self, payload: Dict[str, Any]) -> Tuple[str, str, Dict[str, Any], Dict[str, str]]:
+        api_key = self.api_key or os.environ.get("GEMINI_API_KEY")
+        if not api_key or not isinstance(api_key, str) or not api_key.strip():
+            raise self._not_sent(
+                TransportAuthError("GEMINI_API_KEY environment variable is missing or empty."),
+                "AUTH_ERROR", self.model or DEFAULT_GEMINI_MODEL)
+
+        model_name = self.model or os.environ.get("ARC_GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+        if not model_name or not isinstance(model_name, str) or not MODEL_NAME_PATTERN.match(model_name.strip()):
+            raise self._not_sent(TransportError(
+                f"Invalid model identifier: '{model_name}'. Model names must match pattern ^[a-zA-Z0-9.-]+$"
+            ), "INVALID_MODEL", str(model_name))
+
+        clean_model = model_name.strip()
+        headers = {"Content-Type": "application/json", "x-goog-api-key": api_key.strip()}
+        return clean_model, f"/v1beta/models/{clean_model}:generateContent", self._format_gemini_request(payload), headers
+
+    def _read_answer(self, resp_data: Any, http_status: int) -> Tuple[str, Optional[Dict[str, Any]]]:
+        candidates = resp_data.get("candidates")
+        if not candidates or not isinstance(candidates, list):
+            if "error" in resp_data and isinstance(resp_data["error"], dict):
+                err_msg = resp_data["error"].get("message", "Unknown provider error")
+                raise TransportError(f"Provider returned error: {err_msg}", http_status=http_status)
+            raise TransportError("Provider response missing 'candidates' list.", http_status=http_status)
+
+        first_candidate = candidates[0]
+        content = first_candidate.get("content")
+        if not content or not isinstance(content, dict):
+            raise TransportError("Provider response candidate missing 'content'.", http_status=http_status)
+
+        parts = content.get("parts")
+        if not parts or not isinstance(parts, list):
+            raise TransportError("Provider response content missing 'parts'.", http_status=http_status)
+
+        first_part = parts[0]
+        if not isinstance(first_part, dict) or "text" not in first_part:
+            raise TransportError("Provider response part missing 'text'.", http_status=http_status)
+
+        generated_text = first_part["text"]
+        if not isinstance(generated_text, str):
+            raise TransportError("Provider response 'text' is not a string.", http_status=http_status)
+
+        # Extract token usage metadata if available
+        token_usage = None
+        if "usageMetadata" in resp_data and isinstance(resp_data["usageMetadata"], dict):
+            usage = resp_data["usageMetadata"]
+            token_usage = {
+                "prompt_tokens": usage.get("promptTokenCount"),
+                "candidate_tokens": usage.get("candidatesTokenCount"),
+                "total_tokens": usage.get("totalTokenCount"),
+            }
+        return generated_text, token_usage
+
+
+def local_model_name(name: Optional[str] = None) -> str:
+    """
+    The model to use on this computer: ``name``, or the ARC_LOCAL_MODEL environment variable. There is no default,
+    because ARC can't know which models are installed. Raises TransportError for a missing, malformed or cloud name.
+    """
+    name = (os.environ.get(LOCAL_MODEL_VARIABLE, "") if name is None else name).strip()
+    if not name:
+        raise TransportError(f"No local model is chosen. Set {LOCAL_MODEL_VARIABLE} to a model that 'ollama list' shows.")
+    if not LOCAL_MODEL_PATTERN.fullmatch(name):
+        raise TransportError(f"{name!r} is not a model name. Use one that 'ollama list' shows.")
+    base, _, tag = name.partition(":")
+    if tag.lower() == "cloud" or tag.lower().endswith("-cloud"):
+        raise TransportError(f"{name} runs on Ollama's servers, not on this computer, so ARC does not use it.")
+    if tag.lower() == "local":  # Ollama's own way to say "not the cloud one", which OllamaTransport always adds
+        tag = ""
+    return f"{base}:{tag or 'latest'}"
+
+
+class OllamaTransport(HttpTransport):
+    """
+    A model that Ollama runs on this computer, over plain HTTP to 127.0.0.1. There is no key and no cost.
+
+    A local address alone does not keep a command on the computer: Ollama forwards the request to its own servers
+    when the model is a cloud model. Three things prevent that:
+    - A name with a cloud tag is refused here.
+    - The request asks for "<model>:local". Ollama 0.18 and later then refuse a model that runs elsewhere, also
+      one with a harmless name. The tag is always written out, so older versions, which don't know ":local", see
+      a malformed name and refuse it too. (Checked against 0.40.25 and 0.17.5.)
+    - An answer that names a remote host is not used. That one can only report the problem, not undo it.
+
+    Limits: ARC can't tell Ollama from another program that listens on this port, so such a program could read the
+    request. Its answer would get the same validation as any other. ARC also can't check what Ollama logs.
+
+    Timeouts: the first request loads the model, and a computer without a suitable graphics card is slow, so the
+    limits are far longer than Gemini's. Nothing is retried.
+    """
+
+    PROVIDER = "ollama"
+    CONTEXT_TOKENS = 8192  # Ollama's default can be 4096, and ARC's own prompt uses a good part of that
+    ANSWER_TOKENS = 1024
+
+    def __init__(self, model: Optional[str] = None, port: int = LOCAL_MODEL_PORT, timeout: float = 120.0):
+        super().__init__(LOCAL_MODEL_HOST, port, connect_timeout=2.0, read_timeout=timeout, attempt_timeout=timeout,
+                         overall_timeout=timeout, backoff_seconds=0.0, max_attempts=1)
+        self.model = model
+
+    def _create_connection(self, host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+        return http.client.HTTPConnection(host, port, timeout=timeout)
+
+    def _prepare(self, payload: Dict[str, Any]) -> Tuple[str, str, Dict[str, Any], Dict[str, str]]:
+        try:
+            model = local_model_name(self.model)
+        except TransportError as exc:
+            raise self._not_sent(exc, "INVALID_MODEL", str(self.model))
+        instructions, prompt, schema = self._split_payload(payload)
+        body = {
+            "model": f"{model}:local",
+            "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
+            "stream": False,
+            "think": False,
+            "format": schema or "json",
+            # A request that does not fit must fail. By default, Ollama silently drops the start of it.
+            "truncate": False,
+            "shift": False,
+            "options": {"temperature": 0, "num_ctx": self.CONTEXT_TOKENS, "num_predict": self.ANSWER_TOKENS},
+        }
+        return model, "/api/chat", body, {"Content-Type": "application/json"}
+
+    def _classify_exception(self, exc: Exception, transmission_started: bool) -> Tuple[TransportError, bool]:
+        if isinstance(exc, ConnectionRefusedError):
+            return TransportConnectionError("Ollama is not running on this computer. Start it and try again."), False
+        return super()._classify_exception(exc, transmission_started)
+
+    def _status_error(self, http_status: int) -> TransportError:
+        if http_status == 404:
+            return TransportError(
+                f"Ollama has no model {local_model_name(self.model)} that runs on this computer. "
+                "'ollama list' shows what is installed. ARC does not use cloud models.", http_status=http_status)
+        if http_status == 400:
+            return TransportError(
+                "Ollama did not accept the request (HTTP 400). ARC needs Ollama 0.18 or later and a chat model. A very "
+                "long command can also be the cause.",
+                http_status=http_status)
+        return super()._status_error(http_status)
+
+    def _read_answer(self, reply: Any, http_status: int) -> Tuple[str, Optional[Dict[str, Any]]]:
+        if not isinstance(reply, dict):
+            raise TransportError("Ollama's reply was not a JSON object.", http_status=http_status)
+        if reply.get("remote_host") or reply.get("remote_model"):
+            raise TransportError("Ollama sent this request to a model on another computer. ARC did not use the answer.",
+                                 http_status=http_status)
+        if reply.get("done") is not True or reply.get("done_reason") != "stop":
+            raise TransportError("The local model did not finish its answer.", http_status=http_status)
+        message = reply.get("message")
+        text = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            raise TransportError("The local model gave no answer.", http_status=http_status)
+        counts = [n if type(n) is int else None for n in (reply.get("prompt_eval_count"), reply.get("eval_count"))]
+        return text, {"prompt_tokens": counts[0], "candidate_tokens": counts[1],
+                      "total_tokens": None if None in counts else sum(counts)}
