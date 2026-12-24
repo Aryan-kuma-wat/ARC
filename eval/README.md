@@ -101,6 +101,9 @@ python eval/run_planner_eval.py --provider gemini --runs 3        # add --stage 
 export PLANNER_EVAL_API_KEY=...            # or --env-file path/outside/repo.env
 python eval/run_planner_eval.py --model <id> --base-url https://<provider>/v1 --runs 3
 
+# Live on a model that Ollama runs on this computer. No key and no cost; slow without a graphics card.
+python eval/run_planner_eval.py --provider ollama --model <name> --runs 3
+
 # Offline bounds (engine stage, no key)
 python eval/run_planner_eval.py --synthetic oracle
 python eval/run_planner_eval.py --synthetic hostile

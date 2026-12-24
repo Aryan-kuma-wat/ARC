@@ -53,7 +53,7 @@ graph LR
     F --> G[Verified result]
 ```
 
-Common commands are parsed by fixed rules. With `--live`, requests the rules can't handle go to Gemini, which can only propose actions. Its proposals go through the same validation.
+Common commands are parsed by fixed rules. With `--live`, requests the rules can't handle go to Gemini, or with `--local` to a model on your computer. Both can only propose actions. Their proposals go through the same validation.
 
 | File | Role |
 |---|---|
@@ -114,7 +114,9 @@ The history is off until you type `history on`. ARC then keeps each command that
 
 Searches go to DuckDuckGo unless you name another engine ("search Bing for ..."). To change the default, set the `ARC_SEARCH_ENGINE` environment variable to `google` or `bing`. ARC doesn't read your browser's bookmarks. See the [browser design](docs/BROWSER_ACTIONS_DESIGN.md) for details and limits.
 
-To use Gemini, set the `GEMINI_API_KEY` environment variable and add `--live`. Your commands are then sent to Google, and API charges may apply. Without `--live`, ARC makes no language model requests.
+To use Gemini, set the `GEMINI_API_KEY` environment variable and add `--live`. Your commands are then sent to Google, and API charges may apply. Without `--live` or `--local`, ARC makes no language model requests.
+
+To use a model on your own computer instead, install [Ollama](https://ollama.com) 0.18 or later and a chat model, set the `ARC_LOCAL_MODEL` environment variable to a name that `ollama list` shows, and add `--local`. ARC only connects to Ollama on this computer and refuses Ollama's cloud models. No local model has been scored on ARC's planner test yet, so expect weaker suggestions than from Gemini. Run `python eval/run_planner_eval.py --provider ollama --model <name>` to score yours.
 
 To build a Windows installer, so that ARC runs without Python, see [`docs/INSTALLER.md`](docs/INSTALLER.md).
 
