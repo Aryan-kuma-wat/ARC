@@ -53,23 +53,39 @@ class TestHistory(WorkflowCase):
         self.assertTrue(self.new("notepad.exe"))
         self.assertIn("ARC checked that it worked 1 of the last 1 times", self.arc.command("routines").report)
 
-    def test_continue_after_a_step_that_could_not_run(self):
-        """Step 1 renames the file that step 2 needs, so step 2 is refused when its turn comes."""
-        first = self.make(DOCUMENTS / "arc-live-m16.txt", b"first")
+    def test_continue_after_a_step_that_did_not_work(self):
+        """
+        Another program (this test) holds the file of step 2 open, so Windows refuses to move it. ARC tried that step,
+        so "continue" offers only the step after it. tests/test_recovery.py covers a step that ARC refused itself.
+        """
+        first = self.make(DOCUMENTS / "arc-live-m16.txt", b"to rename")
+        held = self.make(DOCUMENTS / "arc-live-m16-held.txt", b"to move")
         renamed = self.expect_new(DOCUMENTS / "arc-live-m16-old.txt")
-        moved = self.expect_new(DOWNLOADS / first.name)
-        lines = self.run_goal(f"rename {first.name} in Documents to {renamed.name} then "
-                              f"move {first.name} from Documents to Downloads then open notepad",
-                              "Rename file", "Move file", "Open app")
-        self.assertTrue(renamed.exists() and not moved.exists(), lines)
+        moved = self.expect_new(DOWNLOADS / held.name)
+        with held.open("rb"):
+            lines = self.run_goal(f"rename {first.name} in Documents to {renamed.name} then "
+                                  f"move {held.name} from Documents to Downloads then open notepad",
+                                  "Rename file", "Move file", "Open app")
+        self.assertEqual((renamed.read_bytes(), held.read_bytes()), (b"to rename", b"to move"), lines)
+        self.assertFalse(moved.exists())
         self.assertEqual(self.new("notepad.exe"), set())
-        self.assertIn("2 steps are left", self.report)
-        first.write_bytes(b"second")
+        self.assertIn("1 step is left: open notepad", self.report)
         self.allow("notepad.exe")
-        self.run_goal("continue", "Move file", "Open app")
-        self.assertEqual((renamed.read_bytes(), moved.read_bytes()), (b"first", b"second"))
+        self.run_goal("continue", "Open app")
         self.assertTrue(self.new("notepad.exe"))
+        self.assertEqual((held.exists(), moved.exists()), (True, False))
         self.assertIn("There is nothing to continue", self.arc.command("continue").report)
+
+    def test_steps_that_depend_on_each_other_are_refused_without_a_question(self):
+        first = self.make(DOCUMENTS / "arc-live-m24.txt", b"first")
+        renamed = self.expect_new(DOCUMENTS / "arc-live-m24-old.txt")
+        moved = self.expect_new(DOWNLOADS / first.name)
+        reply = self.arc.command(f"rename {first.name} in Documents to {renamed.name} then "
+                                 f"move {first.name} from Documents to Downloads then open notepad", answer="n")
+        self.assertEqual(reply.plans, [])
+        self.assertIn("Nothing was run: step 2 uses", reply.report)
+        self.assertEqual((first.read_bytes(), renamed.exists(), moved.exists()), (b"first", False, False))
+        self.assertEqual(self.new("notepad.exe"), set())
 
 
 if __name__ == "__main__":
