@@ -131,10 +131,10 @@ jobs:
         shell: pwsh
         run: |
           reg add HKLM\SOFTWARE\Policies\Microsoft\Edge /v HideFirstRunExperience /t REG_DWORD /d 1 /f
-      - name: Run the target workflows in the installed program
+      - name: Run the target workflows and the window in the installed program
         env:
           ARC_LIVE_DESKTOP_TESTS: "1"
-        run: python -m pytest -q -ra -s --timeout=300 --timeout-method=thread tests_live/test_live_workflows.py
+        run: python -m pytest -q -ra -s --timeout=300 --timeout-method=thread tests_live/test_live_workflows.py tests_live/test_live_window.py
       - name: Keep the tested installer with this run
         uses: actions/upload-artifact@v4
         with:

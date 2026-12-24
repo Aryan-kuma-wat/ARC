@@ -1,6 +1,6 @@
 """
 ARC's window (M18) on a real Windows desktop: the real ``arc.py --window``, started without a console as the shortcut
-does, driven only with the keyboard and checked with process lists and window titles.
+does, or the installed ARC-Window.exe (ARC_LIVE_PROGRAM), driven only with the keyboard and checked with process lists and window titles.
 
 DISPOSABLE CI RUNNER ONLY, like test_live_workflows.py. ARC's settings go to a temporary folder.
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tests_live.arc_terminal import REPO_ROOT
+from tests_live.arc_terminal import REPO_ROOT, installed_program_env
 from tests_live.test_live_windows_launch import LIVE_ENABLED, LIVE_SKIP_REASON, _kill, _notepad_pids, _wait_until
 
 READY, ASKING = "ARC", "ARC needs your answer"
@@ -31,10 +31,12 @@ class TestWindow(unittest.TestCase):
         self.note.write_text("hello")
         self.before = _notepad_pids()
         self.addCleanup(lambda: _kill(self.new()))
-        env = dict(os.environ, LOCALAPPDATA=folder.name)
-        env.pop("ANTIGRAVITY_AGENT", None)
-        pythonw = Path(sys.executable).with_name("pythonw.exe")
-        self.arc = subprocess.Popen([str(pythonw), "arc.py", "--window"], cwd=REPO_ROOT, env=env)
+        if installed := os.environ.get("ARC_LIVE_PROGRAM"):
+            command, env = [str(Path(installed).with_name("ARC-Window.exe"))], installed_program_env()
+        else:
+            command, env = [str(Path(sys.executable).with_name("pythonw.exe")), "arc.py", "--window"], dict(os.environ)
+            env.pop("ANTIGRAVITY_AGENT", None)
+        self.arc = subprocess.Popen(command, cwd=REPO_ROOT, env=dict(env, LOCALAPPDATA=folder.name))
         self.addCleanup(self.arc.wait, 10)
         self.addCleanup(self.arc.kill)
 

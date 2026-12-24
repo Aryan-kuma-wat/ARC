@@ -42,6 +42,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreve
 ; Same name and keys as ARC-Hotkey.ps1, so that a computer never has two ARC shortcuts with the same keys.
 Name: "{userprograms}\ARC"; Filename: "{app}\ARC.exe"; WorkingDir: "{%USERPROFILE}"; HotKey: "ctrl+alt+k"; Tasks: hotkey
 Name: "{userprograms}\ARC"; Filename: "{app}\ARC.exe"; WorkingDir: "{%USERPROFILE}"; Tasks: not hotkey
+Name: "{userprograms}\ARC Window"; Filename: "{app}\ARC-Window.exe"; WorkingDir: "{%USERPROFILE}"
 
 [Run]
 Filename: "{app}\ARC.exe"; Description: "Open ARC"; WorkingDir: "{%USERPROFILE}"; Flags: postinstall nowait skipifsilent
@@ -51,18 +52,23 @@ const
   StillOpen = 'ARC is still open. Close it, then try again.';
 
 { Windows refuses to open a program file for writing while the program runs. }
-function ArcIsOpen: Boolean;
+function IsRunning(Name: String): Boolean;
 var
   Stream: TFileStream;
 begin
   Result := False;
-  if FileExists(ExpandConstant('{app}\ARC.exe')) then
+  if FileExists(ExpandConstant('{app}\') + Name) then
   try
-    Stream := TFileStream.Create(ExpandConstant('{app}\ARC.exe'), fmOpenReadWrite or fmShareExclusive);
+    Stream := TFileStream.Create(ExpandConstant('{app}\') + Name, fmOpenReadWrite or fmShareExclusive);
     Stream.Free;
   except
     Result := True;
   end;
+end;
+
+function ArcIsOpen: Boolean;
+begin
+  Result := IsRunning('ARC.exe') or IsRunning('ARC-Window.exe');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

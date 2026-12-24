@@ -16,7 +16,9 @@ Limits: another program running as the same user can send clicks to this window,
 windows can cover this one; ARC doesn't check that. ARC can't undo a step that is running when the window is closed.
 """
 
+import os
 import queue
+import sys
 import threading
 import time
 
@@ -315,12 +317,33 @@ class ArcWindow:
                              "part of the command may have run.")
 
 
+def start_tk():
+    """
+    The first Tk window. The installed ARC has its own copy of Tk's files and must say where they are, but only while
+    Tk starts: a program that ARC opens would inherit these variables, and other Tk programs would break.
+    """
+    import tkinter as tk
+
+    packed = getattr(sys, "_MEIPASS", None)  # set by PyInstaller
+    folders = {"TCL_LIBRARY": "_tcl_data", "TK_LIBRARY": "_tk_data"} if packed else {}
+    before = {name: os.environ.get(name) for name in folders}
+    os.environ.update({name: os.path.join(packed, folder) for name, folder in folders.items()})
+    try:
+        return tk.Tk()
+    finally:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def show_window(make_session, mode_text):
     """Open the window and return when it closes. Raises RuntimeError if there is no screen to show it on."""
     import tkinter as tk
 
     try:
-        root = tk.Tk()
+        root = start_tk()
     except tk.TclError as exc:
         raise RuntimeError(str(exc)) from exc
     ArcWindow(root, make_session, mode_text)

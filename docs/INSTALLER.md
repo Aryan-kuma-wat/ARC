@@ -8,7 +8,7 @@ The installed program is `arc.py` and its modules, packed with PyInstaller. It a
 |---|---|
 | Program | `%LOCALAPPDATA%\Programs\ARC` |
 | Settings (approved folders, saved sites, window controls), and the history and routines in `history.db` | `%LOCALAPPDATA%\ARC` |
-| Shortcut | "ARC" in the Start menu, with **Ctrl+Alt+K** unless you clear that box |
+| Shortcuts | "ARC" (the terminal) in the Start menu, with **Ctrl+Alt+K** unless you clear that box, and "ARC Window" |
 
 The shortcut replaces the one that `ARC-Hotkey.ps1` makes. Run that script again to go back to it.
 
@@ -42,13 +42,15 @@ python -m PyInstaller --noconfirm ARC.spec
 
 The installer appears in `dist\`, which git ignores. The version number is at the top of `installer\ARC.iss`.
 
-## No window yet
+## The window
 
-`arc.py --window` (M18) doesn't work in the installed program. The installer leaves out Tk, because PyInstaller would set `TCL_LIBRARY` and `TK_LIBRARY` for every program that ARC opens, and other Tk programs would break. Started from source, Python doesn't do that, and a test checks it.
+`ARC-Window.exe` is the same program without a console, and opens the window of `arc.py --window`.
+
+PyInstaller normally sets `TCL_LIBRARY` and `TK_LIBRARY` for good in a program that uses Tk. Every program that ARC opens would inherit them, and other Tk programs would break. `ARC.spec` leaves that step out, and `arc_window.start_tk` sets them only while Tk starts. A test builds a small program with `ARC.spec` and checks what a program that it opens gets.
 
 ## What CI checks
 
-The `installer-windows` job builds the installer, installs it on a new GitHub Windows machine, runs `tests_live/test_installer.py`, then runs the target workflows of [`WORKFLOW_SPEC.md`](WORKFLOW_SPEC.md) in the installed program. The tested file is attached to the run for 14 days.
+The `installer-windows` job builds the installer, installs it on a new GitHub Windows machine, runs `tests_live/test_installer.py`, then runs the target workflows of [`WORKFLOW_SPEC.md`](WORKFLOW_SPEC.md) in the installed program, and uses the installed window with the keyboard. The tested file is attached to the run for 14 days.
 
 It can't show:
 

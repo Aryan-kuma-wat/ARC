@@ -499,6 +499,15 @@ class Session:
         return reply
 
 
+def say_why_not(message):
+    """Say why ARC does not start, in a message box if there is no terminal (pythonw.exe, ARC-Window.exe)."""
+    if sys.stdout is None and sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, message, "ARC", 0x30)  # a warning with an OK button
+    else:
+        print(message)
+
+
 def main():
     """Main terminal interface for ARC"""
     raw_args = sys.argv[1:]
@@ -509,24 +518,24 @@ def main():
     local_model, disclosure = None, LIVE_DISCLOSURE if live else OFFLINE_DISCLOSURE
     if "--local" in raw_args:
         if live:
-            print("Use --live or --local, not both.")
+            say_why_not("Use --live or --local, not both.")
             return
         try:
             local_model = local_model_name()
         except TransportError as exc:
-            print(exc)
+            say_why_not(str(exc))
             return
         disclosure = LOCAL_DISCLOSURE.format(model=local_model)
 
-    if "--window" in raw_args:
+    if "--window" in raw_args or (sys.stdin is None and not cmd_args):  # no terminal, so only a window can ask
         if cmd_args or show_trace or trace_json:
-            print("Use --window alone, or with --live or --local.")
+            say_why_not("Use --window alone, or with --live or --local.")
             return
         try:
             from arc_window import show_window
             show_window(lambda approver: Session(approver, live, local_model), disclosure)
         except (ImportError, RuntimeError) as exc:
-            print(f"ARC's window can't open here ({plain_line(exc)}). Start ARC without --window.")
+            say_why_not(f"ARC's window can't open here ({plain_line(exc)}). Start ARC without --window.")
         return
 
     session = Session(ConsoleApprover(open_without_asking=True), live, local_model)
