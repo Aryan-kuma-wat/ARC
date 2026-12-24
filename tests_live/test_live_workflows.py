@@ -31,7 +31,7 @@ HOME = Path.home()
 DOCUMENTS, DOWNLOADS = HOME / "Documents", HOME / "Downloads"
 # Everything a workflow may start. Only processes that appear during a test are ended after it.
 IMAGES = ("notepad.exe", "win32calc.exe", "calc.exe", "calculatorapp.exe", "msedge.exe", "chrome.exe", "firefox.exe",
-          "code.exe", "cmd.exe")
+          "code.exe", "cmd.exe", "systemsettings.exe", "sechealthui.exe")
 CALCULATORS = ("win32calc.exe", "calculatorapp.exe")
 
 MINIMAL_PDF = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
@@ -240,6 +240,59 @@ class TestWindows(WorkflowCase):
         self.assertEqual(ctypes.windll.user32.GetForegroundWindow(), mine.hwnd)
         self.assertTrue(ctypes.windll.user32.IsZoomed(mine.hwnd))
         self.assert_ends(lines, DONE, DONE)
+
+    def store_window(self, title):
+        """The window of a Store app, found by its exact title and class, or None."""
+        import ctypes
+
+        return ctypes.windll.user32.FindWindowW("ApplicationFrameWindow", title) or None
+
+    def test_store_apps_share_a_host_but_only_the_named_one_is_used(self):
+        """
+        Settings and Windows Security are both shown by one ApplicationFrameHost.exe, as Calculator is on a normal
+        PC. This runner has no Store Calculator.
+        """
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+
+        def owner(hwnd):
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            return pid.value
+
+        def bounds():
+            rect = wintypes.RECT()
+            user32.GetWindowRect(settings, ctypes.byref(rect))
+            return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+        os.startfile("windowsdefender:")
+        self.assertTrue(_wait_until(lambda: self.store_window("Windows Security"), 30), "Windows Security must open")
+        other = self.store_window("Windows Security")
+        for minimized in (False, True):
+            with self.subTest(close_while_minimized=minimized):
+                self.run_goal("Open Settings", "Open app")
+                self.assertTrue(_wait_until(lambda: self.store_window("Settings"), 30), "Settings must open")
+                settings = self.store_window("Settings")
+                self.assertEqual(owner(settings), owner(other), "both windows must have the same owner")
+                if not minimized:
+                    for goal, step, happened in (
+                        ("Move Settings to 40 50", "Move window", lambda: bounds()[:2] == (40, 50)),
+                        ("Resize Settings to 900x700", "Resize window", lambda: bounds()[2:] == (900, 700)),
+                        ("Maximize Settings", "Maximize window", lambda: user32.IsZoomed(settings)),
+                        ("Minimize Settings", "Minimize window", lambda: user32.IsIconic(settings)),
+                        ("Restore Settings", "Restore window", lambda: not user32.IsIconic(settings)),
+                        ("Focus Settings", "Focus window", lambda: user32.GetForegroundWindow() == settings),
+                    ):
+                        self.assert_ends(self.run_goal(goal, step), DONE)
+                        self.assertTrue(happened(), goal)
+                else:
+                    self.assert_ends(self.run_goal("Minimize Settings", "Minimize window"), DONE)
+                lines = self.run_goal("Close Settings", "Close EVERY window of an app")
+                self.assertFalse(user32.IsWindow(settings) and user32.IsWindowVisible(settings), "Settings is open")
+                self.assert_ends(lines, DONE)
+                self.assertTrue(user32.IsWindow(other) and not user32.IsIconic(other), "Windows Security was changed")
 
     def test_negative_close_of_another_app_needs_permission(self):
         """The spec's negative case is about a close that is not authorized: window controls off."""

@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import sys
 import ctypes
-from typing import List, Optional, Any
+from typing import Any, Callable, List, Optional, Set
 from ctypes import wintypes
 
 from close_authorization import is_close_dispatch_frozen
@@ -22,7 +22,34 @@ from models import (
     WindowDisplayState,
     WindowInfo,
 )
-from window_resolver import IWindowResolver, is_valid_hwnd
+from window_resolver import (
+    STORE_CORE_CLASS,
+    STORE_FRAME_CLASS,
+    STORE_FRAME_HOST,
+    IWindowResolver,
+    is_valid_hwnd,
+)
+
+_DWMWA_CLOAKED = 14
+_VT_LPWSTR = 31
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("a", wintypes.DWORD), ("b", wintypes.WORD), ("c", wintypes.WORD), ("d", ctypes.c_ubyte * 8)]
+
+
+class _PROPERTYKEY(ctypes.Structure):
+    _fields_ = [("fmtid", _GUID), ("pid", wintypes.DWORD)]
+
+
+class _PROPVARIANT(ctypes.Structure):
+    _fields_ = [("vt", ctypes.c_ushort), ("reserved", ctypes.c_ushort * 3),
+                ("pointer", ctypes.c_void_p), ("extra", ctypes.c_void_p)]
+
+
+_IID_IPROPERTYSTORE = _GUID(0x886D8EEB, 0x8CF2, 0x4446, (ctypes.c_ubyte * 8)(0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99))
+_PKEY_APPUSERMODEL_ID = _PROPERTYKEY(
+    _GUID(0x9F4C2855, 0x9F79, 0x4B39, (ctypes.c_ubyte * 8)(0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3)), 5)
 
 
 class WindowsApiResolver(IWindowResolver):
@@ -99,6 +126,13 @@ class WindowsApiResolver(IWindowResolver):
         else:
             self._kernel32 = None
 
+        # Only used for Store app windows. Absent with test doubles, which override the methods that use them.
+        native = self._is_windows and user32 is None
+        self._dwmapi = ctypes.windll.dwmapi if native else None
+        self._shell32 = ctypes.windll.shell32 if native else None
+        if native:
+            self._setup_store_app_signatures()
+
     def _setup_kernel32_signatures(self) -> None:
         """Configure ctypes Kernel32 signatures for 64-bit HANDLE safety."""
         if not self._kernel32:
@@ -123,6 +157,141 @@ class WindowsApiResolver(IWindowResolver):
             self._kernel32.CloseHandle.restype = wintypes.BOOL
         except (AttributeError, TypeError):
             pass
+
+    def _setup_store_app_signatures(self) -> None:
+        """Configure the calls that identify the app inside a Store app window."""
+        self._user32.EnumChildWindows.argtypes = [wintypes.HWND, self.WNDENUMPROC, wintypes.LPARAM]
+        self._user32.EnumChildWindows.restype = wintypes.BOOL
+        self._dwmapi.DwmGetWindowAttribute.argtypes = [
+            wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        self._dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+        self._shell32.SHGetPropertyStoreForWindow.argtypes = [
+            wintypes.HWND, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+        self._shell32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
+        self._kernel32.GetApplicationUserModelId.argtypes = [
+            wintypes.HANDLE, ctypes.POINTER(wintypes.UINT), wintypes.LPWSTR]
+        self._kernel32.GetApplicationUserModelId.restype = wintypes.LONG
+
+    # ---- Processes and Store app windows ----------------------------------------------------------------
+
+    def _with_process(self, pid: int, read: Callable[[Any], Optional[str]]) -> Optional[str]:
+        """``read(handle)`` on a query-only handle of the process, or None on any failure."""
+        if pid <= 0 or not self._kernel32 or not hasattr(self._kernel32, "OpenProcess"):
+            return None
+        handle = None
+        try:
+            handle = self._kernel32.OpenProcess(0x1000, False, pid)
+            return read(handle) if handle else None
+        except Exception:
+            return None
+        finally:
+            if handle and hasattr(self._kernel32, "CloseHandle"):
+                try:
+                    self._kernel32.CloseHandle(handle)
+                except Exception:
+                    pass
+
+    def _process_image_name(self, pid: int) -> Optional[str]:
+        """Executable basename of a process, or None."""
+        def read(handle):
+            if not hasattr(self._kernel32, "QueryFullProcessImageNameW"):
+                return None
+            size, buf = wintypes.DWORD(1024), ctypes.create_unicode_buffer(1024)
+            if not bool(self._kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size))):
+                return None
+            return os.path.basename((buf.value or "").strip()) or None
+        return self._with_process(pid, read)
+
+    def _process_app_id(self, pid: int) -> Optional[str]:
+        """Application id of a packaged process, or None."""
+        def read(handle):
+            size, buf = wintypes.UINT(256), ctypes.create_unicode_buffer(256)
+            if self._kernel32.GetApplicationUserModelId(handle, ctypes.byref(size), buf) != 0:
+                return None
+            return buf.value or None
+        return self._with_process(pid, read)
+
+    def _frame_app_id(self, hwnd: int) -> Optional[str]:
+        """Application id that Windows stores on a Store app's frame window, or None."""
+        if self._shell32 is None:
+            return None
+        store = ctypes.c_void_p()
+        try:
+            if self._shell32.SHGetPropertyStoreForWindow(
+                hwnd, ctypes.byref(_IID_IPROPERTYSTORE), ctypes.byref(store)) != 0 or not store:
+                return None
+        except Exception:
+            return None
+        table = ctypes.cast(ctypes.cast(store, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+        value = _PROPVARIANT()
+        try:
+            # IPropertyStore: 0-2 IUnknown (2 is Release), 3 GetCount, 4 GetAt, 5 GetValue.
+            get_value = ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_PROPERTYKEY), ctypes.POINTER(_PROPVARIANT))(table[5])
+            if get_value(store, ctypes.byref(_PKEY_APPUSERMODEL_ID), ctypes.byref(value)) != 0:
+                return None
+            return ctypes.wstring_at(value.pointer) if value.vt == _VT_LPWSTR and value.pointer else None
+        except Exception:
+            return None
+        finally:
+            if value.vt:
+                ctypes.windll.ole32.PropVariantClear(ctypes.byref(value))
+            ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(table[2])(store)
+
+    def _is_cloaked(self, hwnd: int) -> bool:
+        """True when Windows keeps the window off the screen although IsWindowVisible says it is visible."""
+        if self._dwmapi is None:
+            return False
+        value = wintypes.DWORD()
+        try:
+            hr = self._dwmapi.DwmGetWindowAttribute(hwnd, _DWMWA_CLOAKED, ctypes.byref(value), ctypes.sizeof(value))
+        except Exception:
+            return False
+        return hr == 0 and value.value != 0
+
+    def _core_window_pids(self, parent: Optional[int], host_pid: int) -> Set[int]:
+        """Processes other than the frame host that own a CoreWindow inside ``parent`` (None: on the desktop)."""
+        pids: Set[int] = set()
+
+        def visit(hwnd, _lparam):
+            try:
+                name = ctypes.create_unicode_buffer(256)
+                self._user32.GetClassNameW(hwnd, name, 256)
+                if name.value == STORE_CORE_CLASS:
+                    pid = wintypes.DWORD()
+                    self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    if pid.value and pid.value != host_pid:
+                        pids.add(int(pid.value))
+            except Exception:
+                pass
+            return True
+
+        callback = self.WNDENUMPROC(visit)
+        if parent is None:
+            self._user32.EnumWindows(callback, 0)
+        else:
+            self._user32.EnumChildWindows(parent, callback, 0)
+        return pids
+
+    def _store_app_process_name(self, hwnd: int, host_pid: int) -> Optional[str]:
+        """
+        Executable of the app shown in a Store app's frame window, or None unless exactly one process fits.
+
+        An open window contains the app's CoreWindow. While it is minimized, Windows moves the CoreWindow out of
+        the frame; then the app is the process whose application id equals the one stored on the frame. The
+        window title is never used: any program can show any title.
+        """
+        try:
+            pids = self._core_window_pids(hwnd, host_pid)
+            if not pids:
+                app_id = self._frame_app_id(hwnd)
+                if not app_id:
+                    return None
+                pids = {pid for pid in self._core_window_pids(None, host_pid)
+                        if (self._process_app_id(pid) or "").lower() == app_id.lower()}
+        except Exception:
+            return None
+        return self._process_image_name(pids.pop()) if len(pids) == 1 else None
 
     def _setup_native_signatures(self) -> None:
         """Configure ctypes argument and return types for 32/64-bit safety."""
@@ -290,6 +459,9 @@ class WindowsApiResolver(IWindowResolver):
             is_visible = bool(self._user32.IsWindowVisible(hwnd))
         except Exception:
             is_visible = False
+        # A minimized Store app leaves its CoreWindow behind as a second "visible" window that nobody can see.
+        if is_visible and class_name in (STORE_FRAME_CLASS, STORE_CORE_CLASS) and self._is_cloaked(hwnd):
+            is_visible = False
 
         # Display State query
         try:
@@ -348,31 +520,11 @@ class WindowsApiResolver(IWindowResolver):
         except Exception:
             pass
 
-        process_name: Optional[str] = None
-        if (
-            pid > 0
-            and self._kernel32
-            and hasattr(self._kernel32, "OpenProcess")
-            and hasattr(self._kernel32, "QueryFullProcessImageNameW")
-        ):
-            handle = None
-            try:
-                handle = self._kernel32.OpenProcess(0x1000, False, pid)
-                if handle:
-                    buf_len = wintypes.DWORD(1024)
-                    img_buf = ctypes.create_unicode_buffer(1024)
-                    if bool(self._kernel32.QueryFullProcessImageNameW(handle, 0, img_buf, ctypes.byref(buf_len))):
-                        raw_img = (img_buf.value or "").strip()
-                        if raw_img:
-                            process_name = os.path.basename(raw_img) or None
-            except Exception:
-                process_name = None
-            finally:
-                if handle and hasattr(self._kernel32, "CloseHandle"):
-                    try:
-                        self._kernel32.CloseHandle(handle)
-                    except Exception:
-                        pass
+        # `pid` stays the process that owns the window. For a Store app that is the shared frame host, so the name is
+        # the app's own process; a frame whose app cannot be identified keeps the host's name and matches no app.
+        process_name = self._process_image_name(pid)
+        if process_name and process_name.lower() == STORE_FRAME_HOST and class_name == STORE_FRAME_CLASS:
+            process_name = self._store_app_process_name(hwnd, pid) or process_name
 
         try:
             return WindowInfo(

@@ -145,6 +145,7 @@ class ExpectedState:
     expected_title_keywords: Tuple[str, ...] = ()
     baseline_observation: Optional[Dict[str, Any]] = None
     file_change: Optional[Dict[str, Any]] = None  # M11: kind, source, destination, source_identity
+    store_app_close: Optional[Dict[str, Any]] = None  # process, windows asked to close (HWND -> was on screen)
 
 
 @dataclass

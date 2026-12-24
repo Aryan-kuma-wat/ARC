@@ -1,0 +1,323 @@
+"""
+Store (UWP) app windows, such as Calculator and Settings.
+
+Windows shows them in windows owned by the shared ApplicationFrameHost.exe. The window layouts below were read from
+real Windows (build 26100).
+
+Threats covered:
+- Closing, focusing or changing another Store app's window, because both windows have the same owner.
+- Trusting a window title. Ending a process, or sending a key, to close a Store app.
+- A window that changes owner between the approval or the listing and the close request.
+- Reporting "closed" while a window is open, or when the desktop could not be read.
+"""
+
+import os
+import unittest
+from dataclasses import replace
+from unittest import mock
+
+from actions import AppCloseAction, WindowFocusAction
+from app_closer import AppCloser
+from arc_engine import ArcEngine
+from execution_engine import ExecutionEngine
+from models import ExecutionStatus, ExpectedState, Intent, Plan, WindowDisplayState, WindowInfo
+from observer import Observer
+from verifier import Verifier
+from window_resolver import STORE_CORE_CLASS, STORE_FRAME_CLASS, MockWindowResolver
+from windows_resolver import WindowsApiResolver
+
+HOST = 2464  # one ApplicationFrameHost.exe for every Store app
+CALC, SETTINGS, UNKNOWN, NOTEPAD = 10, 20, 30, 40
+
+
+def frame(hwnd, app, title, **kwargs):
+    return WindowInfo(**{**dict(hwnd=hwnd, pid=HOST, title=title, class_name=STORE_FRAME_CLASS, is_visible=True,
+                                is_responsive=True, display_state=WindowDisplayState.NORMAL, is_foreground=False,
+                                x=0, y=0, width=800, height=600, process_name=app), **kwargs})
+
+
+HIDDEN = dict(is_visible=False, display_state=WindowDisplayState.HIDDEN)
+
+
+class Desktop(MockWindowResolver):
+    """In-memory desktop that records every close request."""
+
+    def __init__(self, *windows):
+        super().__init__()
+        self.asked = []
+        for window in windows:
+            self.add_window(window)
+
+    def close_window(self, hwnd):
+        self.asked.append(hwnd)
+        return super().close_window(hwnd)
+
+
+class StoreAppCase(unittest.TestCase):
+    def setUp(self):
+        env = {k: v for k, v in os.environ.items() if k != "ANTIGRAVITY_AGENT"}
+        self.keys = mock.MagicMock()
+        for patch in (mock.patch.dict(os.environ, env, clear=True),
+                      mock.patch.dict("sys.modules", {"win32gui": mock.MagicMock(), "win32process": mock.MagicMock(),
+                                                      "pyautogui": self.keys}),
+                      mock.patch("observer.time.sleep")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        # tasklist: the app's process keeps running after its window has closed.
+        self.run_program = mock.patch("subprocess.run", return_value=mock.Mock(
+            returncode=0, stdout='"CalculatorApp.exe","77"\r\n"SystemSettings.exe","78"\r\n')).start()
+        self.addCleanup(mock.patch.stopall)
+        self.desktop = Desktop(frame(CALC, "CalculatorApp.exe", "Calculator"),
+                               frame(SETTINGS, "SystemSettings.exe", "Settings"),
+                               frame(UNKNOWN, "ApplicationFrameHost.exe", "Calculator"),
+                               frame(NOTEPAD, "notepad.exe", "Calculator - Notepad", pid=9, class_name="Notepad"))
+
+    def close(self, app="calculator", desktop=None):
+        desktop = desktop or self.desktop
+        engine = ExecutionEngine(window_resolver=desktop, allow_close=True)
+        action = AppCloseAction(app, app_closer=AppCloser(window_resolver=desktop))
+        with mock.patch.object(Observer._observe_store_app_close, "__defaults__", (0.0,)):
+            return engine.execute_plan(Plan(intent=Intent(goal="CLOSE_APP", raw_command=f"close {app}"),
+                                            actions=[action]))
+
+    def assert_no_other_way_was_used(self):
+        self.keys.hotkey.assert_not_called()
+        for call in self.run_program.call_args_list:
+            self.assertEqual(call.args[0][0], "tasklist", "only reading is allowed")
+
+
+class TestCloseStoreApp(StoreAppCase):
+    def test_only_that_apps_window_is_closed_and_its_process_may_live_on(self):
+        for app, hwnd in (("calculator", CALC), ("settings", SETTINGS)):
+            with self.subTest(app=app):
+                self.desktop.asked.clear()
+                result = self.close(app)
+                self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+                self.assertEqual(self.desktop.asked, [hwnd])
+        self.assertEqual({w.hwnd for w in self.desktop.enumerate_windows()}, {UNKNOWN, NOTEPAD})
+        self.assert_no_other_way_was_used()
+
+    def test_every_window_of_the_app_is_closed(self):
+        self.desktop.add_window(frame(11, "CalculatorApp.exe", "Calculator",
+                                      display_state=WindowDisplayState.MINIMIZED))
+        self.desktop.add_window(frame(12, "CalculatorApp.exe", "Calculator", **HIDDEN))
+        self.assertEqual(self.close().status, ExecutionStatus.SUCCESS)
+        self.assertEqual(sorted(self.desktop.asked), [CALC, 11, 12])
+
+    def test_a_window_that_stays_open_is_not_reported_closed(self):
+        self.desktop.set_prompt_blocked(CALC)
+        result = self.close()
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertIn("still open", result.message)
+        self.assert_no_other_way_was_used()
+
+    def test_windows_refusing_the_request_is_a_failure(self):
+        self.desktop.set_close_failure(CALC)
+        self.assertEqual(self.close().status, ExecutionStatus.FAILED)
+        self.assert_no_other_way_was_used()
+
+    def test_a_frame_that_now_shows_another_app_is_left_alone(self):
+        changes = {"another app": dict(process_name="SystemSettings.exe"),
+                   "unknown app": dict(process_name="ApplicationFrameHost.exe"), "no name": dict(process_name=None),
+                   "another owner": dict(pid=99), "another kind": dict(class_name="Notepad")}
+        for name, change in changes.items():
+            with self.subTest(name):
+                desktop = Desktop(frame(CALC, "CalculatorApp.exe", "Calculator"))
+                live = replace(desktop.get_window_by_hwnd(CALC), **change)
+                with mock.patch.object(desktop, "get_window_by_hwnd", return_value=live):
+                    result = self.close(desktop=desktop)
+                self.assertEqual(result.status, ExecutionStatus.FAILED)
+                self.assertEqual(desktop.asked, [])
+        self.assert_no_other_way_was_used()
+
+    def test_a_window_that_fails_to_resolve_stops_the_close(self):
+        with mock.patch.object(self.desktop, "enumerate_windows", side_effect=OSError("no desktop")):
+            self.assertEqual(self.close().status, ExecutionStatus.FAILED)
+        self.assertEqual(self.desktop.asked, [])
+        self.assert_no_other_way_was_used()
+
+    def test_background_process_without_a_window_is_never_ended(self):
+        desktop = Desktop(frame(SETTINGS, "SystemSettings.exe", "Settings"),
+                          WindowInfo(hwnd=13, pid=77, title="Calculator", class_name=STORE_CORE_CLASS,
+                                     is_responsive=True, is_foreground=False, process_name="CalculatorApp.exe",
+                                     **HIDDEN))
+        result = self.close(desktop=desktop)
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertIn("no open window", result.message)
+        self.assertEqual(desktop.asked, [])
+        self.assert_no_other_way_was_used()
+
+    def test_direct_calls_are_refused(self):
+        closer = AppCloser(window_resolver=self.desktop)
+        self.assertFalse(closer.close_app("calculator")[0])
+        self.assertFalse(closer._close_store_app("calculator")[0])
+        self.assertEqual(self.desktop.asked, [])
+
+    def test_denied_when_close_is_not_allowed(self):
+        engine = ExecutionEngine(window_resolver=self.desktop)
+        action = AppCloseAction("calculator", app_closer=AppCloser(window_resolver=self.desktop))
+        result = engine.execute_plan(Plan(intent=Intent(goal="CLOSE_APP", raw_command="x"), actions=[action]))
+        self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
+        self.assertEqual(self.desktop.asked, [])
+
+    def test_the_engine_gives_the_closer_its_own_resolver(self):
+        engine = ArcEngine(window_resolver=self.desktop, allow_close=True)
+        self.assertIs(engine.app_closer.window_resolver, self.desktop)
+
+    def test_an_ordinary_app_never_uses_this_path(self):
+        self.assertIsNone(AppCloser(window_resolver=self.desktop)._close_store_app("notepad"))
+        self.assertEqual(self.desktop.asked, [])
+
+
+class TestVerification(StoreAppCase):
+    def verify(self, desktop, windows=None):
+        state = ExpectedState(expect_process_running=False, action_kind="store_app_close", description="closed",
+                              store_app_close={"process": "CalculatorApp.exe", "windows": windows or {CALC: True}})
+        with mock.patch.object(Observer._observe_store_app_close, "__defaults__", (0.0,)):
+            seen = Observer(window_resolver=desktop).observe_state(state)
+        return Verifier().verify(state, seen, "AppClose").status
+
+    def test_outcomes(self):
+        calc, other = frame(CALC, "CalculatorApp.exe", "Calculator"), frame(SETTINGS, "SystemSettings.exe", "Settings")
+        cases = [
+            ("gone", [other], None, ExecutionStatus.SUCCESS),
+            ("its handle now shows another app", [replace(other, hwnd=CALC)], None, ExecutionStatus.SUCCESS),
+            ("taken off the screen", [other, replace(calc, **HIDDEN)], None, ExecutionStatus.SUCCESS),
+            ("still open", [calc], None, ExecutionStatus.FAILED),
+            ("still open, app not identified", [replace(calc, process_name="ApplicationFrameHost.exe")], None,
+             ExecutionStatus.FAILED),
+            ("still open, no name", [replace(calc, process_name=None)], None, ExecutionStatus.FAILED),
+            ("another window open", [replace(calc, hwnd=11)], None, ExecutionStatus.FAILED),
+            ("was hidden before and still there", [replace(calc, **HIDDEN)], {CALC: False},
+             ExecutionStatus.NOT_VERIFIED),
+            ("another hidden window", [replace(calc, hwnd=11, **HIDDEN)], None, ExecutionStatus.NOT_VERIFIED),
+            ("nothing could be read", [], None, ExecutionStatus.NOT_VERIFIED),
+        ]
+        for name, windows, asked, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(self.verify(Desktop(*windows), asked), expected)
+
+    def test_no_resolver_and_a_failing_resolver_are_not_verified(self):
+        self.assertEqual(self.verify(None), ExecutionStatus.NOT_VERIFIED)
+        broken = Desktop(frame(CALC, "CalculatorApp.exe", "Calculator"))
+        with mock.patch.object(broken, "get_process_name", side_effect=OSError("x")):
+            self.assertEqual(self.verify(broken), ExecutionStatus.NOT_VERIFIED)
+
+
+class TestWindowActionsOnStoreApps(StoreAppCase):
+    def test_a_name_means_that_app_and_not_a_title(self):
+        for target, hwnd in (("calculator", CALC), ("settings", SETTINGS)):
+            with self.subTest(target=target):
+                action = WindowFocusAction(target, window_resolver=self.desktop)
+                self.assertTrue(action.validate()[0])
+                self.assertEqual(action.resolved_hwnd, hwnd)
+
+    def test_two_windows_of_the_app_are_ambiguous(self):
+        self.desktop.add_window(frame(11, "CalculatorApp.exe", "Calculator"))
+        self.assertFalse(WindowFocusAction("calculator", window_resolver=self.desktop).validate()[0])
+
+
+class FakeUser32:
+    """Top-level windows and their children: {hwnd: (class, pid, cloaked)} and {parent: [child, ...]}."""
+
+    def __init__(self, windows, children):
+        self.windows, self.children = windows, children
+
+    def EnumWindows(self, callback, lparam):
+        inner = {c for group in self.children.values() for c in group}
+        return all(callback(h, lparam) for h in self.windows if h not in inner)
+
+    def EnumChildWindows(self, parent, callback, lparam):
+        return all(callback(h, lparam) for h in self.children.get(parent, ()))
+
+    def IsWindow(self, hwnd):
+        return hwnd in self.windows
+
+    def IsWindowVisible(self, hwnd):
+        return True  # Windows says so for a cloaked window as well
+
+    def GetClassNameW(self, hwnd, buf, _size):
+        buf.value = self.windows[hwnd][0]
+
+    def GetWindowThreadProcessId(self, hwnd, pid):
+        pid._obj.value = self.windows[hwnd][1]
+
+    def GetWindowTextLengthW(self, _hwnd):
+        return 10
+
+    def GetWindowTextW(self, _hwnd, buf, _size):
+        buf.value = "Calculator"  # every window has the same title
+
+    def IsIconic(self, _hwnd):
+        return False
+
+    IsZoomed = IsHungAppWindow = IsIconic
+
+    def GetForegroundWindow(self):
+        return 0
+
+
+class FakeResolver(WindowsApiResolver):
+    IMAGES = {HOST: "ApplicationFrameHost.exe", 77: "CalculatorApp.exe", 78: "SystemSettings.exe", 9: "notepad.exe"}
+    APP_IDS = {77: "Calc!App", 78: "Settings!App"}
+
+    def __init__(self, windows, children, frame_ids=None):
+        super().__init__(user32=FakeUser32(windows, children), kernel32=mock.MagicMock())
+        self.frame_ids = frame_ids or {}
+
+    def _process_image_name(self, pid):
+        return self.IMAGES.get(pid)
+
+    def _process_app_id(self, pid):
+        return self.APP_IDS.get(pid)
+
+    def _frame_app_id(self, hwnd):
+        return self.frame_ids.get(hwnd)
+
+    def _is_cloaked(self, hwnd):
+        return self._user32.windows[hwnd][2]
+
+
+class TestWhichAppAFrameShows(unittest.TestCase):
+    def names(self, windows, children, frame_ids=None):
+        found = FakeResolver(windows, children, frame_ids).enumerate_windows()
+        return {w.hwnd: (w.process_name, w.is_visible) for w in found}
+
+    def test_open_windows_of_two_apps_in_one_host(self):
+        names = self.names({CALC: (STORE_FRAME_CLASS, HOST, False), 11: (STORE_CORE_CLASS, 77, False),
+                            12: ("ApplicationFrameTitleBarWindow", HOST, False),
+                            SETTINGS: (STORE_FRAME_CLASS, HOST, False), 21: (STORE_CORE_CLASS, 78, False)},
+                           {CALC: [12, 11], SETTINGS: [21]})
+        self.assertEqual(names, {CALC: ("CalculatorApp.exe", True), SETTINGS: ("SystemSettings.exe", True)})
+
+    def test_minimized_windows_use_the_application_id(self):
+        windows = {CALC: (STORE_FRAME_CLASS, HOST, False), 11: (STORE_CORE_CLASS, 77, True),
+                   SETTINGS: (STORE_FRAME_CLASS, HOST, False), 21: (STORE_CORE_CLASS, 78, True)}
+        names = self.names(windows, {}, {CALC: "calc!app", SETTINGS: "Settings!App"})
+        self.assertEqual(names[CALC], ("CalculatorApp.exe", True))
+        self.assertEqual(names[SETTINGS], ("SystemSettings.exe", True))
+        self.assertFalse(names[11][1], "the part left behind is not a window that the user can see")
+
+    def test_a_frame_that_cannot_be_identified_matches_no_app(self):
+        core = {11: (STORE_CORE_CLASS, 77, False), 21: (STORE_CORE_CLASS, 78, False)}
+        host = {CALC: (STORE_FRAME_CLASS, HOST, False)}
+        unknown = ("ApplicationFrameHost.exe", True)
+        for name, args in {
+            "nothing inside": ({**host, **core}, {}, {}),
+            "another app's id": ({**host, 11: core[11]}, {}, {CALC: "Settings!App"}),
+            "two apps inside": ({**host, **core}, {CALC: [11, 21]}, {CALC: "Calc!App"}),
+            "only the host inside": ({**host, 11: (STORE_CORE_CLASS, HOST, False)}, {CALC: [11]}, {}),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.names(*args)[CALC], unknown)
+
+    def test_other_windows_keep_their_owner(self):
+        names = self.names({NOTEPAD: ("Notepad", 9, True), 11: (STORE_CORE_CLASS, 77, False),
+                            50: (STORE_FRAME_CLASS, 9, False), 11111: (STORE_CORE_CLASS, 77, False),
+                            60: ("Other", HOST, False)}, {NOTEPAD: [11], 50: [11111], 60: []})
+        self.assertEqual(names, {NOTEPAD: ("notepad.exe", True), 50: ("notepad.exe", True),
+                                 60: ("ApplicationFrameHost.exe", True)})
+
+
+if __name__ == "__main__":
+    unittest.main()

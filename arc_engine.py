@@ -157,7 +157,6 @@ class ArcEngine:
         # M11: empty unless the caller passes the user's list. Commands and model output cannot change it.
         self.approved_folders = approved_folders if approved_folders is not None else ApprovedFolders()
         self.executor = executor or Executor()
-        self.app_closer = app_closer or AppCloser()
 
         if window_resolver is not None:
             self.window_resolver = window_resolver
@@ -166,6 +165,7 @@ class ArcEngine:
             self.window_resolver = WindowsApiResolver()
         else:
             self.window_resolver = None
+        self.app_closer = app_closer or AppCloser(window_resolver=self.window_resolver)
         
         self.action_registry = ActionRegistry()
         if reasoner is not None:
