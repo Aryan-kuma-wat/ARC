@@ -632,8 +632,10 @@ class Verifier:
                 unmatched_conditions=[],
             )
 
-        # 2. Browser was already running before execution without a new launch PID or new host-window delta
-        if web_obs.get("browser_already_running") and not web_obs.get("new_browser_pid") and not web_obs.get("window_matched"):
+        # 2. Browser was already running before execution, and there is no new launch PID, no new host-window delta
+        # and no sign that it took the address over from the process ARC started
+        if web_obs.get("browser_already_running") and not web_obs.get("new_browser_pid") \
+                and not web_obs.get("window_matched") and web_obs.get("handed_over") is not True:
             return VerificationResult(
                 verified=False,
                 status=ExecutionStatus.NOT_VERIFIED,

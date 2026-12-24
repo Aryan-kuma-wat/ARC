@@ -408,6 +408,8 @@ class Executor:
             tuple(trusted_roots) if trusted_roots is not None else None
         )
         self.last_launch_pid: Optional[int] = None
+        # The browser process that the last execute_website() started. Evidence only, like last_launch_pid.
+        self.last_browser_process: Optional[subprocess.Popen] = None
 
     def prevalidate_launch_path(self, path: str) -> Tuple[bool, str, str]:
         """
@@ -576,6 +578,7 @@ class Executor:
         Returns:
             Tuple of (success, message)
         """
+        self.last_browser_process = None
         try:
             if not url or not isinstance(url, str):
                 return False, "Invalid URL provided."
@@ -634,7 +637,8 @@ class Executor:
 
             # Use --new-window flag to force browser to open URL directly
             # Pass argument list with shell=False (default) to prevent shell execution
-            subprocess.Popen([launch_browser, "--new-window", url_clean], **outside_terminal(""))
+            self.last_browser_process = subprocess.Popen(
+                [launch_browser, "--new-window", url_clean], **outside_terminal(""))
             return True, f"Opened in browser"
         except Exception as e:
             return False, f"Failed to open website: {str(e)}"

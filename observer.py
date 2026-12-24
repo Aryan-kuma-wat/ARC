@@ -19,6 +19,7 @@ from window_resolver import STORE_FRAME_HOST, IWindowResolver, WindowResolverErr
 # tasklist can take several seconds while an app is starting. Giving up early loses the evidence, and a step that
 # cannot be confirmed stops a chain.
 TASKLIST_TIMEOUT_S = 10
+_Process = subprocess.Popen  # bound at import, so that a patched subprocess.Popen is not taken for a class
 
 
 class Observer:
@@ -558,6 +559,16 @@ class Observer:
                 f"matched host keywords for '{expected_state.url_domain}'"
             )
 
+        # An open browser takes the address over from the process ARC started, which then ends. It can end before the
+        # process list is read, so that no new process is seen. Its exit code 0 says that the address was handed over.
+        handed_over = False
+        process = getattr(expected_state, "launched_process", None)
+        if browser_already_running and not new_browser_pid and not matched_win and isinstance(process, _Process):
+            try:
+                handed_over = process.wait(timeout=self.timeout_seconds) == 0
+            except subprocess.TimeoutExpired:
+                pass
+
         # Standard Win32 title/process telemetry cannot independently verify exact URL acceptance
         # (no CDP/DOM/UIA inspection); only reliable target-specific telemetry sets exact_url_confirmed=True.
         return {
@@ -567,6 +578,7 @@ class Observer:
             "process_telemetry_available": process_telemetry_available,
             "browser_already_running": browser_already_running,
             "new_browser_pid": new_browser_pid,
+            "handed_over": handed_over,
             "window_matched": bool(matched_win),
             "matched_window": matched_win,
             "window_match_detail": window_detail,
