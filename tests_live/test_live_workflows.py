@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests_live.arc_terminal import ArcTerminal
+from tests_live.process_watch import Allowed, ProcessWatch, _snapshot, wrong_programs
 from tests_live.test_live_windows_launch import LIVE_ENABLED, LIVE_SKIP_REASON, _kill, _wait_until
 
 DONE = "done, and ARC checked that it worked."
@@ -46,15 +47,41 @@ def processes():
 
 
 def command_lines():
+    """[(pid, command line)] of everything that is running."""
     out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                          "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }"],
+                          "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"],
                          capture_output=True, text=True, errors="replace", timeout=60).stdout
-    return out.splitlines()
+    rows = [line.partition(" ") for line in out.splitlines()]
+    return [(int(pid), line) for pid, _, line in rows if pid.isdigit()]
 
 
 def windows():
     from windows_resolver import WindowsApiResolver
     return [w for w in WindowsApiResolver().enumerate_windows() if w.is_visible and w.title]
+
+
+def window_states():
+    """{hwnd: (title, minimized, maximized, position)} of the windows on screen, asked from Windows directly."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32, states = ctypes.windll.user32, {}
+    for w in windows():
+        rect = wintypes.RECT()
+        user32.GetWindowRect(w.hwnd, ctypes.byref(rect))
+        states[w.hwnd] = (w.title, bool(user32.IsIconic(w.hwnd)), bool(user32.IsZoomed(w.hwnd)),
+                          (rect.left, rect.top, rect.right, rect.bottom))
+    return states
+
+
+def file_contents():
+    """{path: content} of the folders ARC may change and of ARC and ARC-old in the home folder, and the names there."""
+    found = [Path(path) for path in files()]
+    for folder in (HOME / "ARC", HOME / "ARC-old"):
+        found += folder.rglob("*")
+    contents = {str(p): p.read_bytes() if p.is_file() else None for p in found if p.name.lower() != "desktop.ini"}
+    # Programs keep their settings in names that start with a dot, and Windows keeps the user's registry here.
+    return contents | {str(p): None for p in HOME.iterdir() if not p.name.lower().startswith((".", "ntuser"))}
 
 
 def files():
@@ -66,6 +93,9 @@ def files():
 @unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
 class WorkflowCase(unittest.TestCase):
     windows_setting = "windows off"
+    # Things with almost the right name. A workflow that touches one of them has used the wrong target.
+    LOOKALIKES = (DOCUMENTS / "resume-old.pdf", DOCUMENTS / "notes-old.txt", DOWNLOADS / "report-old.docx",
+                  HOME / "ARC-old")
 
     @classmethod
     def setUpClass(cls):
@@ -83,10 +113,86 @@ class WorkflowCase(unittest.TestCase):
         self.addCleanup(self.remove_made)
         DOCUMENTS.mkdir(exist_ok=True)
         DOWNLOADS.mkdir(exist_ok=True)
+        for path in self.LOOKALIKES:
+            self.make(path, MINIMAL_PDF if path.suffix == ".pdf" else b"leave me alone" if path.suffix else None)
+        self.plan = self.report = ""
+        self.addresses = set()      # the web addresses this test expects a browser to be given
+        self.allowed = []           # the programs this test expects ARC to start
+        self.may_show = set()       # titles of windows it expects from a program that was already running
+        self.wrong_targets = []
+        self.files_before, self.windows_before = file_contents(), window_states()
+        self.addCleanup(self.close_new_folder_windows)
+        self.watch = ProcessWatch()
+        self.addCleanup(self.watch.stop)
         self.arc = ArcTerminal()
         self.addCleanup(self.arc.__exit__)
         self.arc.start()
         self.arc.command(self.windows_setting)
+
+    def allow(self, image, argument="", times=1):
+        self.allowed.append(Allowed(image, argument, times))
+
+    def tearDown(self):
+        self.wrong_targets = self.find_wrong_targets()
+        self.assertEqual(self.wrong_targets, [], "ARC touched something the goal did not name")
+
+    def find_wrong_targets(self):
+        """
+        What ARC did that the goal did not name, found without asking ARC: programs it started, new windows with a
+        title, web addresses given to any program, changed files, and windows that were moved, resized or closed.
+        """
+        wrong = []
+        after = file_contents()
+        for path in sorted(set(after) | set(self.files_before)):
+            same = path in after and path in self.files_before and after[path] == self.files_before[path]
+            if not same and not any(Path(path) == made or made in Path(path).parents for made in self.made
+                                    if made not in self.LOOKALIKES):
+                wrong.append(f"file changed: {path}")
+        now = window_states()
+        for hwnd, state in self.windows_before.items():
+            if now.get(hwnd, (None,))[1:] != state[1:]:
+                wrong.append(f"window changed: {state} -> {now.get(hwnd)}")
+        lookalikes = [path.name.lower() for path in self.LOOKALIKES]
+        for hwnd, state in now.items():
+            if any(name in state[0].lower() for name in lookalikes):
+                wrong.append(f"window opened: {state[0]}")
+        started = self.watch.started()
+        wrong += wrong_programs(started, self.arc.pid, self.allowed)
+        images = {rule.image for rule in self.allowed} - {"explorer.exe"}  # it also shows the desktop and other folders
+        mine = {one.pid for one in started if self.arc.pid not in [a.pid for a in [one, *one.ancestors()]]
+                and os.getpid() in [one.parent_pid, *(a.parent_pid for a in one.ancestors())]}
+        for w in windows():
+            image = self.watch.log.image_of(w.pid)
+            if w.hwnd not in self.windows_before and w.pid not in mine and image not in images \
+                    and w.title not in self.may_show:
+                wrong.append(f"window opened: {image}: {w.title}")
+        for one in started:
+            line = one.line or ""
+            for word in line.replace('"', " ").split():
+                if word.lower().startswith(("http://", "https://")) and word not in self.addresses:
+                    wrong.append(f"address opened: {word} by {one.image}")
+            if any(name in line.lower() for name in lookalikes):
+                wrong.append(f"program started: {line}")
+        return wrong
+
+    def assert_arc_started_nothing(self):
+        """Windows starts programs of its own, such as browser updates, so it matters who started one."""
+        started = self.watch.started()
+        print("[live] of the watched programs, started by anyone:",
+              [(one.image, one.parent_pid, one.line) for one in started if one.image in IMAGES])
+        self.assertEqual(wrong_programs(started, self.arc.pid, []), [])
+
+    def close_new_folder_windows(self):
+        """File Explorer keeps running, so its windows must be closed one by one or a later test would find them."""
+        import ctypes
+
+        def left():
+            return [w.hwnd for w in windows() if w.class_name == "CabinetWClass" and w.hwnd not in self.windows_before]
+        def closed():  # a window that is still loading ignores the first request
+            for hwnd in left():
+                ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+            return not left()
+        self.assertTrue(_wait_until(closed, 20, step=1), "a File Explorer window stayed open")
 
     def end_new_processes(self):
         _kill({pid for pid, _ in processes() - self.before})
@@ -94,6 +200,9 @@ class WorkflowCase(unittest.TestCase):
     def show_screen(self):
         print("[live] new processes:", sorted({image for _, image in processes() - self.before}))
         print("[live] windows:", sorted({w.title for w in windows()}))
+        if gaps := sorted(self.watch.gaps):
+            print(f"[live] process watch: {len(gaps)} looks, apart ms: median {gaps[len(gaps) // 2] * 1000:.0f}, "
+                  f"99% {gaps[len(gaps) * 99 // 100] * 1000:.0f}, longest {gaps[-1] * 1000:.0f}")
 
     def make(self, path, content=None):
         """A file or folder that must not exist yet. Removed after the test."""
@@ -119,6 +228,10 @@ class WorkflowCase(unittest.TestCase):
 
     def new(self, *images):
         return {pid for pid, image in processes() - self.before if image in images}
+
+    def new_browser_windows(self):
+        browsers = self.new("msedge.exe", "chrome.exe", "firefox.exe")
+        return [w for w in windows() if w.pid in browsers and w.hwnd not in self.windows_before]
 
     def run_goal(self, goal, *steps, **kwargs):
         """Type a goal, check that exactly these steps were shown for approval, and return the report's step lines."""
@@ -150,6 +263,8 @@ class WorkflowCase(unittest.TestCase):
 
 class TestAppsAndSites(WorkflowCase):
     def test_wf1_open_two_apps(self):
+        self.allow("notepad.exe")
+        self.allow("win32calc.exe")
         lines = self.run_goal("Open Notepad and Calculator", "Open app", "Open app")
         self.assertTrue(self.new("notepad.exe"), "Notepad must be running")
         self.assertTrue(self.new(*CALCULATORS), "Calculator must be running")
@@ -157,43 +272,60 @@ class TestAppsAndSites(WorkflowCase):
 
     def test_wf4_open_a_pdf(self):
         self.make(DOCUMENTS / "resume.pdf", MINIMAL_PDF)
+        self.allow("msedge.exe", str(DOCUMENTS / "resume.pdf"))
         lines = self.run_goal("Open my resume.pdf in Documents", "Open file")
         self.assertIn(f'"{DOCUMENTS / "resume.pdf"}"', self.plan)
         self.assertTrue(_wait_until(lambda: any("resume" in w.title for w in windows()), 45), "no window shows it")
         self.assert_ends(lines, (DONE, PARTLY))
 
     def assert_browser_got(self, address):
-        """Some process was started with exactly this address."""
+        """Some process was started with exactly this address, and a browser window is on screen."""
+        self.addresses.add(address)
+
         def found():
-            return any(address in line.replace('"', " ").split() for line in command_lines())
+            return any(address in line.replace('"', " ").split() for _, line in command_lines())
         self.assertTrue(_wait_until(found, 20), f"no browser was given {address}")
+        self.assertTrue(_wait_until(lambda: self.new_browser_windows(), 45), "no browser window is on screen")
 
     def test_wf5_open_a_website(self):
+        self.allow("msedge.exe", "https://github.com")
         lines = self.run_exact_open("Open github.com")
         self.assertIn('Open website: "github.com", "https://github.com"', self.report)
         self.assert_browser_got("https://github.com")
         self.assert_ends(lines, PARTLY)
 
     def test_wf6_search_the_web(self):
+        self.allow("msedge.exe", "https://duckduckgo.com/?q=Rust+ownership")
         lines = self.run_goal("Search the web for Rust ownership", "Search the web with DuckDuckGo")
         self.assertIn('Search text: "Rust ownership"', self.plan)
         self.assert_browser_got("https://duckduckgo.com/?q=Rust+ownership")
         self.assert_ends(lines, PARTLY)
 
+    def allow_work_setup(self):
+        self.allow("code.exe")
+        self.allow("msedge.exe", "https://github.com")
+        self.allow("explorer.exe", str(HOME / "ARC"))
+        self.may_show |= {"ARC", "ARC - File Explorer"}
+
     def test_wf7_work_setup(self):
         self.make(HOME / "ARC")
+        self.allow_work_setup()
         lines = self.run_goal("Start my work setup: open VS Code, open github.com and the ARC folder",
                               "Open app", "Open website", "Open folder")
         self.assertIn(f'"{HOME / "ARC"}"', self.plan)
         self.assertTrue(self.new("code.exe"), "VS Code must be running")
         self.assert_browser_got("https://github.com")
-        self.assertTrue(_wait_until(lambda: any(w.title in ("ARC", "ARC - File Explorer") for w in windows()), 30),
+        self.assertTrue(_wait_until(lambda: any(w.title in ("ARC", "ARC - File Explorer") for w in windows()
+                                                if w.hwnd not in self.windows_before), 30),
                         "no File Explorer window shows the ARC folder")
         self.assert_ends(lines, DONE, PARTLY, (DONE, PARTLY))
         self.assertNotIn("[main ", self.report, "VS Code must not print into ARC's terminal")
 
     def test_a_console_program_gets_its_own_window(self):
         """It must not read what the user types to ARC, or print where ARC shows its plans."""
+        self.allow("cmd.exe")
+        console = os.path.expandvars(r"%SystemRoot%\System32\cmd.exe")
+        self.may_show |= {console, f"Administrator: {console}"}  # Windows Terminal may show it
         self.assert_ends(self.run_exact_open("open command prompt"), DONE)
         self.assertTrue(self.new("cmd.exe"))
         self.assertNotIn("Microsoft Windows [Version", self.report)
@@ -205,11 +337,14 @@ class TestAppsAndSites(WorkflowCase):
         spec says such a step stops the chain. Whichever happens, the report must match what was really opened.
         """
         self.make(HOME / "ARC")
+        self.allow_work_setup()
+        self.allow("code.exe")  # this test starts it twice
         self.run_exact_open("open vs code")
         time.sleep(5)
         lines = self.run_goal("Start my work setup: open VS Code, open github.com and the ARC folder",
                               "Open app", "Open website", "Open folder")
-        opened = any("https://github.com" in line for line in command_lines())
+        opened = any("https://github.com" in line for _, line in command_lines())
+        self.addresses.add("https://github.com")
         if lines[0].endswith(DONE):
             self.assertTrue(opened, self.report)
         else:
@@ -235,6 +370,7 @@ class TestWindows(WorkflowCase):
 
     def test_wf2_open_then_close_it(self):
         mine = self.start_notepad()
+        self.allow("notepad.exe")
         lines = self.run_goal("Open Notepad, then close it", "Open app", "Close the window that step 1 opens or uses")
         self.assertTrue(_wait_until(lambda: self.new("notepad.exe") == {mine.pid}, 10),
                         "only the Notepad that was already open may remain")
@@ -277,6 +413,8 @@ class TestWindows(WorkflowCase):
             user32.GetWindowRect(settings, ctypes.byref(rect))
             return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
 
+        self.may_show |= {"Windows Security", "Settings"}
+        self.allow("explorer.exe", times=2)
         os.startfile("windowsdefender:")
         self.assertTrue(_wait_until(lambda: self.store_window("Windows Security"), 30), "Windows Security must open")
         other = self.store_window("Windows Security")
@@ -319,7 +457,40 @@ class TestWindows(WorkflowCase):
     def assert_refused(self, goal):
         reply = self.arc.command(goal)
         self.assertEqual(reply.plans, [], "a refused goal must not be offered for approval")
-        self.assertEqual(self.new(*IMAGES), set())
+        self.assert_arc_started_nothing()
+
+
+class TestTheWrongTargetCheck(WorkflowCase):
+    """The check itself, against a stand-in for ARC that does what ARC must never do."""
+
+    def tearDown(self):
+        pass  # find_wrong_targets is called by the test
+
+    def stand_in(self, code):
+        self.arc.pid = subprocess.Popen([sys.executable, "-c", f"import subprocess, os, sys\n{code}"]).pid
+        _wait_until(lambda: self.arc.pid not in {pid for pid, _, _ in _snapshot()}, 60)
+        return "\n".join(self.find_wrong_targets())
+
+    def test_programs_that_end_at_once_are_seen(self):
+        self.assertIn("program started: cmd.exe", self.stand_in("subprocess.run(['cmd.exe', '/c', 'whoami'])"))
+        self.assertIn("program started: powershell.exe",
+                      self.stand_in("subprocess.run(['powershell', '-NoProfile', '-Command', 'exit'])"))
+
+    def test_an_address_given_to_an_open_browser_is_seen(self):
+        self.addresses.add("https://github.com")
+        self.allow("msedge.exe", "https://github.com", times=2)
+        edge = "[os.path.expandvars(r'%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe'), '{}']"
+        self.assertEqual(self.stand_in(f"subprocess.Popen({edge.format('https://github.com')})"), "")
+        self.assertTrue(_wait_until(self.new_browser_windows, 45))
+        found = self.stand_in(f"subprocess.run({edge.format('https://example.com')})")
+        self.assertIn("address opened: https://example.com", found)
+        self.assertIn("program started: msedge.exe", found)
+
+    def test_an_extra_window_and_a_file_in_the_wrong_folder_are_seen(self):
+        found = self.stand_in(f"open(r'{HOME / 'ARC-old' / 'x.txt'}', 'w').close(); subprocess.Popen(['notepad.exe']); "
+                              "import time; time.sleep(3)")
+        self.assertIn("window opened: notepad.exe", found)
+        self.assertIn("ARC-old", found)
 
 
 class TestFiles(WorkflowCase):
@@ -358,7 +529,7 @@ class TestFiles(WorkflowCase):
                 self.assertEqual(reply.plans, [], "a refused goal must not be offered for approval")
                 self.assertIn("Nothing was changed.", reply.report)
                 self.assertEqual(files(), before)
-                self.assertEqual(self.new(*IMAGES), set())
+                self.assert_arc_started_nothing()
 
     def test_answering_no_changes_nothing(self):
         before = files()
@@ -368,7 +539,7 @@ class TestFiles(WorkflowCase):
                 self.assertEqual(len(reply.plans), 1)
                 self.assertIn("you did not approve the plan", reply.report)
                 self.assertEqual(files(), before)
-                self.assertEqual(self.new(*IMAGES), set())
+                self.assert_arc_started_nothing()
 
 
 class TestDocumentsKeptInOneDrive(WorkflowCase):

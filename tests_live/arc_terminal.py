@@ -58,13 +58,21 @@ class ArcTerminal:
         self._raw, self._ended = "", False
         # Wide and tall, so that the console never wraps or scrolls a line that a test reads.
         self._pty = PtyProcess.spawn([*command, *args], cwd=folder, env=env, dimensions=(500, 1000))
+        self.pid = self._pty.pid
         threading.Thread(target=self._read, daemon=True).start()
 
     def __enter__(self):
         return self
 
     def __exit__(self, *_exc):
-        self._pty.close(force=True)
+        try:
+            self._pty.close(force=True)
+        except PermissionError:  # Windows says this when ARC is already ending
+            deadline = time.monotonic() + 10
+            while self._pty.isalive():
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
 
     def _read(self):
         try:

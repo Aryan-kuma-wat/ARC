@@ -5,12 +5,18 @@ on:
   push:
     branches: [main, "fix/**", "feat/**"]
   workflow_dispatch:
+    inputs:
+      rounds:
+        description: "W12 reliability measurement: runs of each workflow per machine, on 10 machines (0 = normal tests)"
+        type: number
+        default: 0
 
 permissions:
   contents: read
 
 jobs:
   pytest-windows:
+    if: ${{ !inputs.rounds }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -28,6 +34,7 @@ jobs:
   # M6.5: real desktop side effects (launches notepad.exe) on the disposable runner only.
   # tests_live/ is outside pytest.ini testpaths, so local `python -m pytest -q` never runs it.
   pytest-windows-live:
+    if: ${{ !inputs.rounds }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -61,6 +68,7 @@ jobs:
 
   # W13: builds the installer, then installs, uses and uninstalls it. Uploads it only as an artifact of this run.
   installer-windows:
+    if: ${{ !inputs.rounds }}
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -134,3 +142,66 @@ jobs:
           path: dist/ARC-Setup-*.exe
           if-no-files-found: error
           retention-days: 14
+
+  # W12: repeats the ten target workflows and counts how often they work. Only when started by hand with "rounds".
+  measure-workflows:
+    if: ${{ inputs.rounds > 0 }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest pywinpty==3.1.2 pillow
+      # The first time Edge starts for a user, it shows a welcome screen and keeps the page hidden behind it until
+      # someone clicks through. Nobody can here.
+      - name: Let Edge show pages on its first start
+        shell: pwsh
+        run: |
+          reg add HKLM\SOFTWARE\Policies\Microsoft\Edge /v HideFirstRunExperience /t REG_DWORD /d 1 /f
+      - name: Install Visual Studio Code (workflow 7 opens it)
+        shell: pwsh
+        run: |
+          foreach ($try in 1..3) {
+            choco install vscode -y --no-progress
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            Start-Sleep -Seconds 20
+          }
+          exit 1
+      - name: Run the workflows
+        env:
+          ARC_LIVE_DESKTOP_TESTS: "1"
+          PYTHONIOENCODING: utf-8
+          ROUNDS: ${{ inputs.rounds }}
+        run: python -m tests_live.measure_workflows run --rounds $env:ROUNDS --shard ${{ matrix.shard }} --out results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workflow-runs-${{ matrix.shard }}
+          path: results
+
+  measure-workflows-report:
+    needs: measure-workflows
+    if: ${{ always() && inputs.rounds > 0 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: results
+      - name: Count
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 -m tests_live.measure_workflows report results --expected $((ROUNDS * 10)) | tee -a "$GITHUB_STEP_SUMMARY"
