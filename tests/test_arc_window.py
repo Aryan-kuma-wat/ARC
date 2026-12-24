@@ -231,8 +231,11 @@ class TestWindow(WindowCase):
         self.assertIn("report of go", self.talk())
 
     def test_the_title_says_what_arc_is_doing(self):
-        self.open(plan())
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.open(plan(), start=lambda say: release.wait(10))
         titles = [self.root.title()]
+        release.set()
         self.ready()
         titles.append(self.root.title())
         self.ask()
