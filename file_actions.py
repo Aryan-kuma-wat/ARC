@@ -13,10 +13,10 @@ import os
 import shutil
 from abc import abstractmethod
 from contextvars import ContextVar
-from typing import Any, Dict, Iterator, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import file_access
-from actions import Action, _compute_validation_seal, _verify_validation_seal
+from actions import Action, FileOpenAction, _compute_validation_seal, _verify_validation_seal
 from executor import SUPPORTED_FILE_EXTENSIONS
 from file_access import ApprovedFolders, FileAccessError, Identity, identity, is_inside, new_path, split_path
 from models import ExpectedState, RiskLevel
@@ -79,6 +79,7 @@ class BaseFileAction(Action):
         if already_bound and not _verify_validation_seal(self, self._seal_values()):
             return False, f"{self.name} paths were set or modified outside validation."
         try:
+            self.approved_folders.check_still_saved()
             change = self._work_out()
         except FileAccessError as exc:
             return False, str(exc)
@@ -219,3 +220,32 @@ class FileCopyAction(BaseFileAction):
 
 
 FILE_ACTION_TYPES = (FolderCreateAction, FileMoveAction, FileRenameAction, FileCopyAction)
+
+
+def check_steps_fit_together(steps: Sequence[Tuple[int, Any]]) -> None:
+    """
+    Every step of a chain is checked against the disk as it is before the chain. Refuses a chain in which that is
+    wrong for a later step, because an earlier step moves its item away or takes its new name. ``steps`` are (step
+    number, validated action). Raises FileAccessError.
+    """
+    changes: List[Tuple[int, BaseFileAction]] = []
+    for number, action in steps:
+        if isinstance(action, BaseFileAction):
+            used, created = [p for p in (action.source_path, action.destination_path) if p], action.destination_path
+        elif isinstance(action, FileOpenAction):
+            used, created = [p for p in (action.resolved_path,) if p], None
+        else:
+            continue
+        for earlier, change in changes:
+            if change.kind == "move" and any(is_inside(path, change.source_path) for path in used):
+                raise FileAccessError(f"step {number} uses '{change.source_path}', which step {earlier} moves or "
+                                      "renames. Give the steps as separate commands.")
+            if created and is_inside(created, change.destination_path):
+                raise FileAccessError(f"step {number} needs the name '{change.destination_path}', which step "
+                                      f"{earlier} already uses. Give the steps as separate commands.")
+            source = action.parameters.get("source")
+            if source and action.approved_folders.could_mean(source, change.destination_path):
+                raise FileAccessError(f"'{source}' in step {number} could also mean the item that step {earlier} "
+                                      "makes. Say which folder it is in, or give the steps as separate commands.")
+        if created:
+            changes.append((number, action))

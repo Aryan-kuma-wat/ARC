@@ -207,6 +207,72 @@ class TestSession(SettingCase):
         self.assertFalse(self.load().on)
 
 
+class TestTwoWindows(SettingCase):
+    """The terminal and the window can be open together. What one takes back, the other must not use or save again."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.dirname(os.path.dirname(self.path))
+        for module in ("file_access", "saved_sites", "window_setting", "execution_memory"):
+            patch = mock.patch(f"{module}.settings_dir", lambda: os.path.dirname(self.path))
+            patch.start()
+            self.addCleanup(patch.stop)
+        for patch in (mock.patch("file_access.default_protected_folders", lambda: ()),
+                      mock.patch.dict(sys.modules, windows_resolver=mock.Mock(
+                          WindowsApiResolver=lambda **allowed: MockWindowResolver()))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def session(self, *answers):
+        return arc.Session(Answers(*answers))
+
+    def test_a_removed_folder_is_gone_in_the_other_window_and_stays_gone(self):
+        x, y = (os.path.join(os.path.realpath(self.home), name) for name in "xy")
+        os.mkdir(x)
+        os.mkdir(y)
+        one, two = self.session(YES), self.session(YES)
+        self.assertIn("Added", one.answer(f"folders add {x}"))
+        self.assertIn("x", two.answer("folders"))
+        self.assertIn("Removed", one.answer(f"folders remove {x}"))
+        self.assertIn("Added", two.answer(f"folders add {y}"))
+        for session in (one, two, self.session()):
+            session.answer("folders")
+            self.assertEqual(session.folders.folders, (y,))
+
+    def test_saved_sites_are_shared(self):
+        one, two = self.session(), self.session()
+        one.answer("sites add bank https://bank.example")
+        two.answer("sites add news https://news.example")
+        one.answer("sites remove bank")
+        two.answer("sites add blog https://blog.example")
+        self.assertEqual(set(self.session().saved_sites.sites), {"news", "blog"})
+        one, two = SavedSites.load(), SavedSites.load()  # both read before either writes
+        one.remove("news")
+        two.add("shop", "https://shop.example")
+        self.assertEqual(set(SavedSites.load().sites), {"blog", "shop"})
+
+    def test_windows_off_reaches_the_other_window_before_its_next_command(self):
+        one, two = self.session(YES), self.session()
+        allowed = lambda s: s.engine.execution_engine.is_capability_authorized("WindowClose")[0]  # noqa: E731
+        one.answer("windows on")
+        two.answer("help me")
+        self.assertTrue(allowed(two))
+        one.answer("windows off")
+        two.answer("close notepad")
+        self.assertFalse(allowed(two))
+
+    def test_off_that_could_not_be_saved_stays_off_here(self):
+        one = self.session(YES, YES)
+        one.answer("windows on")
+        with mock.patch("window_setting.os.replace", side_effect=OSError("disk full")):
+            one.answer("windows off")
+        one.answer("windows")
+        self.assertFalse(one.window_setting.on)
+        one.answer("windows on")
+        one.answer("windows")
+        self.assertTrue(one.window_setting.on)
+
+
 class TestRefusalWording(unittest.TestCase):
     REFUSAL = "Action 'AppClose' (capability 'close') is not authorized by the engine policy."
 

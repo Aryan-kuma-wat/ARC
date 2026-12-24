@@ -6,6 +6,7 @@ Operates via abstract transport interface with zero direct network or execution 
 
 import json
 import re
+from dataclasses import replace
 from typing import Dict, Any, List, Optional, Set
 from models import Intent, ReasoningProposal, ProposalStatus, ReasoningRequest, Context
 from reasoner import BaseReasoner
@@ -443,6 +444,29 @@ def parse_and_validate_proposal(
     )
 
 
+def _file_name(path: str) -> str:
+    """What a model gets instead of the last file: its own name, because folder names can be private."""
+    return re.split(r"[\\/]", path.rstrip("\\/"))[-1]
+
+
+def _site(address: str) -> str:
+    """What a model gets instead of the last address: only the site. The rest can hold names, passwords and tokens."""
+    scheme, rest = re.fullmatch(r"(?is)(https?://)?(.*)", address).groups()
+    return (scheme or "") + re.split(r"[/?#\\]", rest)[0].split("@")[-1]
+
+
+def _restore(proposal: ReasoningProposal, context: Optional[Context], raw_command: str) -> None:
+    """Put the full file path or address back where the model answered with its short form. Not if the user typed it."""
+    pairs = ((context.last_referenced_file, _file_name), (context.last_referenced_website, _site)) if context else ()
+    for full, shorten in pairs:
+        short = shorten(full) if full else None
+        if short and short != full and short.lower() not in raw_command.lower():
+            for intent in proposal.proposed_intents:
+                for key in ("path_ref", "website", "target"):
+                    if intent.entities.get(key) == short:
+                        intent.entities[key] = full
+
+
 def extract_verified_context(context: Optional[Context], raw_command: Optional[str] = None) -> Dict[str, str]:
     """
     Extract confirmed, non-None Category A verified facts from Context,
@@ -454,6 +478,9 @@ def extract_verified_context(context: Optional[Context], raw_command: Optional[s
         return {}
 
     verified: Dict[str, str] = {}
+    if raw_command is not None:
+        context = replace(context, last_referenced_file=_file_name(context.last_referenced_file or ""),
+                          last_referenced_website=_site(context.last_referenced_website or ""))
     if context.active_app:
         verified["active_app"] = context.active_app
     if context.last_opened_app:
@@ -479,15 +506,9 @@ def extract_verified_context(context: Optional[Context], raw_command: Optional[s
         "app", "application", "window", "close"
     }
 
-    # If the command has zero anaphoric triggers, and is a simple direct command,
-    # transmit empty context (strict minimization)
-    has_anaphora = bool(tokens.intersection(anaphoric_triggers))
-    if not has_anaphora:
-        # Check if command is an abstract goal (e.g. "organize my workspace", "prepare dev environment")
-        abstract_triggers = {"workspace", "project", "environment", "dev", "demonstration", "setup", "prepare", "organize"}
-        if not tokens.intersection(abstract_triggers):
-            # Completely self-contained direct command (e.g., "open chrome", "open vs code") -> transmit no context
-            return {}
+    # A command that points back at nothing ("open chrome", "prepare my setup") sends no context.
+    if not tokens.intersection(anaphoric_triggers):
+        return {}
 
     # Domain-specific noun precedence
     has_file_noun = bool(tokens.intersection({"file", "document", "folder"}))
@@ -512,6 +533,11 @@ def extract_verified_context(context: Optional[Context], raw_command: Optional[s
             filtered["last_opened_browser"] = verified["last_opened_browser"]
         return filtered
 
+    # "close it" and "minimize that" are about an app or a window, never about a file or website.
+    if tokens.intersection({"close", "shut", "quit", "minimize", "maximize", "restore", "focus", "switch", "resize"}):
+        verified.pop("last_referenced_file", None)
+        verified.pop("last_referenced_website", None)
+
     # Generic or multi-domain relevance fallback
     file_triggers = {"file", "document", "folder", "earlier", "it", "that", "again"}
     if tokens.intersection(file_triggers) and "last_referenced_file" in verified:
@@ -525,7 +551,7 @@ def extract_verified_context(context: Optional[Context], raw_command: Optional[s
     if tokens.intersection(browser_triggers) and "last_opened_browser" in verified:
         filtered["last_opened_browser"] = verified["last_opened_browser"]
 
-    app_triggers = {"app", "application", "window", "close", "it", "that", "workspace", "environment", "dev", "organize", "setup", "prepare"}
+    app_triggers = {"app", "application", "window", "close", "it", "that"}
     if tokens.intersection(app_triggers):
         if "active_app" in verified:
             filtered["active_app"] = verified["active_app"]
@@ -656,8 +682,10 @@ class GeminiReasoner(BaseReasoner):
         raw_response = self.transport.send(payload)
 
         # 4. Strictly validate and parse the response (single authoritative validation path)
-        return parse_and_validate_proposal(
+        proposal = parse_and_validate_proposal(
             raw_response,
             raw_command=request.raw_command,
             entity_rules=self.action_registry.get_planner_entity_rules(),
         )
+        _restore(proposal, request.context, request.raw_command)
+        return proposal

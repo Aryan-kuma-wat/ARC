@@ -38,10 +38,11 @@ from actions import (
     validate_window_close_target,
 )
 from file_actions import (
+    check_steps_fit_together,
     FILE_ACTION_TYPES, BaseFileAction, FileCopyAction, FileMoveAction, FileRenameAction, FolderCreateAction,
     file_dispatch,
 )
-from file_access import ApprovedFolders
+from file_access import ApprovedFolders, FileAccessError
 from observer import Observer
 from verifier import Verifier
 from trace_logger import TraceLogger
@@ -1132,6 +1133,12 @@ class ExecutionEngine:
         approved: Dict[int, ApprovedStep] = {}
         actions: List[Any] = []
         snapshots: List[SemanticActionSnapshot] = []
+        try:
+            check_steps_fit_together([(number, action) for number, (_command, plan, _intents)
+                                      in enumerate(prepared_steps, 1) if plan is not None for action in plan.actions])
+        except FileAccessError as exc:
+            return None, (False, ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED,
+                          f"Nothing was run: {exc}")
         try:
             for number, (command, plan, intents) in enumerate(prepared_steps, 1):
                 if plan is None:

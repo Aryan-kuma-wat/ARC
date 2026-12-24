@@ -77,6 +77,8 @@ the report says what was done and what was not. ARC does not undo steps.
 | A model that is wrong, or steered by a file name or window title | Closed list of goals, strict answer format, and rules that compare the proposal with your words ([R1 to R9](PLANNER_DESIGN.md#5-reject-rules-all-before-phase-1-zero-side-effects)). It can't suggest file changes or web searches. Its plan always asks | `test_unit_reasoning_input_hardening.py`, `test_unit_gemini_reasoner.py` |
 | A bad step hidden late in a chain | The whole chain is checked before step 1 | `test_unit_gate5c13_atomic_preflight.py` |
 | Text that fakes or hides a line of the prompt | Values are quoted on one line, invisible and reordering characters are shown as codes, and a value too long to show is refused | `test_permission_prompt.py` |
+| A second ARC window uses or brings back a permission that you took away | The settings are read again before every command and every change, and the list of approved folders also just before each file change | `test_window_setting.py`, `test_file_actions.py` |
+| An earlier step changes what a later step was checked against | File steps that depend on each other are refused before step 1 | `test_file_actions.py` |
 | The target changes between the prompt and the action | Locked plan, second check of the identity just before the action | `test_unit_gate5d19_target_identity_revalidation.py` |
 | The wrong window closes | Closing needs a single-use grant, bound to one step of one engine. Each window gets `WM_CLOSE`, the usual request to close, so an app can still ask about unsaved work. No keys are sent | `test_unit_gate5d27_direct_close_boundary.py`, `test_store_app_windows.py` |
 | A fake program under a known name | A program must be in a trusted install folder, shortcuts are followed to the program that they start, and links are refused | `test_unit_execution_boundary.py` |
@@ -104,8 +106,9 @@ ARC keeps its settings in `%LOCALAPPDATA%\ARC`. Nothing there is encrypted.
 - Without `--live` or `--local`: none.
 - With `--live`: a command that the fixed grammar can't handle goes to Google's Gemini service over HTTPS. If the
   command refers to something earlier ("it", "that file"), the matching name goes along: the last app, browser, file or
-  website, or the active app. The history, file contents and environment variables are not sent. The key goes only in
-  the request's header.
+  website, or the active app. Of a file only its own name is sent, and of an
+  address only the site. The history, file contents and environment variables are not sent. The key goes only in the
+  request's header.
 - With `--local`: the same text goes to Ollama at `127.0.0.1`. Ollama's cloud models are refused.
 
 Websites that ARC opens are loaded by your browser, not by ARC.
@@ -121,6 +124,8 @@ These are known and accepted. The prompt is the last defence for most of them.
 - **A program that ARC starts can still reach ARC's terminal on purpose** (`AttachConsole`). It could then write a line
   that looks like ARC's.
 - **Check and action are two steps.** Another program could change a window or a file in the short time between them.
+- **Two open ARC windows share the settings.** `windows off` in one reaches the other at its next command. A plan that is
+  already on the other's screen can still be approved.
 - **ARC approves a path or an address, not its content.** A document can change after you said yes, and a website can
   redirect.
 - **Opening is not limited to approved folders.** Only changes are. Documents open in the program that Windows has set

@@ -15,6 +15,7 @@ Limits: checking a path and then using it are two steps, so a process running as
 folder in between. Python attributes are not isolation: code in this process can edit the list.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -23,8 +24,9 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 IS_WINDOWS = os.name == "nt"
 MAX_REF_CHARS = 1000
@@ -159,6 +161,46 @@ def default_protected_folders() -> Tuple[str, ...]:
     return tuple(places)
 
 
+@contextlib.contextmanager
+def settings_lock(store_path: str) -> Iterator[None]:
+    """
+    Held while one settings file is read, changed and written, so that two ARC windows cannot undo each other's
+    changes. The system frees it if ARC ends. Raises OSError if another ARC window holds it for several seconds.
+    """
+    os.makedirs(os.path.dirname(store_path), exist_ok=True)
+    with open(os.path.join(os.path.dirname(store_path), "settings.lock"), "ab") as fh:
+        if IS_WINDOWS:
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)  # tries for 10 seconds
+        else:
+            import fcntl
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if IS_WINDOWS:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def write_settings(store_path: str, data: Dict[str, Any]) -> None:
+    """Replace one of ARC's own settings files in one step. Raises OSError, leaving the old file as it was."""
+    folder = os.path.dirname(store_path)
+    os.makedirs(folder, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=os.path.basename(store_path) + ".", suffix=".tmp", dir=folder)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    for tries_left in range(20, -1, -1):
+        try:
+            os.replace(temporary, store_path)  # never a user file
+            return
+        except PermissionError:  # on Windows, also while another ARC window is reading it
+            if not tries_left:
+                raise
+            time.sleep(0.05)
+
+
 # ---- approved folders -----------------------------------------------------------------------------------
 
 
@@ -188,30 +230,56 @@ class ApprovedFolders:
         """
         path = store_path or os.path.join(settings_dir(), "approved_folders.json")
         approved = cls(protected=protected, store_path=path)
-        if not os.path.lexists(path):
-            return approved
+        approved.refresh()
+        return approved
+
+    def _saved(self) -> List[str]:
+        """The list as it is on disk now. Raises FileAccessError if it cannot be read."""
+        if not os.path.lexists(self.store_path):
+            return []
         try:
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
-            folders = data["approved_folders"]
+            with open(self.store_path, encoding="utf-8") as fh:
+                folders = json.load(fh)["approved_folders"]
             if not isinstance(folders, list) or not all(isinstance(f, str) for f in folders):
                 raise ValueError("the list has the wrong format")
+            return folders
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
-            approved.load_error = f"No folder is approved, because {path} could not be used: {exc}"
-            return approved
+            raise FileAccessError(f"No folder is approved, because {self.store_path} could not be used: {exc}") from exc
+
+    def refresh(self) -> None:
+        """
+        Read the saved list again, because another ARC window may have changed it. arc.py calls this before each
+        command. Not during a plan: a plan is bound to the list that it was checked against (see check_still_saved).
+        """
+        if self.store_path is None:
+            return
+        self._trusted_roots, self._unavailable, self.load_error = (), (), None
+        try:
+            saved = self._saved()
+        except FileAccessError as exc:
+            self.load_error = str(exc)
+            return
         problems = []
-        for folder in folders:
+        for folder in saved:
             try:
-                real = approved.check_new(folder)
+                real = self.check_new(folder)
                 if not same_path(real, folder):
                     raise FileAccessError(f"'{folder}' now leads to '{real}'.")
-                approved._trusted_roots += (real,)
+                self._trusted_roots += (real,)
             except FileAccessError as exc:
-                approved._unavailable += (folder,)
+                self._unavailable += (folder,)
                 problems.append(str(exc))
         if problems:
-            approved.load_error = "Some approved folders cannot be used right now: " + " ".join(problems)
-        return approved
+            self.load_error = "Some approved folders cannot be used right now: " + " ".join(problems)
+
+    def check_still_saved(self) -> None:
+        """Raises FileAccessError if another ARC window has removed a folder since the list was read."""
+        if self.store_path is None:
+            return
+        saved = self._saved()
+        for folder in self._trusted_roots:
+            if not any(same_path(folder, f) for f in saved):
+                raise FileAccessError(f"'{folder}' is no longer an approved folder, so nothing was done.")
 
     @property
     def folders(self) -> Tuple[str, ...]:
@@ -247,35 +315,40 @@ class ApprovedFolders:
             raise FileAccessError(f"'{real}' is already approved.")
         return real
 
+    @contextlib.contextmanager
+    def _changing(self) -> Iterator[None]:
+        """Each change starts from the saved list, so that it does not undo what another ARC window saved."""
+        if self.store_path is None:
+            raise FileAccessError("This list of approved folders is not saved anywhere, so it cannot be changed.")
+        try:
+            with settings_lock(self.store_path):
+                self.refresh()
+                yield
+        except OSError as exc:
+            raise FileAccessError(f"The list of approved folders could not be saved ({exc}).") from exc
+
     def add(self, path: str) -> str:
-        real = self.check_new(path)
-        self._save(self._trusted_roots + (real,))
+        with self._changing():
+            real = self.check_new(path)
+            self._save(self._trusted_roots + (real,))
         return real
 
     def remove(self, path: str) -> str:
-        match = next((f for f in self._trusted_roots + self._unavailable if same_path(f, path.strip())), None)
-        if match is None:
-            raise FileAccessError(f"'{path}' is not in the list of approved folders.")
-        self._unavailable = tuple(f for f in self._unavailable if f != match)
-        self._save(tuple(f for f in self._trusted_roots if f != match))
+        with self._changing():
+            match = next((f for f in self._trusted_roots + self._unavailable if same_path(f, path.strip())), None)
+            if match is None:
+                raise FileAccessError(f"'{path}' is not in the list of approved folders.")
+            self._unavailable = tuple(f for f in self._unavailable if f != match)
+            self._save(tuple(f for f in self._trusted_roots if f != match))
         return match
 
     def save(self) -> None:
-        self._save(self._trusted_roots)
+        with self._changing():
+            self._save(self._trusted_roots)
 
     def _save(self, folders: Tuple[str, ...]) -> None:
-        """Write the list, then use it: a list that could not be saved is not used either."""
-        if self.store_path is None:
-            raise FileAccessError("This list of approved folders is not saved anywhere, so it cannot be changed.")
-        parent = os.path.dirname(self.store_path)
-        try:
-            os.makedirs(parent, exist_ok=True)
-            fd, temporary = tempfile.mkstemp(prefix="approved_folders.", suffix=".tmp", dir=parent)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({"approved_folders": list(folders + self._unavailable)}, fh, indent=2)
-            os.replace(temporary, self.store_path)  # ARC's own settings file, never a user file
-        except OSError as exc:
-            raise FileAccessError(f"The list of approved folders could not be saved ({exc}).") from exc
+        """Write the list, then use it: a list that could not be saved is not used either. Only within _changing."""
+        write_settings(self.store_path, {"approved_folders": list(folders + self._unavailable)})
         self._trusted_roots = folders
         self.load_error = None
 
@@ -301,6 +374,10 @@ class ApprovedFolders:
         if not found:
             raise FileAccessError(f"'{ref}' is outside your approved folders ({', '.join(self._trusted_roots)}).")
         return found
+
+    def could_mean(self, ref: str, path: str) -> bool:
+        """True if ``ref`` would also find ``path``, once something is there."""
+        return any(same_path(os.path.join(root, *names), path) for root, names in self._candidates(ref))
 
     def _walk(self, root: str, names: Sequence[str]) -> Optional[str]:
         """The real path of ``names`` below ``root``, or None if it does not exist. Refuses any link on the way."""
