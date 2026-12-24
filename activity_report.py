@@ -17,7 +17,7 @@ from typing import Any, List, Optional, Sequence, Tuple
 
 from models import ExecutionStatus, ExecutionTrace
 from permission import (
-    ApprovalDecision, PermissionRequest, PlanApprover, PlanStep, UnshowablePlanError, show_text,
+    DENIED_MESSAGE, ApprovalDecision, PermissionRequest, PlanApprover, PlanStep, UnshowablePlanError, show_text,
 )
 from trace_report import _chain_steps, _not_dispatched, _rejected_before_execution
 
@@ -133,14 +133,17 @@ def _chain_rows(chain: ExecutionTrace, traces: Sequence[ExecutionTrace], approve
     entries = _chain_steps(chain) or []
     by_id = {t.execution_id: t for t in traces}
     plan = approved[0].steps if approved and len(approved[0].steps) == len(entries) else None
-    # A step whose target was not known yet was asked about again when the chain reached it, in order.
-    asked_later = [request.steps[0] for request in approved[1:] if len(request.steps) == 1]
+    asked_later = list(approved[1:])
     stopped = _STOPPED_CHAIN_RE.match(message)
     rows: List[_Row] = []
     for number, entry in enumerate(entries, 1):
         step = plan[number - 1] if plan else None
         if step is not None and step.title.startswith("Decided later"):
-            step = asked_later.pop(0) if asked_later else None
+            # ARC asked again when the chain reached this step. Use that answer only if it is for this step.
+            again = next((r for r in asked_later if r.command == entry.get("command")), None)
+            if again is not None:
+                asked_later.remove(again)
+            step = again.steps[0] if again is not None and len(again.steps) == 1 else None
         what = _describe(step) if step is not None else _quote(entry.get("command"))
         own = [by_id[i] for i in entry.get("trace_ids") or [] if i in by_id]
         why = _recorded_reason(own[-1], len(own[-1].action_traces) - 1) if own and own[-1].action_traces else None
@@ -159,7 +162,9 @@ def _render(rows: Sequence[_Row]) -> str:
     lines = ["What I did:"]
     for number, (what, status, dispatched, why) in enumerate(rows, 1):
         lines.append(f"  {number}. {what}: {_outcome(status, dispatched)}")
-        if why and status is not ExecutionStatus.SUCCESS:
+        # The engine's words are about one step. Whether the whole command changed anything is said below.
+        why = "you did not approve this step." if why == DENIED_MESSAGE else (why or "").replace(_NOTHING_CHANGED, "")
+        if why.strip() and status is not ExecutionStatus.SUCCESS:
             lines.append(f"       Why: {plain_line(' '.join(why.split()))}")
     if not any(dispatched for _, _, dispatched, _ in rows):
         lines.append(_NOTHING_CHANGED)

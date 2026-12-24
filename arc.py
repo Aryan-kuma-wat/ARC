@@ -13,6 +13,7 @@ from file_access import ApprovedFolders, FileAccessError, default_folder_suggest
 from saved_sites import SavedSiteError, SavedSites
 from permission import ApprovalDecision, ConsoleApprover, PermissionRequest, PlanStep, show_text
 from trace_report import render_traces, traces_to_export
+from window_setting import WindowSetting, WindowSettingError
 
 TRACE_COMMANDS = ("trace", "trace json")
 
@@ -43,6 +44,7 @@ Other commands:
   trace        technical details of the last command ('trace json' to export them)
   folders      the folders ARC may change files in
   sites        the website names you saved
+  windows      let ARC move, resize, minimize or close windows (off until you turn it on)
   exit         close ARC"""
 
 
@@ -161,6 +163,70 @@ def handle_sites_command(command, engine):
     return f"Saved sites:\n{listed}{problem}\n{SITES_HELP}"
 
 
+WINDOWS_HELP = (
+    "With window controls on, ARC can focus, minimize, maximize, restore, move, resize and close windows.\n"
+    "It still shows every such step and asks first.\n"
+    "  windows on\n"
+    "  windows off"
+)
+_ALLOW_WINDOWS = PlanStep(
+    "Let ARC focus, minimize, maximize, restore, move, resize and close windows, from now on", (),
+    "Closing a window or an app can lose unsaved work. ARC will still ask before every step.",
+)
+# How the engine refuses a window step before anything runs: no permission, or no way to look at windows.
+_WINDOWS_REFUSED = ("is not authorized by the engine policy", "no window resolver configured")
+_WINDOWS_OFF = "Not run: window controls are off. Type 'windows on' to allow them. Nothing was changed."
+
+
+def explain_windows_off(report, traces, setting):
+    """Replace the engine's technical refusal while the setting is off. Never if any step reached the desktop."""
+    ran = any(t.action_traces or t.chain_steps for t in traces)
+    if setting.on or not traces or ran or not any(text in report for text in _WINDOWS_REFUSED):
+        return report
+    return _WINDOWS_OFF
+
+
+def handle_windows_command(command, setting, approver):
+    """
+    "windows", "windows on" and "windows off" (M13.1). Returns the reply, or None if ``command`` is something
+    else. Handled before the engine, like the folder list. Turning it on asks the person at the terminal.
+    """
+    words = command.lower().split()
+    if not words or words[0] != "windows" or words[1:] not in ([], ["on"], ["off"]):
+        return None
+    try:
+        if words[1:] == ["on"] and not setting.on:
+            if approver.decide(PermissionRequest(command, (_ALLOW_WINDOWS,))) is not ApprovalDecision.APPROVED:
+                return "Window controls stay off: you did not approve it."
+            setting.change(True)
+        elif words[1:] == ["off"]:
+            setting.change(False)
+    except WindowSettingError as exc:
+        return f"Window controls are {'on' if setting.on else 'off'}. Not saved: {exc}"
+    problem = f"\n{setting.load_error}" if setting.load_error else ""
+    return f"Window controls are {'on' if setting.on else 'off'}.{problem}\n{WINDOWS_HELP}"
+
+
+def build_engine(live, approver, approved_folders, saved_sites, window_setting):
+    """
+    The engine for this session. Window actions are authorized only while the setting is on. An engine's
+    authorization never changes, so arc.py builds a new one when the setting does.
+    """
+    windows = {}
+    if window_setting.on:
+        allowed = {f"allow_{name}": True
+                   for name in ("focus", "minimize", "maximize", "restore", "move", "resize", "close")}
+        try:
+            from windows_resolver import WindowsApiResolver
+            windows = dict(allowed, window_resolver=WindowsApiResolver(**allowed))
+        except (AttributeError, ImportError, OSError) as exc:  # not Windows: no window can be controlled
+            print(f"Window controls do not work on this computer ({type(exc).__name__}).")
+    engine = ArcEngine(live=live, plan_approver=approver, allow_files=True, approved_folders=approved_folders,
+                       saved_sites=saved_sites, **windows)
+    engine.state = ArcEngine.STATE_ACTIVE
+    return engine
+
+
 def offer_default_folders(approved, approver, suggestions=None):
     """First start only: offer Documents, Downloads and Desktop together. A no is remembered."""
     if approved.is_set_up:
@@ -201,22 +267,36 @@ def main():
     approver = ConsoleApprover()
     memory = ApprovalMemory(approver)
     approved_folders = ApprovedFolders.load()
-    engine = ArcEngine(live=live, plan_approver=memory, allow_files=True, approved_folders=approved_folders,
-                       saved_sites=SavedSites.load())
-    engine.state = ArcEngine.STATE_ACTIVE
+    saved_sites, window_setting = SavedSites.load(), WindowSetting.load()
+    engine = build_engine(live, memory, approved_folders, saved_sites, window_setting)
+
+    def settings_command(command):
+        """The reply to a command that ARC answers without the engine, or None."""
+        nonlocal engine
+        if _is_help(command):
+            return HELP
+        was_on = window_setting.on
+        reply = handle_windows_command(command, window_setting, approver)
+        if window_setting.on != was_on:
+            engine = build_engine(live, memory, approved_folders, saved_sites, window_setting)
+        if reply is None:
+            reply = handle_folders_command(command, approved_folders, approver)
+        return handle_sites_command(command, engine) if reply is None else reply
+
+    def run(command):
+        report, traces = run_command(engine, memory, command)
+        return explain_windows_off(report, traces, window_setting), traces
 
     # One command given as arguments. It still asks for approval, so without a terminal nothing runs (M10).
     if cmd_args:
         command = " ".join(cmd_args).strip()
-        settings_reply = HELP if _is_help(command) else handle_folders_command(command, approved_folders, approver)
-        if settings_reply is None:
-            settings_reply = handle_sites_command(command, engine)
+        settings_reply = settings_command(command)
         if settings_reply is not None:
             print(settings_reply)
         elif command:
             if live:
                 print(LIVE_DISCLOSURE)
-            report, traces = run_command(engine, memory, command)
+            report, traces = run(command)
             print(report)
             if show_trace or trace_json:
                 print()
@@ -235,6 +315,8 @@ def main():
     print()
     if approved_folders.load_error:
         print(approved_folders.load_error + "\n")
+    if window_setting.load_error:
+        print(window_setting.load_error + "\n")
     offer_default_folders(approved_folders, approver)
     last_traces = []
     
@@ -253,16 +335,14 @@ def main():
                 print()
                 continue
 
-            settings_reply = HELP if _is_help(command) else handle_folders_command(command, approved_folders, approver)
-            if settings_reply is None:
-                settings_reply = handle_sites_command(command, engine)
+            settings_reply = settings_command(command)
             if settings_reply is not None:
                 print(settings_reply + "\n")
                 continue
 
             # Process command
             # Audit J3: run_command returns the traces even if the command raised, so 'trace' is never stale.
-            report, last_traces = run_command(engine, memory, command)
+            report, last_traces = run(command)
             print(report)
             print()
             

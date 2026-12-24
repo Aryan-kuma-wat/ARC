@@ -69,6 +69,59 @@ class BaseWindowActionTestSetup(unittest.TestCase):
         self.resolver.add_window(self.w_doc2)
 
 
+class TestHiddenHelperWindows(BaseWindowActionTestSetup):
+    """M13.1 live finding: every real Notepad also owns hidden "Default IME" and "MSCTFIME UI" windows."""
+
+    def add(self, hwnd, title, visible, pid=10, minimized=False):
+        state = WindowDisplayState.MINIMIZED if minimized else WindowDisplayState.NORMAL
+        self.resolver.add_window(WindowInfo(
+            hwnd=hwnd, pid=pid, title=title, class_name="IME", is_visible=visible, is_responsive=True,
+            display_state=state if visible else WindowDisplayState.HIDDEN, is_foreground=False,
+            process_name="notepad.exe",
+        ))
+
+    def focus(self):
+        action = WindowFocusAction(target="notepad", window_resolver=self.resolver)
+        return action.validate(), action
+
+    def test_hidden_helpers_do_not_make_the_real_window_ambiguous(self):
+        self.add(102, "Default IME", False)
+        self.add(103, "MSCTFIME UI", False)
+        (valid, message), action = self.focus()
+        self.assertTrue(valid, message)
+        self.assertEqual(action.resolved_hwnd, 101)
+
+    def test_second_visible_window_is_still_ambiguous(self):
+        for minimized in (False, True):
+            with self.subTest(minimized=minimized):
+                self.add(102, "Default IME", False)
+                self.add(104, "notes.txt - Notepad", True, pid=11, minimized=minimized)
+                (valid, message), _action = self.focus()
+                self.assertFalse(valid)
+                self.assertIn("Ambiguous target: 2 windows", message)
+                self.resolver.remove_window(104)
+                self.resolver.remove_window(102)
+
+    def test_only_hidden_windows_are_refused(self):
+        self.resolver.remove_window(101)
+        self.add(102, "Default IME", False)
+        (valid, message), _action = self.focus()
+        self.assertFalse(valid)
+        self.assertIn("hidden", message)
+
+    def test_window_hidden_after_validation_is_not_replaced_by_another(self):
+        """The hidden rule must not redirect a validated action to a different window."""
+        self.add(102, "Default IME", False)
+        (valid, message), action = self.focus()
+        self.assertTrue(valid, message)
+        self.resolver.remove_window(101)
+        self.add(101, "Untitled - Notepad", False)
+        self.add(105, "other - Notepad", True, pid=12)
+        success, _message, _data = action.execute()
+        self.assertFalse(success)
+        self.assertFalse(self.resolver.get_window_by_hwnd(105).is_foreground)
+
+
 class TestWindowFocusAction(BaseWindowActionTestSetup):
     """Test suite for WindowFocusAction execution, validation, and invariants."""
 

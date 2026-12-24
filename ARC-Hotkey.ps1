@@ -9,6 +9,7 @@
 param(
     [string]$Hotkey = "CTRL+ALT+K",
     [switch]$Live,
+    [string]$Python,
     [string]$ShortcutPath = (Join-Path ([Environment]::GetFolderPath("Programs")) "ARC.lnk")
 )
 
@@ -16,14 +17,21 @@ $ErrorActionPreference = "Stop"
 
 $script = Join-Path $PSScriptRoot "arc.py"
 if (-not (Test-Path -LiteralPath $script)) { throw "arc.py was not found next to this script." }
-$python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+if (-not $Python) {
+    # The WindowsApps entry can be a placeholder that only opens the Microsoft Store.
+    $Python = Get-Command python.exe -All -CommandType Application -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -notlike "*\WindowsApps\*" } | Select-Object -First 1 -ExpandProperty Source
+}
+if (-not $Python -or -not (Test-Path -LiteralPath $Python)) {
+    throw 'Python was not found. Add -Python "C:\full\path\python.exe".'
+}
 
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($ShortcutPath)
-$shortcut.TargetPath = $python
+$shortcut.TargetPath = $Python
 $shortcut.Arguments = '"' + $script + '"' + $(if ($Live) { " --live" } else { "" })
 $shortcut.WorkingDirectory = $PSScriptRoot
 $shortcut.Hotkey = $Hotkey
 $shortcut.Description = "ARC - Action & Reasoning Core"
 $shortcut.Save()
 
-Write-Host "Created $ShortcutPath. Press $Hotkey to open ARC."
+Write-Host "Created $ShortcutPath. Press $Hotkey to open ARC with $Python."

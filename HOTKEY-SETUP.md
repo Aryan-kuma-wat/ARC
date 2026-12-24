@@ -12,6 +12,7 @@ It adds ARC to the Start menu with the shortcut **Ctrl+Alt+K**. Windows handles 
 |---|---|
 | Use other keys | Add `-Hotkey "CTRL+ALT+J"` |
 | Start with Gemini on | Add `-Live` (your commands are then sent to Google) |
+| Choose the Python to use | Add `-Python "C:\full\path\python.exe"` |
 | Move the ARC folder | Run the command again from the new place |
 | Remove it | Delete "ARC" from the Start menu |
 

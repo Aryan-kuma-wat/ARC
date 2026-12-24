@@ -194,6 +194,16 @@ class TestThroughTheEngine(unittest.TestCase):
         self.assertNotIn(DONE, report)
         self.assertNotIn(NOTHING, report)
 
+    def test_refusing_a_later_step_does_not_say_nothing_was_changed(self):
+        report = self.run_command("focus chrome then open it", self.YES, self.NO, windows=["chrome"])
+        self.assertEqual(len(self.world.dispatched), 1)
+        self.assertIn("Why: you did not approve this step.", report)
+        self.assertNotIn(NOTHING, report)
+
+    def test_later_step_is_described_by_the_later_plan(self):
+        report = self.run_command("focus chrome then open it", self.YES, self.YES, windows=["chrome"])
+        self.assertIn('2. Open app "Chrome"', report)
+
     def test_error_in_the_engine_warns_that_something_may_have_run(self):
         engine = mock.MagicMock()
         engine.get_trace_history.return_value = []
@@ -239,8 +249,20 @@ class TestChainReport(unittest.TestCase):
         close = PlanStep("Close window", (("Title", "Notes"),))
         trace = self.chain([("open notepad", S.SUCCESS, True), ("close it", S.SUCCESS, True)], S.SUCCESS)
         asked = approved(APP, later)
-        self.assertIn('2. Close window "Notes"', what_i_did([trace], asked + approved(close), ""))
-        self.assertIn('2. "close it"', what_i_did([trace], asked, ""))
+        self.assertIn('2. Close window "Notes"', what_i_did([trace], asked + [PermissionRequest("close it", (close,))], ""))
+        for other in ([], [PermissionRequest("open it", (close,))], [PermissionRequest("close it", (close, SITE))]):
+            with self.subTest(other=other):
+                self.assertIn('2. "close it"', what_i_did([trace], asked + other, ""))
+
+    def test_an_unusable_later_plan_does_not_shift_the_next_step(self):
+        later = PlanStep("Decided later: ARC will show the exact target", (("You typed", "x"),))
+        first, second = (PlanStep("Close window", (("Title", t),)) for t in ("A", "B"))
+        trace = self.chain([("open notepad", S.SUCCESS, True), ("close it", S.SUCCESS, True),
+                            ("focus it", S.SUCCESS, True)], S.SUCCESS)
+        report = what_i_did([trace], approved(APP, later, later) + [
+            PermissionRequest("close it", (first, first)), PermissionRequest("focus it", (second,))], "")
+        self.assertIn('2. "close it"', report)
+        self.assertIn('3. Close window "B"', report)
 
 
 class TestEntryPoint(unittest.TestCase):
