@@ -55,6 +55,18 @@ def is_valid_hwnd(hwnd: Any) -> bool:
     return isinstance(hwnd, int) and not isinstance(hwnd, bool) and hwnd > 0
 
 
+# A Store (UWP) app does not own its window. Windows draws it as an ApplicationFrameWindow owned by the shared
+# ApplicationFrameHost.exe, which can hold windows of several apps; the app's own part is a CoreWindow inside it.
+STORE_FRAME_CLASS = "ApplicationFrameWindow"
+STORE_CORE_CLASS = "Windows.UI.Core.CoreWindow"
+STORE_FRAME_HOST = "applicationframehost.exe"
+
+
+def is_store_frame(window: Any) -> bool:
+    """True for the desktop window of a Store app."""
+    return getattr(window, "class_name", None) == STORE_FRAME_CLASS
+
+
 def require_window_resolver(
     resolver: Optional[IWindowResolver], component_name: str = "Component"
 ) -> IWindowResolver:

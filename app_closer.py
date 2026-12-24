@@ -10,6 +10,7 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from close_authorization import dispatch_close_operation, verify_close_authorization
+from window_resolver import STORE_FRAME_HOST, IWindowResolver, is_store_frame
 
 
 class AppCloser:
@@ -79,7 +80,15 @@ class AppCloser:
         'crontab': 'crontab.exe',
     }
 
-    def __init__(self):
+    # Store apps in the map above. Windows may keep their process after the window has closed, so a running
+    # process does not mean that there is something to close.
+    STORE_APP_PROCESSES = frozenset({'calculatorapp.exe', 'systemsettings.exe'})
+
+    def __init__(self, window_resolver: Optional[IWindowResolver] = None):
+        # Finds and closes Store app windows; it must itself be allowed to close.
+        self.window_resolver = window_resolver
+        # What the last close_app() asked a Store app to close: {"process", "windows": [hwnd]}
+        self.last_store_app_close: Optional[Dict[str, object]] = None
         # Common app name to process name mappings
         self.process_name_map = dict(self.DEFAULT_PROCESS_NAME_MAP)
         
@@ -127,9 +136,14 @@ class AppCloser:
         Returns:
             Tuple of (success, message)
         """
+        self.last_store_app_close = None
         auth_err = self._check_close_authorization(app_name, stage="closer")
         if auth_err is not None:
             return False, auth_err
+
+        store_answer = self._close_store_app(app_name)
+        if store_answer is not None:
+            return store_answer
 
         # Try window-safe close first
         try:
@@ -142,6 +156,56 @@ class AppCloser:
             # Fall back to taskkill if pywin32 not available
             return self._close_app_taskkill(app_name)
     
+    def _close_store_app(self, app_name: str) -> Optional[Tuple[bool, str]]:
+        """
+        Close every window of a Store app, or return None if the app shows no Store app window.
+
+        Windows shows these apps in windows owned by the shared ApplicationFrameHost.exe, so the app's process owns
+        no window, and taskkill on it reports success and closes nothing. Each window that belongs to exactly this
+        app gets one WM_CLOSE, the same as its X button. No process is ended, no key is sent, and a frame whose app
+        cannot be identified is left alone. The check just before each request and the request are not atomic.
+        """
+        process_name = self._resolve_process_name(app_name)
+        if self.window_resolver is None or not process_name or process_name.lower() == STORE_FRAME_HOST:
+            return None
+        windows = self.window_resolver.enumerate_windows()
+
+        def belongs(window) -> bool:
+            name = self.window_resolver.get_process_name(window) if is_store_frame(window) else None
+            return name is not None and name.lower() == process_name.lower()
+
+        targets = [w for w in windows if belongs(w)]
+        if not targets:
+            own_window = any(w.is_visible and (self.window_resolver.get_process_name(w) or "").lower()
+                             == process_name.lower() for w in windows)
+            if process_name.lower() in self.STORE_APP_PROCESSES and not own_window \
+                    and self.is_process_running(process_name):
+                return False, f"{app_name.title()} has no open window that ARC can find. Nothing was closed."
+            return None
+
+        asked: List[int] = []
+
+        def request_close() -> None:
+            for target in targets:
+                live = self.window_resolver.get_window_by_hwnd(target.hwnd)
+                if live is None or live.pid != target.pid or not belongs(live):
+                    continue
+                if self.window_resolver.close_window(target.hwnd):
+                    asked.append(target.hwnd)
+
+        dispatched, message, _ = dispatch_close_operation(
+            action_name="AppClose",
+            target=app_name,
+            dispatch_fn=request_close,
+            verify_fn=verify_close_authorization,
+        )
+        if not dispatched:
+            return False, message
+        if not asked:
+            return False, f"Windows did not accept the request to close {app_name}."
+        self.last_store_app_close = {"process": process_name, "windows": asked}
+        return True, f"Asked {app_name} to close."
+
     def _close_app_window_safe(self, app_name: str) -> Tuple[bool, str]:
         """
         Close application using window-safe focus targeting with Windows API
