@@ -3,6 +3,8 @@ Drives the real ``python arc.py`` in a real Windows pseudo console (W10 Phase 1 
 
 ARC asks for approval only when stdin and stdout are a terminal, so a pipe cannot be used: this types the command,
 reads the plan ARC prints, and answers it, as the user does. Nothing in ARC is patched or replaced.
+
+Set ARC_LIVE_PROGRAM to the path of an installed ARC.exe to drive that instead of ``python arc.py``.
 """
 
 import os
@@ -32,18 +34,30 @@ class Reply:
     report: str   # everything printed after the last answer
 
 
+def installed_program_env(**extra):
+    """The environment of a computer without Python, API key or developer settings."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(("PYTHON", "ARC_", "GEMINI_")) and k.upper() not in ("ANTIGRAVITY_AGENT", "PATH")}
+    folders = os.environ.get("PATH", "").split(os.pathsep)
+    env["PATH"] = os.pathsep.join(f for f in folders if not os.path.isfile(os.path.join(f, "python.exe")))
+    return dict(env, **extra)
+
+
 class ArcTerminal:
     """One ARC session. Use as a context manager."""
 
-    def __init__(self, *args):
+    def __init__(self, *args, program=os.environ.get("ARC_LIVE_PROGRAM")):
         from winpty import PtyProcess
 
-        env = dict(os.environ, PYTHONIOENCODING="utf-8")
-        env.pop("ANTIGRAVITY_AGENT", None)
+        if program:
+            command, folder, env = [program], os.path.expanduser("~"), installed_program_env()
+        else:
+            command, folder = [sys.executable, os.path.join(REPO_ROOT, "arc.py")], REPO_ROOT
+            env = dict(os.environ, PYTHONIOENCODING="utf-8")
+            env.pop("ANTIGRAVITY_AGENT", None)
         self._raw, self._ended = "", False
         # Wide and tall, so that the console never wraps or scrolls a line that a test reads.
-        self._pty = PtyProcess.spawn([sys.executable, os.path.join(REPO_ROOT, "arc.py"), *args],
-                                     cwd=REPO_ROOT, env=env, dimensions=(500, 1000))
+        self._pty = PtyProcess.spawn([*command, *args], cwd=folder, env=env, dimensions=(500, 1000))
         threading.Thread(target=self._read, daemon=True).start()
 
     def __enter__(self):
