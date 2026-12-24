@@ -27,7 +27,9 @@ from actions import (
     WindowMinimizeAction,
     WindowMaximizeAction,
     WindowRestoreAction,
+    WindowCloseAction,
 )
+from permission import PermissionRequest, describe_action, render_request
 from window_resolver import (
     IWindowResolver,
     MockWindowResolver,
@@ -72,10 +74,10 @@ class BaseWindowActionTestSetup(unittest.TestCase):
 class TestHiddenHelperWindows(BaseWindowActionTestSetup):
     """M13.1 live finding: every real Notepad also owns hidden "Default IME" and "MSCTFIME UI" windows."""
 
-    def add(self, hwnd, title, visible, pid=10, minimized=False):
+    def add(self, hwnd, title, visible, pid=10, minimized=False, class_name="IME"):
         state = WindowDisplayState.MINIMIZED if minimized else WindowDisplayState.NORMAL
         self.resolver.add_window(WindowInfo(
-            hwnd=hwnd, pid=pid, title=title, class_name="IME", is_visible=visible, is_responsive=True,
+            hwnd=hwnd, pid=pid, title=title, class_name=class_name, is_visible=visible, is_responsive=True,
             display_state=state if visible else WindowDisplayState.HIDDEN, is_foreground=False,
             process_name="notepad.exe",
         ))
@@ -90,6 +92,30 @@ class TestHiddenHelperWindows(BaseWindowActionTestSetup):
         (valid, message), action = self.focus()
         self.assertTrue(valid, message)
         self.assertEqual(action.resolved_hwnd, 101)
+
+    def test_the_prompt_names_a_hidden_window_that_is_left_out(self):
+        """The hidden one may be the app's main window, closed to the tray, and the visible one only a popup."""
+        self.add(102, "Default IME", False)
+        self.add(103, "MSCTFIME UI", False, class_name="MSCTFIME UI")
+        self.add(106, " ", False, class_name="Notepad")
+        (valid, message), action = self.focus()
+        self.assertTrue(valid, message)
+        self.assertNotIn("idden", str(describe_action(action)))
+        self.add(107, "main - Notepad\x1b[2K" + "x" * 5000, False, class_name="Notepad")
+        for hwnd in range(108, 112):
+            self.add(hwnd, f"tray {hwnd} - Notepad", False, class_name="Notepad")
+        for action in (WindowFocusAction(target="notepad", window_resolver=self.resolver),
+                       WindowCloseAction(target="notepad", window_resolver=self.resolver)):
+            with self.subTest(action=action.name):
+                self.assertEqual(action.validate()[0], True)
+                self.assertEqual(action.resolved_hwnd, 101)
+                step = describe_action(action)
+                left_out = [v for k, v in step.details if k == "Hidden, not included"]
+                self.assertEqual([len(left_out), len(left_out[0])], [3, 80])
+                self.assertIn(("Also hidden", "2 more"), step.details)
+                shown = render_request(PermissionRequest("x", (step,)))
+                self.assertIn("main - Notepad\\u001b", shown)
+                self.assertNotIn("\x1b", shown)
 
     def test_second_visible_window_is_still_ambiguous(self):
         for minimized in (False, True):

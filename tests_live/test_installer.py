@@ -15,6 +15,7 @@ import sys
 import tempfile
 import types
 import unittest
+from functools import partial
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -265,8 +266,14 @@ class TestInstaller(unittest.TestCase):
             (Path(tmp) / "probe.spec").write_text(changed)
             subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--log-level=WARN", "probe.spec"],
                            cwd=tmp, check=True, timeout=300)
-            out = subprocess.run([str(Path(tmp) / "dist/probe/probe.exe")], capture_output=True, text=True, timeout=60)
+            run = partial(subprocess.run, [str(Path(tmp) / "dist/probe/probe.exe")], capture_output=True, text=True,
+                          timeout=60)
+            out = run()
+            # The user's own setting for other Tk programs: the window ignores it, and those programs still get it.
+            theirs = run(env=dict(os.environ, TCL_LIBRARY=tmp))
         self.assertEqual(out.stdout.splitlines(), ["dll folder [] []", "tk True", "dll folder [] []"], out.stderr)
+        self.assertEqual(theirs.stdout.splitlines(), ["dll folder [] ['TCL_LIBRARY']", "tk True",
+                                                      "dll folder [] ['TCL_LIBRARY']"], theirs.stderr)
 
 
 if __name__ == "__main__":

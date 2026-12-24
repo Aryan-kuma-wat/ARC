@@ -139,8 +139,12 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
 
     def test_started_programs_stay_out_of_arcs_terminal(self):
         """A program must not print into the terminal where ARC shows plans, or read the answer typed there."""
-        silent = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
         own_window = {"creationflags": getattr(subprocess, "CREATE_NEW_CONSOLE", 0)}
+        # The new console too: an unreadable header may belong to a console program.
+        silent = dict(own_window, **dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL))
+
+        if os.name == "nt":
+            self.assertNotEqual(own_window["creationflags"], 0)
 
         def program(subsystem):
             return b"MZ".ljust(0x3C, b"\0") + (0x80).to_bytes(4, "little") + bytes(0x40) + b"PE\0\0" + bytes(88) + \

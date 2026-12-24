@@ -495,17 +495,18 @@ class TestFlag(unittest.TestCase):
                 self.assertIn("--live or --local", out)
 
     def test_without_a_terminal_the_window_opens(self):
-        """pythonw.exe and ARC-Window.exe have no stdin. A command given as arguments still can't ask, so it can't run."""
+        """pythonw.exe and ARC-Window.exe have no stdin. A command given as an argument is refused."""
         with mock.patch("sys.stdin", None), mock.patch("sys.argv", ["arc.py"]), \
                 mock.patch("arc_window.show_window") as window:
             arc.main()
         window.assert_called_once()
         with mock.patch("sys.stdin", None), mock.patch("sys.argv", ["arc.py", "windows", "on"]), \
-                mock.patch("arc.WindowSetting.load", WindowSetting), \
-                mock.patch("arc_window.show_window") as window, contextlib.redirect_stdout(io.StringIO()) as out:
+                mock.patch("arc.Session") as session, mock.patch("arc_window.show_window") as window, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
             arc.main()
         window.assert_not_called()
-        self.assertIn("stay off", out.getvalue())
+        session.assert_not_called()
+        self.assertIn("doesn't run commands", out.getvalue())
 
     def test_without_a_terminal_a_problem_is_shown_in_a_box(self):
         box = mock.Mock()
