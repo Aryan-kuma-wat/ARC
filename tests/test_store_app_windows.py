@@ -21,6 +21,7 @@ from actions import AppCloseAction, WindowFocusAction
 from app_closer import AppCloser
 from arc_engine import ArcEngine
 from execution_engine import ExecutionEngine
+from executor import windows_program
 from models import ExecutionStatus, ExpectedState, ExpectedWindowState, Intent, Plan, WindowDisplayState, WindowInfo
 from observer import Observer
 from verifier import Verifier
@@ -83,7 +84,7 @@ class StoreAppCase(unittest.TestCase):
     def assert_no_other_way_was_used(self):
         self.assertEqual(self.keys.mock_calls, [])
         for call in self.run_program.call_args_list:
-            self.assertEqual(call.args[0][0], "tasklist", "only reading is allowed")
+            self.assertEqual(call.args[0][0], windows_program("tasklist.exe"), "only reading is allowed")
 
 
 class TestCloseStoreApp(StoreAppCase):

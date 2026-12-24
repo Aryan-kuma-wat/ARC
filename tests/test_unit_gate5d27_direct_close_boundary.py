@@ -33,6 +33,7 @@ from close_authorization import (
     verify_close_authorization,
 )
 from execution_engine import ExecutionEngine
+from executor import windows_program
 from models import (
     ActionSpec,
     ExecutionStatus,
@@ -275,7 +276,7 @@ class TestDirectCloseExecutionBoundary(BaseGate5D27TestCase):
                 )
                 self.assertEqual(res_tk.status, ExecutionStatus.SUCCESS)
                 spied_tk.assert_called_once_with(
-                    ["taskkill", "/IM", "notepad.exe"],
+                    [windows_program("taskkill.exe"), "/IM", "notepad.exe"],
                     capture_output=True,
                     text=True,
                     timeout=5,

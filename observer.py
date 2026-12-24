@@ -11,6 +11,7 @@ import math
 import time
 import subprocess
 from typing import Dict, Any, Optional, List, Tuple
+from executor import windows_program
 from file_access import FileAccessError, identity
 from models import ExpectedState, ExpectedWindowState, WindowDisplayState, WindowInfo
 from window_resolver import STORE_FRAME_HOST, IWindowResolver, WindowResolverError, is_store_frame, shows_app
@@ -75,7 +76,7 @@ class Observer:
                 proc_clean += '.exe'
             
             result = subprocess.run(
-                ['tasklist', '/FI', f'IMAGENAME eq {proc_clean}'],
+                [windows_program('tasklist.exe'), '/FI', f'IMAGENAME eq {proc_clean}'],
                 capture_output=True,
                 text=True,
                 timeout=TASKLIST_TIMEOUT_S,
@@ -153,7 +154,7 @@ class Observer:
         """Query running processes as [(pid, image_name_lower), ...] using tasklist CSV."""
         try:
             res = subprocess.run(
-                ["tasklist", "/FO", "CSV", "/NH"],
+                [windows_program("tasklist.exe"), "/FO", "CSV", "/NH"],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -278,7 +279,7 @@ class Observer:
         )
         try:
             res = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps_script],
+                [windows_program("powershell.exe"), "-NoProfile", "-Command", ps_script],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

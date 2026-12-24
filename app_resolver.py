@@ -19,6 +19,7 @@ from executor import (
     _is_unc_or_device_path,
     is_valid_uwp_app_id,
     validate_trusted_executable_path,
+    windows_program,
 )
 
 
@@ -249,9 +250,11 @@ class AppResolver:
         """
         if not self._enable_execution_alias or self._is_unsafe_query(app_name):
             return None
+        if any(ch in app_name for ch in "*?$"):  # "where" would take these as a pattern and list other programs
+            return None
         try:
             result = subprocess.run(
-                ["where", app_name],
+                [windows_program("where.exe"), app_name],
                 capture_output=True,
                 text=True,
                 timeout=2,
@@ -598,7 +601,7 @@ class AppResolver:
         try:
             # Force explicit UTF-8 decoding with replacement so malformed host bytes never crash _readerthread
             result = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps_command],
+                [windows_program("powershell.exe"), "-NoProfile", "-Command", ps_command],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

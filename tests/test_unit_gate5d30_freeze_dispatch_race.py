@@ -26,6 +26,7 @@ from close_authorization import (
     revoke_close_grant,
 )
 from execution_engine import ExecutionEngine
+from executor import windows_program
 from models import (
     ExecutionStatus,
     Intent,
@@ -594,7 +595,7 @@ class TestFallbackFreezeAndSingleUseIntegrity(BaseGate5D30TestCase):
                 res_b = eng_b.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer_b)))
 
             self.assertEqual(res_b.status, ExecutionStatus.SUCCESS)
-            self.assertEqual(subp_cmds_b, [["taskkill", "/IM", "notepad.exe"]])
+            self.assertEqual(subp_cmds_b, [[windows_program("taskkill.exe"), "/IM", "notepad.exe"]])
             c_after_b = get_grant_audit_counters()
             self.assertEqual(c_after_b["consumed"] - c_before_b["consumed"], 1)
             self.assertEqual(c_after_b["revoked"] - c_before_b["revoked"], 1)

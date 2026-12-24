@@ -11,6 +11,7 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from close_authorization import dispatch_close_operation, verify_close_authorization
+from executor import windows_program
 from window_resolver import EXPLORER, IWindowResolver, shows_app
 
 
@@ -209,7 +210,7 @@ class AppCloser:
                 action_name="AppClose",
                 target=app_name,
                 dispatch_fn=lambda: subprocess.run(
-                    ['taskkill', '/IM', process_name],
+                    [windows_program('taskkill.exe'), '/IM', process_name],
                     capture_output=True,
                     text=True,
                     timeout=5
@@ -247,7 +248,7 @@ class AppCloser:
         try:
             # Use tasklist to check if process exists
             result = subprocess.run(
-                ['tasklist', '/FI', f'IMAGENAME eq {process_name}'],
+                [windows_program('tasklist.exe'), '/FI', f'IMAGENAME eq {process_name}'],
                 capture_output=True,
                 text=True,
                 timeout=3

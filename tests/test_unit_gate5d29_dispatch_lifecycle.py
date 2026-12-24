@@ -34,6 +34,7 @@ from close_authorization import (
     verify_close_authorization,
 )
 from execution_engine import ExecutionEngine
+from executor import windows_program
 from models import (
     ActionSpec,
     ExecutionStatus,
@@ -219,7 +220,7 @@ class TestWindowCloseAndTaskkillLifecycle(BaseM5D29TestCase):
                  patch.object(closer, "is_process_running", side_effect=[True, False]):
                 res = eng.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer)))
                 self.assertEqual(res.status, ExecutionStatus.SUCCESS)
-            self.assertEqual([c.args[0] for c in spied_subp.call_args_list], [["taskkill", "/IM", "notepad.exe"]])
+            self.assertEqual([c.args[0] for c in spied_subp.call_args_list], [[windows_program("taskkill.exe"), "/IM", "notepad.exe"]])
             c_after = get_grant_audit_counters()
             self.assertEqual(c_after["issued"] - c_before["issued"], 1)
             self.assertEqual(c_after["consumed"] - c_before["consumed"], 1)
@@ -282,7 +283,7 @@ class TestWindowCloseAndTaskkillLifecycle(BaseM5D29TestCase):
                 self.assertEqual(res.status, ExecutionStatus.FAILED)
                 self.assertIn("timeout", res.error.lower())
 
-            self.assertEqual(subp_cmds, [["taskkill", "/IM", "notepad.exe"]])
+            self.assertEqual(subp_cmds, [[windows_program("taskkill.exe"), "/IM", "notepad.exe"]])
 
             # B. Unmapped app name fails safely without AttributeError on None.lower()
             with patch.object(closer, "is_process_running", return_value=True), \

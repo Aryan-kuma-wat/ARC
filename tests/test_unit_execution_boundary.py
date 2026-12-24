@@ -13,9 +13,13 @@ Tests:
 - Integration tests ensuring invalid files/URLs fail before execution and compound preflight blocks early
 """
 
+import ast
+import glob
+import ntpath
 import os
 import shutil
 import stat
+import subprocess
 import tempfile
 import types
 import unittest
@@ -23,9 +27,10 @@ from unittest.mock import patch, MagicMock
 
 from actions import FileOpenAction, WebOpenAction, SUPPORTED_FILE_EXTENSIONS
 from app_resolver import AppResolver
-from executor import Executor, outside_terminal, validate_trusted_executable_path
+from executor import _WINDOWS_PROGRAMS, Executor, outside_terminal, validate_trusted_executable_path, windows_program
 from arc_engine import ArcEngine
 from models import ExecutionStatus, FailureCategory, VerificationResult
+from observer import Observer
 
 
 class TestFileExecutionBoundary(unittest.TestCase):
@@ -161,7 +166,7 @@ class TestFileExecutionBoundary(unittest.TestCase):
         success, msg = executor.execute_file("C:\\Users\\test\\Documents")
         self.assertTrue(success)
         self.assertIn("Opened folder", msg)
-        mock_popen.assert_called_once_with(["explorer", "C:\\Users\\test\\Documents"], shell=False, **outside_terminal(""))
+        mock_popen.assert_called_once_with([windows_program("explorer.exe"), "C:\\Users\\test\\Documents"], shell=False, **outside_terminal(""))
 
 
 class TestWebExecutionBoundary(unittest.TestCase):
@@ -492,6 +497,73 @@ class TestExecutionBoundaryIntegration(unittest.TestCase):
         self.assertIn("Invalid URL scheme", res)
 
 
+class TestWindowsToolsFullPath(unittest.TestCase):
+    """
+    ARC starts tasklist, where, PowerShell and Explorer itself. By bare name, Windows would first look in the current
+    folder, so a file planted in Downloads could run as soon as ARC was started there.
+    """
+
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def test_every_tool_has_a_full_path_in_the_windows_folder(self):
+        for name in _WINDOWS_PROGRAMS:
+            with self.subTest(name=name):
+                path = windows_program(name)
+                self.assertTrue(ntpath.isabs(path))
+                self.assertEqual(ntpath.basename(path), name)
+                if os.name == "nt":
+                    self.assertTrue(os.path.isfile(path), path)
+
+    def test_the_folder_does_not_come_from_the_environment(self):
+        real = windows_program("tasklist.exe")
+        with patch.dict(os.environ, {"WINDIR": "D:\\planted", "SystemRoot": "D:\\planted"}):
+            self.assertEqual(windows_program("tasklist.exe"), real)
+
+    def test_any_other_name_is_refused(self):
+        for name in ("evil.exe", "tasklist", r"..\evil.exe", ""):
+            with self.subTest(name=name), self.assertRaises(KeyError):
+                windows_program(name)
+
+    def test_no_code_starts_a_program_by_bare_name(self):
+        """Reads the source, so that a new call cannot bring the problem back."""
+        checked = 0
+        for path in glob.glob(os.path.join(self.ROOT, "*.py")):
+            name = os.path.basename(path)
+            if name.startswith(("test_", "gate5", "verify_")):  # manual scripts, not part of ARC
+                continue
+            with open(path, encoding="utf-8") as fh:
+                tree = ast.parse(fh.read())
+            for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+                if ast.unparse(call.func) not in ("subprocess.run", "subprocess.Popen", "subprocess.call",
+                                                  "subprocess.check_output", "subprocess.check_call", "os.system"):
+                    continue
+                checked += 1
+                command = call.args[0]
+                self.assertIsInstance(command, ast.List, f"{name}:{call.lineno}")
+                self.assertNotIsInstance(command.elts[0], (ast.Constant, ast.JoinedStr), f"{name}:{call.lineno}")
+        self.assertGreaterEqual(checked, 9)
+
+    def test_a_name_that_where_would_take_as_a_pattern_is_not_looked_up(self):
+        with patch("app_resolver.subprocess.run") as run:
+            for name in ("note*", "n?tepad", "$path:notepad"):
+                with self.subTest(name=name):
+                    self.assertIsNone(AppResolver()._check_execution_alias(name))
+        run.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "needs Windows")
+    def test_a_program_planted_in_the_current_folder_does_not_run(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        shutil.copy(ntpath.join(ntpath.dirname(windows_program("tasklist.exe")), "whoami.exe"),
+                    os.path.join(folder, "tasklist.exe"))
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(folder)
+        planted = subprocess.run(["tasklist"], capture_output=True, text=True, timeout=30).stdout
+        self.assertEqual(len(planted.split()), 1, "a bare name must start the planted program, or this proves nothing")
+        self.assertIn(os.getpid(), [pid for pid, _name in Observer()._get_running_processes()])
+
+
 class TestReparsePointExecutionBoundary(unittest.TestCase):
     """M6.4 G2: Fail-closed reparse-point / AppExecLink checks in trusted path validation."""
 
@@ -638,7 +710,7 @@ class TestForgedResolverTrustRootsBackstop(unittest.TestCase):
                 result = ExecutionEngine().execute_plan(plan)
 
             launches = [c for c in mock_popen.call_args_list
-                        if c.args and c.args[0] and c.args[0][0] != "tasklist"]
+                        if c.args and c.args[0] and c.args[0][0] != windows_program("tasklist.exe")]
             self.assertEqual(launches, [], "step 1 must not launch when step 2 escapes the executor's roots")
             mock_startfile.assert_not_called()
             self.assertEqual(result.status, ExecutionStatus.FAILED)
@@ -706,7 +778,7 @@ class TestM69ExecutorRootsPhase1(unittest.TestCase):
         return path
 
     def _launches(self, mock_popen):
-        return [c for c in mock_popen.call_args_list if c.args and c.args[0] and c.args[0][0] != "tasklist"]
+        return [c for c in mock_popen.call_args_list if c.args and c.args[0] and c.args[0][0] != windows_program("tasklist.exe")]
 
     def test_engine_chain_with_widened_resolver_roots_runs_nothing(self):
         """Real AppResolver trusting two roots, real Executor trusting one: the natural-language chain
@@ -1122,7 +1194,7 @@ class TestShortcutLaunchesVerifiedTarget(unittest.TestCase):
             # subprocess is one shared module, so the observer's tasklist probe
             # also lands on this mock; count only launch calls.
             launches = [c for c in mock_popen.call_args_list
-                        if c.args and c.args[0] and c.args[0][0] != "tasklist"]
+                        if c.args and c.args[0] and c.args[0][0] != windows_program("tasklist.exe")]
             self.assertEqual(len(launches), 1, launches)
             self.assertEqual(launches[0].args, ([np_exe],))
             self.assertIs(launches[0].kwargs.get("shell"), False)
@@ -1155,7 +1227,7 @@ class TestUnknownAppShortcutLaunchesVerifiedTarget(unittest.TestCase):
              patch("observer.Observer._get_running_processes", return_value=[(4, "system")]):
             result = ExecutionEngine().execute_plan(plan)
         launches = [c for c in mock_popen.call_args_list
-                    if c.args and c.args[0] and c.args[0][0] != "tasklist"]
+                    if c.args and c.args[0] and c.args[0][0] != windows_program("tasklist.exe")]
         return result, acts, launches, mock_startfile
 
     def _touch(self, path):

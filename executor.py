@@ -3,6 +3,8 @@ Action Executor for ARC Desktop Chatbot
 Executes system actions (launch apps, open files, open websites)
 """
 
+import ctypes
+import ntpath
 import os
 import re
 import shutil
@@ -144,6 +146,33 @@ def get_default_trusted_executable_roots() -> Tuple[str, ...]:
             if canonical not in seen:
                 seen.append(canonical)
     return tuple(seen)
+
+
+# The Windows tools that ARC itself starts, and their folder inside the Windows folder.
+_WINDOWS_PROGRAMS = {
+    "explorer.exe": "",
+    "powershell.exe": r"System32\WindowsPowerShell\v1.0",
+    "taskkill.exe": "System32",
+    "tasklist.exe": "System32",
+    "where.exe": "System32",
+}
+
+
+def windows_program(name: str) -> str:
+    """
+    The full path of a Windows tool that ARC itself starts. Given a bare name, Windows looks in ARC's own folder and
+    in the current folder first, so a file planted there would run instead. The folder comes from Windows, not from an
+    environment variable. Raises KeyError for any other program, and OSError if Windows gives no folder.
+    """
+    folder = _WINDOWS_PROGRAMS[name]
+    windows = r"C:\Windows"  # only for tests on other systems
+    if os.name == "nt":
+        found = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetSystemWindowsDirectoryW(found, len(found))
+        if not 0 < length < len(found):
+            raise OSError("Windows did not say where its folder is.")
+        windows = found.value
+    return ntpath.join(windows, folder, name)
 
 
 def _is_unresolved_reparse_point(real_path: str) -> Tuple[bool, str]:
@@ -461,7 +490,7 @@ class Executor:
                     return False, "Failed to launch application: Invalid UWP application ID."
 
                 # Launch UWP app via Windows shell:AppsFolder without shell=True
-                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], shell=False, **outside_terminal(""))
+                subprocess.Popen([windows_program("explorer.exe"), f"shell:AppsFolder\\{app_id}"], shell=False, **outside_terminal(""))
                 return True, "Launched UWP application"
 
             if _is_unc_or_device_path(target) or _has_path_traversal(target) or _has_ntfs_ads(target):
@@ -558,7 +587,7 @@ class Executor:
             if os.path.isdir(file_path):
                 # For folders: use explorer.exe to bring window to foreground
                 # This ensures File Explorer opens visibly, not in background
-                subprocess.Popen(["explorer", file_path], shell=False, **outside_terminal(""))
+                subprocess.Popen([windows_program("explorer.exe"), file_path], shell=False, **outside_terminal(""))
                 return True, f"Opened folder"
 
             ext = os.path.splitext(file_path)[1].lower()
