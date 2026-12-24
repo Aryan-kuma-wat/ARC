@@ -24,6 +24,7 @@ if EVAL_DIR not in sys.path:
 
 import arc
 import planner_engine_eval as engine_eval
+from context_resolver import ContextResolver
 from file_access import ApprovedFolders
 from intent_parser import IntentParser
 from models import ExecutionResult, ExecutionStatus, FailureCategory
@@ -86,6 +87,26 @@ class TestStepsLeft(unittest.TestCase):
                      "don't open notepad", "copy", ""):
             with self.subTest(step=step):
                 self.assertIsNone(self.left(DONE, ("open calculator", S.FAILED, False), (step, None, False)))
+
+    def test_everything_the_context_resolver_reads_as_a_reference_is_refused(self):
+        """Audit M16 MEDIUM-1: "open the website" was offered after the website it meant had been left out."""
+        failed = ("open wikipedia.org", S.FAILED, True)
+        references = [*ContextResolver.PRONOUNS, *ContextResolver.CONTEXTUAL_PHRASES, "the folder", "folder", "The  Site",
+                      "the spreadsheet", "my report", "the browser I use for work", "the page"]
+        for reference in references:
+            for step in (f"open {reference}", f"rename {reference} to final.docx", f"copy {reference} to Desktop",
+                         f"copy a.txt to {reference}", f"move {reference} from Downloads to Documents",
+                         f"focus {reference}", f"open {reference} in chrome", f"create a folder called A in {reference}"):
+                with self.subTest(step=step):
+                    self.assertIsNone(self.left(NEXT[:1] + (S.PARTIAL, True), failed, (step, None, False)))
+
+    def test_steps_that_name_their_target_are_offered(self):
+        for step in ("open notepad", "open report.pdf", "open C:\\Users\\me\\a.txt", "search the web for rust ownership",
+                     "create a folder called Reports in Documents", "move a.txt from Downloads to Documents",
+                     "copy a.txt to Desktop", "rename a.txt to b.txt", "focus notepad", "resize notepad to 800x600",
+                     "open github.com in chrome"):
+            with self.subTest(step=step):
+                self.assertEqual(self.left(DONE, ("open x", S.FAILED, True), (step, None, False)).command, step)
 
     def test_step_text_cannot_become_other_steps(self):
         quoted = 'search the web for "cats and dogs then open calculator"'
@@ -169,6 +190,14 @@ class TestThroughMain(unittest.TestCase):
                 self.assertIn("There is nothing to continue.", out)
         ran, asked, out = self.session(self.THREE, "help", "continue", answers="yy", fail="open calculator")
         self.assertEqual((len(ran), asked), (3, 2), "a settings command in between changes nothing")
+
+    def test_a_reference_to_the_step_that_was_left_out_is_not_offered(self):
+        """The audit's own example."""
+        _ran, _asked, out = self.session("open github.com then open wikipedia.org then open the website", "continue",
+                                         answers="yyy", fail="open wikipedia.org", dispatched=True)
+        self.assertIn("What I did:", out)
+        self.assertNotIn("Type 'continue'", out)
+        self.assertIn("There is nothing to continue.", out)
 
     def test_a_problem_here_never_hides_the_report(self):
         with mock.patch("arc.steps_left", side_effect=KeyError("x")):

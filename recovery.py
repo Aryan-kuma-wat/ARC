@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Optional, Sequence, Tuple
 
 from chain_parser import ChainParser
+from context_resolver import ContextResolver
 from models import ExecutionStatus, ExecutionTrace, FailureCategory
 
 _GOALS = frozenset({
@@ -26,10 +27,13 @@ _GOALS = frozenset({
     "MOVE_FILE", "COPY_FILE", "RENAME_FILE", "FOCUS_WINDOW", "MINIMIZE_WINDOW", "MAXIMIZE_WINDOW", "RESTORE_WINDOW",
     "MOVE_WINDOW", "RESIZE_WINDOW",
 })
-# Words that can point back at something. They also occur in names, and then ARC just makes no offer.
+# Anything that can point back at an earlier step: every word and phrase that ContextResolver reads that way, anywhere
+# in the step, and more. They also occur in names, and then ARC just makes no offer.
 _POINTS_BACK = re.compile(
-    r"\b(?:it|its|this|that|these|those|them|they|one|ones|same|again|there|here|last|latest|previous|recent|recently|"
-    r"earlier|current|active|other|another|first|second|yesterday|today)\b", re.IGNORECASE)
+    r"\b(?:" + "|".join(re.escape(p) for p in ContextResolver.PRONOUNS + ContextResolver.CONTEXTUAL_PHRASES) + r"|"
+    r"the(?!\s+(?:web|internet)\b)|my|i|its|these|those|they|one|ones|same|again|there|here|last|latest|previous|"
+    r"previously|recent|recently|earlier|current|active|other|another|first|second|yesterday|today|doc|page|tool|"
+    r"folder(?!\s+(?:called|named)\b)|directory(?!\s+(?:called|named)\b))\b", re.IGNORECASE)
 _WENT_ON = (ExecutionStatus.SUCCESS, ExecutionStatus.PARTIAL)
 _NO_OFFER = (FailureCategory.PERMISSION_DENIED, FailureCategory.SAFETY_BLOCKED)
 
