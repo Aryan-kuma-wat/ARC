@@ -225,13 +225,18 @@ class TestAppsAndSites(WorkflowCase):
         self.assertTrue(_wait_until(lambda: any("resume" in w.title for w in windows()), 45), "no window shows it")
         self.assert_ends(lines, (DONE, PARTLY))
 
+    def new_browser_windows(self):
+        browsers = self.new("msedge.exe", "chrome.exe", "firefox.exe")
+        return [w for w in windows() if w.pid in browsers and w.hwnd not in self.windows_before]
+
     def assert_browser_got(self, address):
-        """Some process was started with exactly this address."""
+        """Some process was started with exactly this address, and a browser window is on screen."""
         self.addresses.add(address)
 
         def found():
             return any(address in line.replace('"', " ").split() for _, line in command_lines())
         self.assertTrue(_wait_until(found, 20), f"no browser was given {address}")
+        self.assertTrue(_wait_until(lambda: self.new_browser_windows(), 45), "no browser window is on screen")
 
     def test_wf5_open_a_website(self):
         lines = self.run_goal("Open github.com", "Open website")

@@ -87,6 +87,8 @@ def run(rounds, shard, out):
                 log.write(json.dumps(row) + "\n")
                 log.flush()
                 print(f"\n[measure] {'good' if row['good'] else 'FAILED'} {name} {row['steps']}", flush=True)
+                if not row["good"]:
+                    print(json.dumps(row, indent=2), flush=True)
 
 
 def summarize(rows, expected=None):
