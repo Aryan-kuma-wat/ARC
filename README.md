@@ -4,8 +4,14 @@ ARC turns typed commands into actions on a Windows desktop, then checks whether 
 
 ```
 > open notepad
-> youtube
-> trace
+Command: "open notepad"
+ARC will do this:
+  1. Open app
+       App: "notepad"
+       Program: "C:\Windows\System32\notepad.exe"
+Run this plan? [y/N] y
+What I did:
+  1. Open app "notepad": done, and ARC checked that it worked.
 ```
 
 **Status:** in active development, Windows only and not production-ready. [`AGENTS.md`](AGENTS.md) describes the security model and its limits.
@@ -27,9 +33,9 @@ Many assistants report success as soon as a command is sent. ARC is built around
 - Search the web with DuckDuckGo, Google or Bing
 - Create folders, and copy, move or rename files, only inside folders you approved. ARC never deletes or replaces a file
 - Run several steps from one command
-- Show what the last command planned, ran and verified, with `trace`
+- Tell you in plain language what it did after each command, and show the technical details with `trace`
 
-The engine also has actions to focus, minimize, maximize, restore, move, resize and close windows. These need explicit authorization.
+The engine also has actions to focus, minimize, maximize, restore, move, resize and close windows. These need explicit authorization, and the command line does not enable them yet.
 
 ## How it works
 
@@ -58,6 +64,7 @@ Common commands are parsed by fixed rules. With `--live`, requests the rules can
 | `web_resolver.py`, `web_command_parser.py`, `saved_sites.py` | Website addresses, web searches and saved sites |
 | `file_access.py`, `file_actions.py` | Approved folders and file changes |
 | `observer.py`, `verifier.py` | Confirm what happened |
+| `activity_report.py`, `trace_report.py` | Plain "What I did" report and technical trace |
 
 ## Run it
 
@@ -70,7 +77,7 @@ pip install -r requirements.txt
 python arc.py
 ```
 
-Run one command and print its trace:
+Type `help` inside ARC for examples. Run one command and print its trace:
 
 ```bash
 python arc.py --trace open notepad
