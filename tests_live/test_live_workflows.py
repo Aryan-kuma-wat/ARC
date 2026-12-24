@@ -285,6 +285,9 @@ class TestWindows(WorkflowCase):
                 self.assert_ends(self.run_exact_open("Open Settings"), DONE)
                 self.assertTrue(_wait_until(lambda: self.store_window("Settings"), 30), "Settings must open")
                 settings = self.store_window("Settings")
+                # Until the app has drawn its part, the frame shows a splash screen and ARC refuses it as unknown.
+                self.assertTrue(_wait_until(lambda: user32.FindWindowExW(settings, None, "Windows.UI.Core.CoreWindow",
+                                                                         None), 30), "Settings must be shown")
                 self.assertEqual(owner(settings), owner(other), "both windows must have the same owner")
                 from windows_resolver import WindowsApiResolver
                 shown = [(w.hwnd, w.process_name, WindowsApiResolver()._frame_app_id(w.hwnd)) for w in windows()
