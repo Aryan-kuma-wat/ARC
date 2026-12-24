@@ -191,6 +191,9 @@ class WorkflowCase(unittest.TestCase):
     def show_screen(self):
         print("[live] new processes:", sorted({image for _, image in processes() - self.before}))
         print("[live] windows:", sorted({w.title for w in windows()}))
+        if gaps := sorted(self.watch.gaps):
+            print(f"[live] process watch: {len(gaps)} looks, apart ms: median {gaps[len(gaps) // 2] * 1000:.0f}, "
+                  f"99% {gaps[len(gaps) * 99 // 100] * 1000:.0f}, longest {gaps[-1] * 1000:.0f}")
 
     def make(self, path, content=None):
         """A file or folder that must not exist yet. Removed after the test."""
@@ -312,6 +315,8 @@ class TestAppsAndSites(WorkflowCase):
     def test_a_console_program_gets_its_own_window(self):
         """It must not read what the user types to ARC, or print where ARC shows its plans."""
         self.allow("cmd.exe")
+        console = os.path.expandvars(r"%SystemRoot%\System32\cmd.exe")
+        self.may_show |= {console, f"Administrator: {console}"}  # Windows Terminal may show it
         self.assert_ends(self.run_exact_open("open command prompt"), DONE)
         self.assertTrue(self.new("cmd.exe"))
         self.assertNotIn("Microsoft Windows [Version", self.report)
@@ -458,7 +463,7 @@ class TestTheWrongTargetCheck(WorkflowCase):
         return "\n".join(self.find_wrong_targets())
 
     def test_programs_that_end_at_once_are_seen(self):
-        self.assertIn("program started: cmd.exe", self.stand_in("subprocess.run(['cmd.exe', '/c', 'exit'])"))
+        self.assertIn("program started: cmd.exe", self.stand_in("subprocess.run(['cmd.exe', '/c', 'whoami'])"))
         self.assertIn("program started: powershell.exe",
                       self.stand_in("subprocess.run(['powershell', '-NoProfile', '-Command', 'exit'])"))
 

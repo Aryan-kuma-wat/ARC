@@ -1,8 +1,8 @@
 """
 Notices every program that starts during a live test, also one that ends again at once, and who started it.
 
-It asks Windows directly for the list of processes about 50 times a second. A process that lives for less than about
-20 ms can be missed. A process whose starter was missed cannot be traced back to ARC; its windows are still checked.
+It asks Windows directly for the list of processes again and again. A program that ends between two looks is missed;
+the live tests print how far apart the looks were. A process whose starter was missed cannot be traced back to ARC; its windows are still checked.
 """
 
 import os
@@ -100,6 +100,7 @@ class ProcessWatch:
     def __init__(self):
         self.log = ProcessLog(before={pid: image.lower() for pid, _, image in _snapshot()})
         self._lock, self._stop, self.problem = threading.Lock(), threading.Event(), None
+        self.gaps = []  # seconds between two looks
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
@@ -109,9 +110,13 @@ class ProcessWatch:
 
     def _run(self):
         try:
+            last = time.perf_counter()
             while not self._stop.is_set():
                 self.look()
-                time.sleep(0.01)
+                time.sleep(0.001)
+                now = time.perf_counter()
+                self.gaps.append(now - last)
+                last = now
         except Exception as exc:  # reported by the test: a watch that stopped has seen nothing
             self.problem = repr(exc)
 
