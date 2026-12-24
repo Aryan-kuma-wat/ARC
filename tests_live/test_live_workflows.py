@@ -31,7 +31,7 @@ HOME = Path.home()
 DOCUMENTS, DOWNLOADS = HOME / "Documents", HOME / "Downloads"
 # Everything a workflow may start. Only processes that appear during a test are ended after it.
 IMAGES = ("notepad.exe", "win32calc.exe", "calc.exe", "calculatorapp.exe", "msedge.exe", "chrome.exe", "firefox.exe",
-          "code.exe")
+          "code.exe", "cmd.exe")
 CALCULATORS = ("win32calc.exe", "calculatorapp.exe")
 
 MINIMAL_PDF = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
@@ -180,6 +180,14 @@ class TestAppsAndSites(WorkflowCase):
         self.assertTrue(_wait_until(lambda: any(w.title in ("ARC", "ARC - File Explorer") for w in windows()), 30),
                         "no File Explorer window shows the ARC folder")
         self.assert_ends(lines, DONE, PARTLY, (DONE, PARTLY))
+        self.assertNotIn("[main ", self.report, "VS Code must not print into ARC's terminal")
+
+    def test_a_console_program_gets_its_own_window(self):
+        """It must not read what the user types to ARC, or print where ARC shows its plans."""
+        self.assert_ends(self.run_goal("open command prompt", "Open app"), DONE)
+        self.assertTrue(self.new("cmd.exe"))
+        self.assertNotIn("Microsoft Windows [Version", self.report)
+        self.assertIn("Approved folders:", self.arc.command("folders").report)
 
     def test_wf7_when_vs_code_is_already_open(self):
         """

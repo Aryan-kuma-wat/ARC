@@ -7,6 +7,7 @@ All tests are offline/mocked and make zero live desktop or registry mutations.
 import ast
 import inspect
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -15,7 +16,7 @@ from action_registry import ActionRegistry
 from actions import AppLaunchAction, FileOpenAction, WebOpenAction
 from app_resolver import AppResolver
 from arc_engine import ArcEngine
-from executor import Executor
+from executor import Executor, outside_terminal
 from file_resolver import FileResolver
 from models import Intent
 from planner import Planner
@@ -46,7 +47,7 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
             ok, msg = executor.execute_app(exe_path)
 
             self.assertTrue(ok, msg)
-            mock_popen.assert_called_once_with([exe_path], shell=False)
+            mock_popen.assert_called_once_with([exe_path], shell=False, **outside_terminal(""))
 
     @patch("executor.subprocess.Popen")
     def test_execute_app_unicode_exe_path_uses_shell_false_list(self, mock_popen):
@@ -60,7 +61,7 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
             ok, msg = executor.execute_app(exe_path)
 
             self.assertTrue(ok, msg)
-            mock_popen.assert_called_once_with([exe_path], shell=False)
+            mock_popen.assert_called_once_with([exe_path], shell=False, **outside_terminal(""))
 
     @patch("executor.subprocess.Popen")
     def test_execute_app_uwp_uses_explorer_argv_shell_false(self, mock_popen):
@@ -70,7 +71,7 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
         self.assertTrue(ok, msg)
         mock_popen.assert_called_once_with(
             ["explorer.exe", r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"],
-            shell=False,
+            shell=False, **outside_terminal(""),
         )
 
     @patch("executor.subprocess.Popen")
@@ -81,7 +82,7 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
 
         self.assertTrue(ok, msg)
         mock_which.assert_called_once_with("notepad")
-        mock_popen.assert_called_once_with([r"C:\Windows\System32\notepad.exe"], shell=False)
+        mock_popen.assert_called_once_with([r"C:\Windows\System32\notepad.exe"], shell=False, **outside_terminal(""))
 
     def test_execute_app_missing_executable_fails_cleanly_without_mock(self):
         executor = Executor()
@@ -105,7 +106,7 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
 
             self.assertFalse(ok)
             self.assertIn("Access denied", msg)
-            mock_popen.assert_called_once_with([tool_path], shell=False)
+            mock_popen.assert_called_once_with([tool_path], shell=False, **outside_terminal(""))
 
     @patch("executor.subprocess.Popen")
     def test_execute_app_rejects_batch_scripts_without_shell_fallback(self, mock_popen):
@@ -134,7 +135,30 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
             # Trusted resolved/qualified path with metacharacters is passed as literal argv with shell=False
             ok, _ = executor.execute_app(trusted_cmd)
             self.assertFalse(ok)
-            mock_popen.assert_called_once_with([trusted_cmd], shell=False)
+            mock_popen.assert_called_once_with([trusted_cmd], shell=False, **outside_terminal(""))
+
+    def test_started_programs_stay_out_of_arcs_terminal(self):
+        """A program must not print into the terminal where ARC shows plans, or read the answer typed there."""
+        silent = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+        own_window = {"creationflags": getattr(subprocess, "CREATE_NEW_CONSOLE", 0)}
+
+        def program(subsystem):
+            return b"MZ".ljust(0x3C, b"\0") + (0x80).to_bytes(4, "little") + bytes(0x40) + b"PE\0\0" + bytes(88) + \
+                bytes([subsystem, 0]) + bytes(64)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "app.exe")
+            for content, expected in ((program(3), own_window), (program(2), silent), (b"MZ", silent), (b"", silent),
+                                      (b"\xff" * 200, silent)):
+                with self.subTest(content=content[-70:-60]):
+                    with open(path, "wb") as fh:
+                        fh.write(content)
+                    self.assertEqual(outside_terminal(path), expected)
+            self.assertEqual(outside_terminal(os.path.join(tmp, "missing.exe")), silent)
+        if os.name == "nt":
+            system = os.path.join(os.environ["SystemRoot"], "System32")
+            self.assertEqual(outside_terminal(os.path.join(system, "cmd.exe")), own_window)
+            self.assertEqual(outside_terminal(os.path.join(system, "notepad.exe")), silent)
 
 
 class TestFileResolverPortabilityAndAmbiguity(unittest.TestCase):

@@ -9,7 +9,7 @@ import shutil
 import stat
 import subprocess
 import urllib.parse
-from typing import Tuple, Set, Optional, Sequence, List
+from typing import Any, Dict, Tuple, Set, Optional, Sequence, List
 
 from models import ExecutableIdentity, compute_executable_identity
 
@@ -376,6 +376,30 @@ def validate_trusted_executable_path(
     return False, "", f"Executable path escapes trusted roots: '{real_path}'."
 
 
+def _is_console_program(path: str) -> bool:
+    """True if the header of a Windows program says that it runs in a console window (PE subsystem 3)."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0x3C)
+            start = int.from_bytes(fh.read(4), "little")
+            fh.seek(start)
+            header = fh.read(94)
+    except (OSError, ValueError, OverflowError):
+        return False
+    return header[:4] == b"PE\0\0" and header[92:94] == b"\x03\x00"
+
+
+def outside_terminal(path: str) -> Dict[str, Any]:
+    """
+    Popen options that keep a started program out of ARC's own terminal. ARC shows plans and reads answers there, so
+    a program that prints into it could hide or imitate a plan, and one that reads from it could take the answer.
+    A console program gets its own window; any other program gets no input or output.
+    """
+    if _is_console_program(path):
+        return {"creationflags": getattr(subprocess, "CREATE_NEW_CONSOLE", 0)}
+    return dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+
+
 class Executor:
     """Execute system actions"""
 
@@ -431,7 +455,7 @@ class Executor:
                     return False, "Failed to launch application: Invalid UWP application ID."
 
                 # Launch UWP app via Windows shell:AppsFolder without shell=True
-                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], shell=False)
+                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], shell=False, **outside_terminal(""))
                 return True, "Launched UWP application"
 
             if _is_unc_or_device_path(target) or _has_path_traversal(target) or _has_ntfs_ads(target):
@@ -488,7 +512,7 @@ class Executor:
                 return True, "Launched application"
 
             # Direct executable launching (preserves spaces & Unicode via argv list)
-            proc = subprocess.Popen([launch_target], shell=False)
+            proc = subprocess.Popen([launch_target], shell=False, **outside_terminal(launch_target))
             # M8.2: PID of the process ARC itself started (direct launches only; None for shortcuts, UWP and
             # URL handoffs). Best-effort evidence for binding "close it": same-process code can change it.
             pid = getattr(proc, "pid", None)
@@ -528,7 +552,7 @@ class Executor:
             if os.path.isdir(file_path):
                 # For folders: use explorer.exe to bring window to foreground
                 # This ensures File Explorer opens visibly, not in background
-                subprocess.Popen(["explorer", file_path], shell=False)
+                subprocess.Popen(["explorer", file_path], shell=False, **outside_terminal(""))
                 return True, f"Opened folder"
 
             ext = os.path.splitext(file_path)[1].lower()
@@ -610,7 +634,7 @@ class Executor:
 
             # Use --new-window flag to force browser to open URL directly
             # Pass argument list with shell=False (default) to prevent shell execution
-            subprocess.Popen([launch_browser, "--new-window", url_clean])
+            subprocess.Popen([launch_browser, "--new-window", url_clean], **outside_terminal(""))
             return True, f"Opened in browser"
         except Exception as e:
             return False, f"Failed to open website: {str(e)}"
