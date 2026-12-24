@@ -347,7 +347,7 @@ class Verifier:
 
     @staticmethod
     def _verify_app_close(expected_state: ExpectedState, seen: Dict[str, Any]) -> VerificationResult:
-        """SUCCESS only when the desktop was read and shows no window of the app."""
+        """SUCCESS only when no window of the app is left and, for an ordinary app, its program has ended."""
         if seen.get("telemetry_available") is not True:
             status, details = ExecutionStatus.NOT_VERIFIED, "The windows on the desktop could not be read."
         elif seen["open"]:
@@ -356,6 +356,11 @@ class Verifier:
         elif seen["hidden"]:
             status, details = ExecutionStatus.NOT_VERIFIED, (
                 "The app may still have a window that is not on this screen, for example in the tray or on another desktop.")
+        elif seen.get("running") is not False:
+            running = "is still running" if seen["running"] else "may still be running, which could not be checked"
+            return VerificationResult(verified=True, status=ExecutionStatus.PARTIAL, category=None,
+                                      details=f"Every window of the app is closed, but its program {running}.",
+                                      matched_conditions=["No window of the app is open"])
         else:
             return VerificationResult(verified=True, status=ExecutionStatus.SUCCESS, details=expected_state.description,
                                       matched_conditions=["No window of the app is open"])

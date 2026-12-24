@@ -14,7 +14,7 @@ from typing import Dict, Any, Optional, List, Tuple
 from executor import windows_program
 from file_access import FileAccessError, identity
 from models import ExpectedState, ExpectedWindowState, WindowDisplayState, WindowInfo
-from window_resolver import STORE_FRAME_HOST, IWindowResolver, WindowResolverError, is_store_frame, shows_app
+from window_resolver import EXPLORER, STORE_FRAME_HOST, IWindowResolver, WindowResolverError, is_store_frame, shows_app
 
 
 # tasklist can take several seconds while an app is starting. Giving up early loses the evidence, and a step that
@@ -980,8 +980,10 @@ class Observer:
         Which windows of an app are left after a close request: ``open`` on the screen, and ``hidden`` ones that were
         asked or are a Store app's frame. Hidden alone is not closed: the app may have gone to the tray, or the user
         may have switched desktop while the app asks about unsaved work. Other hidden windows are the app's helpers.
+        ``running``: the program still runs without a window, or None if that is unknown. Not looked up for Store apps,
+        which Windows keeps for a while, and for File Explorer, which is also the taskbar.
         """
-        seen: Dict[str, Any] = {"telemetry_available": False, "open": [], "hidden": []}
+        seen: Dict[str, Any] = {"telemetry_available": False, "open": [], "hidden": [], "running": False}
         if not close or self.window_resolver is None:
             return seen
         asked = close["windows"]
@@ -999,8 +1001,11 @@ class Observer:
                 shows_app(w, names[w.hwnd], close["process"]) and (w.is_visible or w.hwnd in asked or is_store_frame(w))
             ) or (w.hwnd in asked and w.is_visible and names[w.hwnd].lower() in ("", STORE_FRAME_HOST))]
             seen = {"telemetry_available": True, "open": [w.hwnd for w in left if w.is_visible],
-                    "hidden": [w.hwnd for w in left if not w.is_visible]}
-            if not (seen["open"] or seen["hidden"]) or time.monotonic() >= deadline:
+                    "hidden": [w.hwnd for w in left if not w.is_visible], "running": False}
+            if not left and not close.get("store") and close["process"].lower() != EXPLORER:
+                processes = self._get_running_processes()
+                seen["running"] = any(name == close["process"].lower() for _pid, name in processes) if processes else None
+            if not left and seen["running"] is False or time.monotonic() >= deadline:
                 return seen
             time.sleep(0.1)
 
