@@ -240,6 +240,8 @@ class Verifier:
         if action_kind == "web_open":
             return self._verify_web_open(expected_state, observation_data, action_name, matched_conditions, unmatched_conditions)
 
+        if action_kind == "store_app_close":
+            return self._verify_store_app_close(expected_state, observation_data.get("store_app_close") or {})
         if action_kind == "file_change":
             return self._verify_file_change(expected_state.file_change or {}, observation_data.get("file_change") or {},
                                             action_name)
@@ -342,6 +344,23 @@ class Verifier:
             matched_conditions=matched_conditions,
             unmatched_conditions=[]
         )
+
+    @staticmethod
+    def _verify_store_app_close(expected_state: ExpectedState, seen: Dict[str, Any]) -> VerificationResult:
+        """SUCCESS only when the desktop was read and shows no window of the app."""
+        if seen.get("telemetry_available") is not True:
+            status, details = ExecutionStatus.NOT_VERIFIED, "The windows on the desktop could not be read."
+        elif seen["open"]:
+            status, details = ExecutionStatus.FAILED, (
+                "A window of the app is still open. It may be waiting for an answer, such as saving your work.")
+        elif seen["hidden"]:
+            status, details = ExecutionStatus.NOT_VERIFIED, (
+                "The app may still have a window that is not on this screen, for example on another desktop.")
+        else:
+            return VerificationResult(verified=True, status=ExecutionStatus.SUCCESS, details=expected_state.description,
+                                      matched_conditions=["No window of the app is open"])
+        return VerificationResult(verified=False, status=status, category=FailureCategory.VERIFICATION_FAILED,
+                                  details=details, unmatched_conditions=[details])
 
     @staticmethod
     def _verify_file_change(change: Dict[str, Any], seen: Dict[str, Any], action_name: str) -> VerificationResult:
