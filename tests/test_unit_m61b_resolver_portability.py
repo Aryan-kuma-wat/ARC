@@ -166,6 +166,26 @@ class TestFileResolverPortabilityAndAmbiguity(unittest.TestCase):
             self.assertEqual(matches[0][0], target_in_home)
             self.assertTrue(matches[0][1])
 
+    def test_documents_kept_in_onedrive(self):
+        """Windows decides where Documents is. A leftover folder of that name in the home folder is not it."""
+        with tempfile.TemporaryDirectory() as tmp_home:
+            real, old = os.path.join(tmp_home, "OneDrive", "Documents"), os.path.join(tmp_home, "Documents")
+            for folder in (real, old):
+                os.makedirs(folder)
+                with open(os.path.join(folder, "resume.pdf"), "w", encoding="utf-8") as fh:
+                    fh.write("x")
+            wanted = os.path.join(real, "resume.pdf")
+            with patch("file_resolver.user_folders", return_value={"Documents": real}), \
+                    patch("file_resolver.Path.home", return_value=tmp_home):
+                resolver = FileResolver()
+            self.assertEqual(resolver.resolve("documents"), real)
+            for ref in ("Documents/resume.pdf", "~/Documents/resume.pdf", "documents\\resume.pdf"):
+                with self.subTest(ref=ref):
+                    self.assertEqual(resolver.resolve(ref), wanted)
+            for ref in ("Documents/missing.pdf", "Documents//etc/passwd", "Documents/C:\\Windows\\win.ini"):
+                with self.subTest(ref=ref):
+                    self.assertIsNone(resolver.resolve(ref))
+
     def test_file_resolver_skips_filesystem_root_injection(self):
         drive_root = os.path.abspath(os.sep)
         with tempfile.TemporaryDirectory() as tmp_home:
@@ -467,12 +487,10 @@ class TestCommonDirectoryReferences(unittest.TestCase):
                 self.assertEqual(self._command(command), [])
 
     def test_engine_opens_the_file_named_in_a_folder_never_the_folder(self):
-        """M10.1. The parser lower-cases commands, so on a case-sensitive disk (Linux) nothing is found."""
-        ignores_case = os.path.exists(os.path.join(self.home, "documents", "resume.pdf"))
-        expected = [os.path.realpath(self.resume)] if ignores_case else []
+        """M10.1. The parser lower-cases commands; the folder name is still recognised."""
         for command in ("Open my resume.pdf in Documents", "open the resume.pdf file from my Documents folder"):
             with self.subTest(command=command):
-                self.assertEqual(self._command(command), expected)
+                self.assertEqual(self._command(command), [os.path.realpath(self.resume)])
 
     def test_open_x_in_app_does_not_launch_the_app_without_the_file(self):
         self.assertIsNotNone(AppResolver(trusted_roots=(self.home,), app_index={"word": self.word}, uwp_index={},

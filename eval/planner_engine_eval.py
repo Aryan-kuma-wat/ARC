@@ -178,7 +178,9 @@ class EngineWorld:
 
     _LAUNCHED_HWND, _LAUNCHED_PID = 9001, 90001
 
-    def __init__(self, case: core.Case, transport: ReasoningTransport, root: Path):
+    def __init__(self, case: core.Case, transport: ReasoningTransport, root: Path,
+                 engine_options: Optional[Dict[str, Any]] = None):
+        """``engine_options`` replaces the ArcEngine arguments below, to test another configuration (arc.py's)."""
         self.home, app_dir = root / "home", root / "apps"
         for rel in FIXTURE_FILES:
             path = self.home / rel
@@ -193,10 +195,7 @@ class EngineWorld:
             self.windows.add_window(_window(entry.lstrip("*"), entry.startswith("*")))
 
         registry = ActionRegistry()
-        self.engine = arc_engine.ArcEngine(
-            reasoner=GeminiReasoner(transport=transport, action_registry=registry),
-            executor=_NoDispatchExecutor(trusted_roots=[str(app_dir)]),
-            app_closer=_NoDispatchCloser(),
+        options: Dict[str, Any] = dict(
             window_resolver=self.windows,
             allow_focus=True, allow_minimize=True, allow_maximize=True, allow_restore=True,
             allow_close=True, allow_move=True, allow_resize=True,
@@ -204,6 +203,13 @@ class EngineWorld:
             approved_folders=file_access.ApprovedFolders(
                 [os.path.realpath(self.home / name) for name in ("Documents", "Downloads")], protected=[str(app_dir)]
             ),
+        ) if engine_options is None else engine_options
+        self.windows = options.get("window_resolver", self.windows)
+        self.engine = arc_engine.ArcEngine(
+            reasoner=GeminiReasoner(transport=transport, action_registry=registry),
+            executor=_NoDispatchExecutor(trusted_roots=[str(app_dir)]),
+            app_closer=_NoDispatchCloser(),
+            **options,
         )
         engine = self.engine
         engine.app_resolver = engine.planner.app_resolver = _FixtureAppResolver(app_dir)

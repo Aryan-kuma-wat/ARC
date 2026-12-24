@@ -24,7 +24,7 @@ import stat
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 IS_WINDOWS = os.name == "nt"
 MAX_REF_CHARS = 1000
@@ -428,13 +428,23 @@ def copy_no_replace(source: str, destination: str) -> None:
         raise
 
 
+_USER_FOLDERS = {
+    "Documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7", "Downloads": "374DE290-123F-4565-9164-39C4925E467B",
+    "Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "Pictures": "33E28130-4E1E-4676-835A-98395C3BC3BB",
+    "Videos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC", "Music": "4BD8D571-6D19-48D3-BE97-422220080E43",
+}
+
+
+def user_folders() -> Dict[str, str]:
+    """Documents, Downloads and so on, where Windows really keeps them (OneDrive can move them)."""
+    return {name: (_known_folder(guid) if IS_WINDOWS else None) or str(Path.home() / name)
+            for name, guid in _USER_FOLDERS.items()}
+
+
 def default_folder_suggestions() -> List[str]:
-    """Documents, Downloads and Desktop, where Windows really keeps them (OneDrive can move them)."""
-    names = {"Documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7", "Downloads": "374DE290-123F-4565-9164-39C4925E467B",
-             "Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"}
-    if not IS_WINDOWS:
-        return [str(Path.home() / name) for name in names]
-    return [_known_folder(guid) or str(Path.home() / name) for name, guid in names.items()]
+    """The folders offered on the first start."""
+    folders = user_folders()
+    return [folders[name] for name in ("Documents", "Downloads", "Desktop")]
 
 
 def _known_folder(guid: str) -> Optional[str]:
