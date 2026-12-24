@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from action_registry import ActionRegistry
-from actions import FileOpenAction, WebOpenAction
+from actions import AppLaunchAction, FileOpenAction, WebOpenAction
 from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from executor import Executor
@@ -407,6 +407,39 @@ class TestWebResolverPortabilityAndUrls(unittest.TestCase):
                 valid, msg = action.validate()
                 self.assertFalse(valid)
                 self.assertIn("Could not resolve destination", msg)
+
+
+class TestDesktopAppsListedWithStoreApps(unittest.TestCase):
+    """W10: Get-StartApps also lists desktop apps, by an id that does not say which program starts."""
+
+    def resolver(self, tmp, apps, ids):
+        index = {}
+        for name, image in apps.items():
+            index[name] = os.path.join(os.path.realpath(tmp), image)
+            open(index[name], "w").close()
+        return AppResolver(trusted_roots=(tmp,), app_index=index, uwp_index=ids, enable_execution_alias=False), index
+
+    def test_known_app_resolves_to_its_program(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            resolver, index = self.resolver(tmp, {"visual studio code": "Code.exe"},
+                                            {"visual studio code": "Microsoft.VisualStudioCode"})
+            for name in ("vs code", "vscode", "Visual Studio Code"):
+                with self.subTest(name=name):
+                    self.assertEqual(resolver.resolve(name), index["visual studio code"])
+                    action = AppLaunchAction(name, app_resolver=resolver, executor=Executor(trusted_roots=(tmp,)))
+                    self.assertTrue(action.validate()[0], action.validate()[1])
+
+    def test_known_app_without_a_program_is_still_refused(self):
+        resolver, _index = self.resolver("", {}, {"visual studio code": "Microsoft.VisualStudioCode"})
+        self.assertIsNone(resolver.resolve("vs code"))
+
+    def test_store_apps_and_unknown_apps_are_unchanged(self):
+        ids = {"spotify": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "some tool": "Vendor.SomeTool"}
+        with tempfile.TemporaryDirectory() as tmp:
+            resolver, _index = self.resolver(tmp, {"spotify": "Spotify.exe", "some tool": "Update.exe"}, ids)
+            for name, app_id in ids.items():
+                with self.subTest(name=name):
+                    self.assertEqual(resolver.resolve(name), f"uwp:{app_id}")
 
 
 class TestCommonDirectoryReferences(unittest.TestCase):
