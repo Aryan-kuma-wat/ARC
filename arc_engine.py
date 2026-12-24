@@ -14,7 +14,7 @@ from typing import Optional, Tuple, List, Dict, Any
 from intent_parser import IntentParser
 from app_resolver import AppResolver
 from file_access import ApprovedFolders
-from file_command_parser import FILE_GOALS
+from file_command_parser import FILE_GOALS, without_place_comma
 from web_command_parser import SEARCH_GOALS
 from file_resolver import FileResolver
 from saved_sites import SavedSites
@@ -641,7 +641,7 @@ class ArcEngine:
             self.app_resolver, self.file_resolver, self.web_resolver,
             is_negated=self._is_negated_command,
             is_malformed=lambda text: self._is_malformed_command(text)[0],
-        ).normalize(command)
+        ).normalize(without_place_comma(command))
 
     def _process_command_impl(self, command: str) -> str:
         """

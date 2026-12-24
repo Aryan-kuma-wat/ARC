@@ -1,7 +1,8 @@
 """
 ARC file command grammar - Milestone M11
 
-Reads "create a folder called X in Y", "move X from Y to Z", "copy X to Z" and "rename X to Y" into an Intent.
+Reads "create a folder called X in Y", "move X from Y to Z", "copy X to Z" and "rename X to Y" into an Intent, and
+since M9.2.2 "in Y, create a folder called X" and "X should be called Y".
 Names keep the letter case the user typed. Anything that does not fit returns None, so the rest of IntentParser
 handles it as before. Text that could be read two ways is taken literally: file_access then fails to find it,
 rather than ARC guessing. Double quotes always mean "exactly this name".
@@ -10,6 +11,7 @@ rather than ARC guessing. Double quotes always mean "exactly this name".
 import re
 from typing import Dict, Optional
 
+from chain_parser import ChainParser
 from models import Intent
 
 FILE_GOALS = frozenset({"CREATE_FOLDER", "MOVE_FILE", "COPY_FILE", "RENAME_FILE"})
@@ -28,12 +30,28 @@ _CREATE = (
     _pattern(rf"(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?P<name>{_TEXT})\s+(?:folder|directory)"
              rf"\s+{_IN}\s+(?P<place>{_TEXT})"),
 )
+# Used with match(): whatever follows it is read by _CREATE_HERE.
+_PLACE_FIRST = _pattern(rf"(?:in|inside|under|within)\s+(?P<place>\"[^\",]+\"|[^\",]+?)(?P<comma>\s*,)?"
+                        rf"(?=\s+(?:please\s+)?(?:create|make|add)\s)")
+_CREATE_HERE = (
+    _pattern(rf"(?:create|make|add)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\s+(?:called|named)\s+(?P<name>{_TEXT})"),
+    _pattern(rf"(?:create|make|add)\s+(?:a\s+)?(?:new\s+)?"
+             rf"(?P<name>(?!(?:a|an|the|new|another)\b){_TEXT})\s+(?:folder|directory)"),
+)
+# A second place or a trailing courtesy is not part of a name the user would want.
+_NOT_JUST_A_NAME = re.compile(
+    r".*\s(?:in|inside|under|within|on)\s.*|"
+    r".*\s(?:please|thanks|thank\s+you|for\s+me|now|instead)", re.IGNORECASE)
 _MOVE_OR_COPY = _pattern(rf"(?P<verb>move|copy)\s+(?P<item>{_TEXT})(?:\s+(?:from|in)\s+(?P<place>{_TEXT}))?"
                          rf"\s+(?:to|into)\s+(?P<to>{_TEXT})")
 _PUT = _pattern(rf"(?P<verb>put)\s+(?P<item>{_TEXT})(?:\s+from\s+(?P<place>{_TEXT}))?"
                 rf"\s+(?:into|in)\s+(?P<to>{_TEXT})")
 _RENAME = _pattern(rf"(?:rename|change\s+the\s+name\s+of)\s+(?P<item>{_TEXT})(?:\s+(?:from|in)\s+(?P<place>{_TEXT}))?"
                    rf"\s+(?:to|as)\s+(?P<name>{_TEXT})")
+
+_SHOULD_BE_CALLED = _pattern(
+    rf"(?P<item>{_TEXT})(?:\s+(?:from|in)\s+(?P<place>{_TEXT}))?\s+(?:should|must|needs\s+to|has\s+to)\s+be\s+"
+    rf"(?:called|named|renamed(?:\s+to)?)\s+(?P<name>\"[^\"]+\"|[^\"\s]+|[^\"]+\.\w{{1,10}})")
 
 _ITEM_NOUN = re.compile(r"(?:the\s+)?(?:file|folder)\s+(?:(?:called|named)\s+)?(.+)", re.IGNORECASE)
 _FOLDER_IN = re.compile(rf"the\s+(.+?)\s+folder\s+{_IN}\s+(.+)", re.IGNORECASE)
@@ -80,6 +98,35 @@ def _names_a_file(item: str, place: Optional[str]) -> bool:
                 or re.search(r"[\\/]|\.\w{1,10}$", item))
 
 
+def without_place_comma(command: str) -> str:
+    """
+    "in Documents, create a folder called X" without its comma, which joins a place to one step. The checks that
+    refuse commas between steps then stay as strict as they are. Any other command is returned unchanged.
+    """
+    m = _PLACE_FIRST.match(command.strip()) if isinstance(command, str) else None
+    if not m or not m["comma"] or ChainParser.is_chained_command(command) or not parse_file_command(command):
+        return command
+    text = command.strip()
+    return text[:m.start("comma")] + text[m.end("comma"):]
+
+
+def _create_here(text: str) -> Optional[str]:
+    """The folder path in "in Y, create a folder called X"."""
+    m = _PLACE_FIRST.match(text)
+    if not m:
+        return None
+    for pattern in _CREATE_HERE:
+        rest = pattern.fullmatch(text[m.end():].strip())
+        if rest:
+            name = rest["name"].strip()
+            if _is_quoted(name):
+                name = name[1:-1]
+            elif _NOT_JUST_A_NAME.fullmatch(name):
+                return None
+            return f"{_place(m['place'])}/{name}"
+    return None
+
+
 def parse_file_command(command: str) -> Optional[Intent]:
     text = command.strip().rstrip(".,;!? \t")
 
@@ -94,6 +141,10 @@ def parse_file_command(command: str) -> Optional[Intent]:
             path = f"{_place(m['place'])}/{name}" if m["place"] else name
             return intent("CREATE_FOLDER", {"path": path}, "folder_create")
 
+    path = _create_here(text)
+    if path:
+        return intent("CREATE_FOLDER", {"path": path}, "folder_create")
+
     m = _MOVE_OR_COPY.fullmatch(text) or _PUT.fullmatch(text)
     if m:
         item, place = m["item"].strip(), m["place"]
@@ -105,6 +156,10 @@ def parse_file_command(command: str) -> Optional[Intent]:
         return intent("MOVE_FILE", entities, "file_move")
 
     m = _RENAME.fullmatch(text)
+    if not m and not command.strip().endswith("?"):  # "should a.txt be called b.txt?" is a question, not a request
+        m = _SHOULD_BE_CALLED.fullmatch(text)
+        if m and not _names_a_file(m["item"].strip(), m["place"]):
+            return None
     if m:
         name = m["name"].strip()
         return intent("RENAME_FILE", {"source": _joined(m["place"], m["item"]),

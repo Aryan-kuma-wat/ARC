@@ -15,6 +15,10 @@ change is the one the user approved, inside a folder the user approved, it does 
 | "copy report.docx from Downloads to Documents" | `FileCopy(source, destination_folder)` | copy to a new temporary name, then a rename that cannot replace anything |
 | "rename notes.txt to notes-2026.txt" | `FileRename(source, new_name)` | same as move, in the same folder |
 
+Since M9.2.2 also "in Documents, create a folder called Reports" and "notes.txt should be called notes-2026.txt". The
+comma after the place is dropped before the comma checks, which stay as strict as they were. A second place, a question
+or trailing words ("... instead") are not understood, so nothing runs.
+
 Files and folders can be moved and renamed. Only single files can be copied. Move and copy take an existing folder as
 the destination and keep the name, so "move a to b" never has two readings.
 
