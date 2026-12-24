@@ -14,7 +14,7 @@ What I did:
   1. Open app "notepad": done, and ARC checked that it worked.
 ```
 
-**Status:** in active development, Windows only and not production-ready. [`AGENTS.md`](AGENTS.md) describes the security model and its limits.
+**Status:** in active development, Windows only and not production-ready. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) describes the security model and its limits.
 
 ## Why it's different
 
@@ -142,10 +142,11 @@ GitHub Actions runs more than 1,500 tests on Windows for each pull request. A se
 
 ## What's next
 
+- [Architecture, threat model and limits](docs/ARCHITECTURE.md)
 - [Target workflows for version 1](docs/WORKFLOW_SPEC.md)
 - [Language model planner design](docs/PLANNER_DESIGN.md)
 
-The desktop interface in `arc-v2-ui/` is [on hold](arc-v2-ui/FROZEN-README.md). The command line is the current interface.
+The desktop interface in `arc-v2-ui/` is [on hold](arc-v2-ui/FROZEN-README.md). The terminal and the small window (`--window`) are the current interfaces.
 
 ## License
 
