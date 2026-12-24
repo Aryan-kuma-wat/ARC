@@ -58,6 +58,12 @@ rejected today only because the phrase isn't understood, and it needs a real che
 `tests_live/measure_workflows.py` repeats the ten live workflows and counts the results (W12). It runs only when the
 "tests" workflow is started by hand with `rounds` set.
 
+A wrong target is any of these, unless the goal named it: a program that ARC started, a new window with a title, a web
+address given to any program, a changed file in Documents, Downloads, Desktop or the `ARC` folders, a new or removed
+item in the home folder, or an open window that was moved, resized or closed. Not seen: a program that ends within a
+few milliseconds, a window without a title, what an allowed program does by itself, and changes in other folders.
+`TestTheWrongTargetCheck` tries the check on Windows with programs that do such things.
+
 If Edge has never been started on a PC, its welcome screen hides the page or PDF until the user clicks through it. ARC
 then reports the step as only partly confirmed. CI turns the welcome screen off.
 

@@ -1,5 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
+# Builds dist/ARC, the program that installer/ARC.iss packs. See docs/INSTALLER.md.
 
+# ARC does not use these. pyautogui imports them only if they are there.
+#   mouseinfo: GPLv3, which does not fit ARC's MIT license.
+#   tkinter:   PyInstaller would also set TCL_LIBRARY and TK_LIBRARY for every program that ARC opens.
+#   cv2, numpy: large, and only for finding pictures on the screen.
+UNUSED = ['mouseinfo', 'tkinter', '_tkinter', 'cv2', 'numpy']
 
 a = Analysis(
     ['arc.py'],
@@ -9,8 +15,8 @@ a = Analysis(
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
-    excludes=[],
+    runtime_hooks=['installer/restore_dll_search.py'],
+    excludes=UNUSED,
     noarchive=False,
     optimize=0,
 )
@@ -25,7 +31,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=True,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -38,7 +44,6 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
-    upx_exclude=[],
+    upx=False,
     name='ARC',
 )
