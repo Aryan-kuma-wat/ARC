@@ -2,7 +2,7 @@
 
 `ARC-Setup-<version>.exe` installs ARC for the current Windows user. It needs 64-bit Windows 10 or later. It needs neither Python nor administrator rights.
 
-The installed program is `arc.py` and its modules, packed with PyInstaller. It shows the same plan and asks the same `Run this plan? [y/N]` question.
+The installed program is `arc.py` and its modules, packed with PyInstaller. It asks `Run this plan? [y/N]` in the same cases as `arc.py`.
 
 | | |
 |---|---|

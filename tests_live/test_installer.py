@@ -12,7 +12,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 import types
 import unittest
 from pathlib import Path
@@ -147,17 +146,27 @@ class TestInstaller(unittest.TestCase):
         self.assertIn("GEMINI_API_KEY environment variable is missing", run([str(APP / "ARC.exe")], *goal)[1])
         self.assertRegex(run([str(APP / "ARC.exe")], *goal, GEMINI_API_KEY="not-a-real-key")[1], r"HTTP (error|status) 40\d")
 
-    def test_yes_opens_and_no_does_not(self):
+    def test_asks_before_a_change_and_opens_an_exact_app_without_asking(self):
+        """The permission rules of permission.py hold in the installed program."""
+        folder = Path.home() / "Documents" / "ARC installer test"
+        self.assertFalse(folder.exists())
+        self.addCleanup(lambda: folder.exists() and folder.rmdir())
+        goal = "Create a folder called ARC installer test in Documents"
         with ArcTerminal(program=str(APP / "ARC.exe")) as arc:
             arc.start()
+            refused = arc.command(goal, answer="n")
+            self.assertEqual(len(refused.plans), 1)
+            self.assertIn("you did not approve the plan", refused.report)
+            self.assertFalse(folder.exists())
+            self.assertEqual(len(arc.command(goal, answer="y").plans), 1)
+            self.assertTrue(folder.is_dir())
+
             before = _notepad_pids()
             self.addCleanup(lambda: [subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
                                      for pid in _notepad_pids() - before])
-            refused = arc.command("open notepad", answer="n")
-            self.assertEqual(len(refused.plans), 1)
-            time.sleep(2)
-            self.assertEqual(_notepad_pids(), before)
-            self.assertEqual(len(arc.command("open notepad", answer="y").plans), 1)
+            opened = arc.command("open notepad", answer="n")
+            self.assertEqual(opened.plans, [])
+            self.assertIn('Open app: "notepad"', opened.report)
             self.assertTrue(_wait_until(lambda: _notepad_pids() - before, 15))
 
     def test_an_open_arc_is_never_replaced_or_removed(self):

@@ -111,22 +111,6 @@ jobs:
           $program = "$env:LOCALAPPDATA\Programs\ARC\ARC.exe"
           if (-not (Test-Path $program)) { exit 1 }
           "ARC_LIVE_PROGRAM=$program" >> $env:GITHUB_ENV
-      # Edge's first start on a new machine can take minutes to show a window. The live lane above never meets that,
-      # because an earlier test there opens Edge. Open a PDF once without ARC, and log how long it took.
-      - name: Let Edge finish its first start
-        shell: pwsh
-        run: |
-          $pdf = "$env:RUNNER_TEMP\first-start.pdf"
-          python -c "import sys; from tests_live.test_live_workflows import MINIMAL_PDF; open(sys.argv[1], 'wb').write(MINIMAL_PDF)" $pdf
-          $clock = [Diagnostics.Stopwatch]::StartNew()
-          Start-Process $pdf
-          do {
-            Start-Sleep -Seconds 1
-            $shown = Get-Process msedge -ErrorAction SilentlyContinue | Where-Object MainWindowTitle
-          } until ($shown -or $clock.Elapsed.TotalSeconds -gt 240)
-          "Seconds until the first window: $([int]$clock.Elapsed.TotalSeconds). Title: $($shown.MainWindowTitle)"
-          Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          exit 0
       - name: Run the target workflows in the installed program
         env:
           ARC_LIVE_DESKTOP_TESTS: "1"
