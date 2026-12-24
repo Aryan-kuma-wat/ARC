@@ -44,7 +44,7 @@ graph LR
     A[Command] --> B[Parse intent]
     B --> C[Plan]
     C --> D[Validate every step]
-    D --> P[You approve the plan]
+    D --> P[You approve the plan, unless it is one app or site you named exactly]
     P --> E[Recheck target and act]
     E --> F[Observe]
     F --> G[Verified result]
@@ -59,7 +59,7 @@ Common commands are parsed by fixed rules. With `--live`, requests the rules can
 | `intent_parser.py`, `chain_parser.py` | Turn text into intents |
 | `gemini_reasoner.py` | Optional language model proposals |
 | `planner.py`, `plan_validator.py` | Build and check the plan |
-| `permission.py` | Shows the validated plan and asks for approval |
+| `permission.py` | Shows the validated plan and asks for approval, except for one app or website named exactly |
 | `execution_engine.py` | Validates, rechecks and runs each step |
 | `web_resolver.py`, `web_command_parser.py`, `saved_sites.py` | Website addresses, web searches and saved sites |
 | `file_access.py`, `file_actions.py` | Approved folders and file changes |
@@ -122,4 +122,4 @@ The desktop interface in `arc-v2-ui/` is [on hold](arc-v2-ui/FROZEN-README.md). 
 
 ## License
 
-MIT
+[MIT](LICENSE)

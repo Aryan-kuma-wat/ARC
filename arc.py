@@ -38,7 +38,8 @@ HELP = """Type what you want, for example:
   search the web for rust ownership
   create a folder called Reports in Documents
   move report.docx from Downloads to Documents
-ARC shows you the exact plan first. Nothing runs unless you answer y.
+One well-known app, Store app or website that you name exactly opens at once. For everything else ARC shows you the
+exact plan first, and nothing runs unless you answer y.
 
 Other commands:
   trace        technical details of the last command ('trace json' to export them)
@@ -126,7 +127,7 @@ def handle_folders_command(command, approved, approver):
 
 
 SITES_HELP = (
-    "Say 'open <name>' to open one. ARC still shows the address and asks first.\n"
+    "Say 'open <name>' to open one. It opens at once, and ARC shows the address.\n"
     "  sites add <name> <address>\n"
     "  sites remove <name>"
 )
@@ -264,7 +265,7 @@ def main():
     trace_json = "--trace-json" in raw_args
     cmd_args = [arg for arg in raw_args if arg not in ("--live", "--trace", "--trace-json")]
 
-    approver = ConsoleApprover()
+    approver = ConsoleApprover(open_without_asking=True)
     memory = ApprovalMemory(approver)
     approved_folders = ApprovedFolders.load()
     saved_sites, window_setting = SavedSites.load(), WindowSetting.load()

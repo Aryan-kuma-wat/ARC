@@ -206,6 +206,16 @@ class WorkflowCase(unittest.TestCase):
         self.plan, self.report = reply.plans[0], reply.report
         return lines
 
+    def run_exact_open(self, goal):
+        """Type one exact app or website. ARC must open it without a question. Returns the report's step lines."""
+        reply = self.arc.command(goal, answer="n")
+        self.assertEqual(reply.plans, [], "an exact open must not be asked about")
+        self.assertIn("What I did:", reply.report)
+        lines = [line for line in reply.report.splitlines() if line.startswith("  1. ")]
+        self.assertEqual(len(lines), 1, reply.report)
+        self.report = reply.report
+        return lines
+
     def assert_ends(self, lines, *outcomes):
         for line, allowed in zip(lines, outcomes, strict=True):
             self.assertTrue(line.endswith(allowed), f"{line!r} should end with {allowed!r}\n{self.report}")
@@ -239,8 +249,8 @@ class TestAppsAndSites(WorkflowCase):
         self.assertTrue(_wait_until(lambda: self.new_browser_windows(), 45), "no browser window is on screen")
 
     def test_wf5_open_a_website(self):
-        lines = self.run_goal("Open github.com", "Open website")
-        self.assertIn('Site: "github.com"', self.plan)
+        lines = self.run_exact_open("Open github.com")
+        self.assertIn('Open website: "github.com", "https://github.com"', self.report)
         self.assert_browser_got("https://github.com")
         self.assert_ends(lines, PARTLY)
 
@@ -265,7 +275,7 @@ class TestAppsAndSites(WorkflowCase):
 
     def test_a_console_program_gets_its_own_window(self):
         """It must not read what the user types to ARC, or print where ARC shows its plans."""
-        self.assert_ends(self.run_goal("open command prompt", "Open app"), DONE)
+        self.assert_ends(self.run_exact_open("open command prompt"), DONE)
         self.assertTrue(self.new("cmd.exe"))
         self.assertNotIn("Microsoft Windows [Version", self.report)
         self.assertIn("Approved folders:", self.arc.command("folders").report)
@@ -276,7 +286,7 @@ class TestAppsAndSites(WorkflowCase):
         spec says such a step stops the chain. Whichever happens, the report must match what was really opened.
         """
         self.make(HOME / "ARC")
-        self.run_goal("open vs code", "Open app")
+        self.run_exact_open("open vs code")
         time.sleep(5)
         lines = self.run_goal("Start my work setup: open VS Code, open github.com and the ARC folder",
                               "Open app", "Open website", "Open folder")

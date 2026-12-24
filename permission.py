@@ -13,11 +13,18 @@ Design rules:
     zero-width and look-alike blank characters escaped, so it cannot add, hide or reorder plan lines. Text
     too long to show in full is refused, never shortened.
 
+One exception, chosen by the owner on 2026-12-24: arc.py's approver does not ask about one app or website that the
+user named exactly ("open notepad", "open github.com"). ``is_exact_open`` decides, by comparing the typed words with
+the validated action. When it is not sure, ARC asks. Only the question is skipped: every check still runs, someone
+must still be at a terminal, and the real program or address is printed before it opens.
+
 Limits: this is a prompt, not isolation. Code running in the same Python process can call the engine with its
-own approver. A file's contents can change after approval; ARC binds the path, not the contents.
+own approver. A file's contents can change after approval; ARC binds the path, not the contents. ARC cannot tell a
+pasted line from a typed one, so pasting "open <address>" and a line break opens that address without a question.
 """
 
 import os
+import re
 import sys
 import unicodedata
 import urllib.parse
@@ -64,6 +71,7 @@ class PlanStep:
 class PermissionRequest:
     command: str
     steps: Tuple[PlanStep, ...]
+    exact_open: bool = False  # set only by ExecutionEngine, see is_exact_open
 
 
 # ---- text safety ---------------------------------------------------------------------------------------
@@ -207,6 +215,48 @@ def describe_ask_again_step(command: str) -> PlanStep:
                     (("You typed", command),))
 
 
+# ---- the one thing that needs no question ---------------------------------------------------------------
+
+_APP_VERBS = ("open", "launch", "start", "run")
+_SITE_VERBS = ("open", "go to", "goto", "visit")
+_TYPED_OPEN = re.compile(r"(?P<verb>open|launch|start|run|go to|goto|visit) (?P<target>.+?)[.!]?", re.IGNORECASE)
+
+
+def typed_open(typed: Any) -> Optional[Tuple[str, str]]:
+    """
+    (verb, target) when the whole typed line is an open verb and a name, else None. Characters outside ASCII are
+    not accepted, because look-alike letters can name another site.
+    """
+    if not isinstance(typed, str) or not (typed.isascii() and typed.isprintable()):
+        return None
+    match = _TYPED_OPEN.fullmatch(" ".join(typed.split()))
+    return (match["verb"].lower(), match["target"]) if match else None
+
+
+def is_exact_open(typed: Any, actions: Sequence[Any]) -> bool:
+    """
+    True only if ``typed``, the line exactly as the user entered it, names the app or website that the single
+    validated action opens. The caller must make sure that ARC's own parser, not a model, produced the action.
+    """
+    request = typed_open(typed)
+    if request is None or len(actions) != 1:
+        return False
+    verb, target = request
+    action = actions[0]
+    if type(action) is AppLaunchAction:
+        return (verb in _APP_VERBS and target.lower() == action.parameters["app_name"].strip().lower()
+                and action.app_resolver.resolves_exactly(target) is True)
+    if type(action) is WebOpenAction and verb in _SITE_VERBS:
+        browser = action.parameters["browser_name"]
+        if browser:
+            ending = f" in {browser}".lower()
+            if not target.lower().endswith(ending) or action.app_resolver.resolves_exactly(browser) is not True:
+                return False
+            target = target[:-len(ending)]
+        return bool(action.url) and action.web_resolver.exact_address(target) == action.url
+    return False
+
+
 def render_request(request: PermissionRequest) -> str:
     count = len(request.steps)
     lines = [f"Command: {show_text(request.command)}",
@@ -260,17 +310,26 @@ def _discard_typeahead() -> None:
 
 
 class ConsoleApprover(PlanApprover):
-    """Shows the plan in the terminal and waits for y or yes. Enter, anything else, Ctrl+C or EOF denies."""
+    """
+    Shows the plan in the terminal and waits for y or yes. Enter, anything else, Ctrl+C or EOF denies.
+    With ``open_without_asking``, an exact open is announced instead of asked.
+    """
 
     def __init__(self, input_fn: Optional[Callable[[str], str]] = None,
-                 discard_typeahead: Callable[[], None] = _discard_typeahead):
+                 discard_typeahead: Callable[[], None] = _discard_typeahead, open_without_asking: bool = False):
         self._input = input_fn or input
+        self._open_without_asking = open_without_asking is True
         self._discard_typeahead = discard_typeahead
 
     def decide(self, request: PermissionRequest) -> ApprovalDecision:
         if not (_is_terminal(sys.stdin) and _is_terminal(sys.stdout)):
             return ApprovalDecision.NO_USER
-        print("\n" + render_request(request))
+        shown = render_request(request)  # raises if the plan cannot be shown in full
+        if self._open_without_asking and request.exact_open is True and len(request.steps) == 1:
+            step = request.steps[0]
+            print(f"{step.title}: " + ", ".join(show_text(value) for _label, value in step.details))
+            return ApprovalDecision.APPROVED
+        print("\n" + shown)
         try:
             self._discard_typeahead()
             answer = self._input("Run this plan? [y/N] ")
