@@ -111,6 +111,12 @@ jobs:
           $program = "$env:LOCALAPPDATA\Programs\ARC\ARC.exe"
           if (-not (Test-Path $program)) { exit 1 }
           "ARC_LIVE_PROGRAM=$program" >> $env:GITHUB_ENV
+      # The first time Edge starts for a user, it shows a welcome screen and keeps the page hidden behind it until
+      # someone clicks through. Nobody can here.
+      - name: Let Edge show pages on its first start
+        shell: pwsh
+        run: |
+          reg add HKLM\SOFTWARE\Policies\Microsoft\Edge /v HideFirstRunExperience /t REG_DWORD /d 1 /f
       - name: Run the target workflows in the installed program
         env:
           ARC_LIVE_DESKTOP_TESTS: "1"
