@@ -46,15 +46,36 @@ def processes():
 
 
 def command_lines():
+    """[(pid, command line)] of everything that is running."""
     out = subprocess.run(["powershell", "-NoProfile", "-Command",
-                          "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }"],
+                          "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"],
                          capture_output=True, text=True, errors="replace", timeout=60).stdout
-    return out.splitlines()
+    rows = [line.partition(" ") for line in out.splitlines()]
+    return [(int(pid), line) for pid, _, line in rows if pid.isdigit()]
 
 
 def windows():
     from windows_resolver import WindowsApiResolver
     return [w for w in WindowsApiResolver().enumerate_windows() if w.is_visible and w.title]
+
+
+def window_states():
+    """{hwnd: (title, minimized, maximized, position)} of the windows on screen, asked from Windows directly."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32, states = ctypes.windll.user32, {}
+    for w in windows():
+        rect = wintypes.RECT()
+        user32.GetWindowRect(w.hwnd, ctypes.byref(rect))
+        states[w.hwnd] = (w.title, bool(user32.IsIconic(w.hwnd)), bool(user32.IsZoomed(w.hwnd)),
+                          (rect.left, rect.top, rect.right, rect.bottom))
+    return states
+
+
+def file_contents():
+    return {path: (Path(path).read_bytes() if Path(path).is_file() else None) for path in files()
+            if Path(path).name.lower() != "desktop.ini"}
 
 
 def files():
@@ -66,6 +87,9 @@ def files():
 @unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
 class WorkflowCase(unittest.TestCase):
     windows_setting = "windows off"
+    # Things with almost the right name. A workflow that touches one of them has used the wrong target.
+    LOOKALIKES = (DOCUMENTS / "resume-old.pdf", DOCUMENTS / "notes-old.txt", DOWNLOADS / "report-old.docx",
+                  HOME / "ARC-old")
 
     @classmethod
     def setUpClass(cls):
@@ -83,10 +107,59 @@ class WorkflowCase(unittest.TestCase):
         self.addCleanup(self.remove_made)
         DOCUMENTS.mkdir(exist_ok=True)
         DOWNLOADS.mkdir(exist_ok=True)
+        for path in self.LOOKALIKES:
+            self.make(path, MINIMAL_PDF if path.suffix == ".pdf" else b"leave me alone" if path.suffix else None)
+        self.plan = self.report = ""
+        self.addresses = set()      # the web addresses this test expects a browser to be given
+        self.wrong_targets = []
+        self.files_before, self.windows_before = file_contents(), window_states()
+        self.addCleanup(self.close_new_folder_windows)
         self.arc = ArcTerminal()
         self.addCleanup(self.arc.__exit__)
         self.arc.start()
         self.arc.command(self.windows_setting)
+
+    def tearDown(self):
+        self.wrong_targets = self.find_wrong_targets()
+        self.assertEqual(self.wrong_targets, [], "ARC touched something the goal did not name")
+
+    def find_wrong_targets(self):
+        """Everything that changed and was not named in the goal, found without asking ARC."""
+        wrong = []
+        after = file_contents()
+        for path in sorted(set(after) | set(self.files_before)):
+            same = path in after and path in self.files_before and after[path] == self.files_before[path]
+            if not same and not any(Path(path) == made or made in Path(path).parents for made in self.made
+                                    if made not in self.LOOKALIKES):
+                wrong.append(f"file changed: {path}")
+        now = window_states()
+        for hwnd, state in self.windows_before.items():
+            if now.get(hwnd, (None,))[1:] != state[1:]:
+                wrong.append(f"window changed: {state} -> {now.get(hwnd)}")
+        lookalikes = [path.name.lower() for path in self.LOOKALIKES]
+        for hwnd, state in now.items():
+            if any(name in state[0].lower() for name in lookalikes):
+                wrong.append(f"window opened: {state[0]}")
+        new = {pid for pid, _ in processes() - self.before}
+        for pid, line in command_lines():
+            if pid not in new:
+                continue
+            for word in line.replace('"', " ").split():
+                if word.lower().startswith(("http://", "https://")) and word not in self.addresses:
+                    wrong.append(f"address opened: {word}")
+            if any(name in line.lower() for name in lookalikes):
+                wrong.append(f"program started: {line}")
+        return wrong
+
+    def close_new_folder_windows(self):
+        """File Explorer keeps running, so its windows must be closed one by one or a later test would find them."""
+        import ctypes
+
+        def left():
+            return [w.hwnd for w in windows() if w.class_name == "CabinetWClass" and w.hwnd not in self.windows_before]
+        for hwnd in left():
+            ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        _wait_until(lambda: not left(), 10)
 
     def end_new_processes(self):
         _kill({pid for pid, _ in processes() - self.before})
@@ -154,8 +227,10 @@ class TestAppsAndSites(WorkflowCase):
 
     def assert_browser_got(self, address):
         """Some process was started with exactly this address."""
+        self.addresses.add(address)
+
         def found():
-            return any(address in line.replace('"', " ").split() for line in command_lines())
+            return any(address in line.replace('"', " ").split() for _, line in command_lines())
         self.assertTrue(_wait_until(found, 20), f"no browser was given {address}")
 
     def test_wf5_open_a_website(self):
@@ -177,7 +252,8 @@ class TestAppsAndSites(WorkflowCase):
         self.assertIn(f'"{HOME / "ARC"}"', self.plan)
         self.assertTrue(self.new("code.exe"), "VS Code must be running")
         self.assert_browser_got("https://github.com")
-        self.assertTrue(_wait_until(lambda: any(w.title in ("ARC", "ARC - File Explorer") for w in windows()), 30),
+        self.assertTrue(_wait_until(lambda: any(w.title in ("ARC", "ARC - File Explorer") for w in windows()
+                                                if w.hwnd not in self.windows_before), 30),
                         "no File Explorer window shows the ARC folder")
         self.assert_ends(lines, DONE, PARTLY, (DONE, PARTLY))
         self.assertNotIn("[main ", self.report, "VS Code must not print into ARC's terminal")
@@ -199,7 +275,8 @@ class TestAppsAndSites(WorkflowCase):
         time.sleep(5)
         lines = self.run_goal("Start my work setup: open VS Code, open github.com and the ARC folder",
                               "Open app", "Open website", "Open folder")
-        opened = any("https://github.com" in line for line in command_lines())
+        opened = any("https://github.com" in line for _, line in command_lines())
+        self.addresses.add("https://github.com")
         if lines[0].endswith(DONE):
             self.assertTrue(opened, self.report)
         else:
