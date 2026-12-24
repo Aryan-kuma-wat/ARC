@@ -31,6 +31,8 @@ one dispatch call (`Executor.execute_website`). They can be steps in a chain wit
   instead of falling back.
 - **Only the user's own words are sent.** `WEB_SEARCH` has no `PLANNER_GOAL_SPECS` entry, and `ArcEngine` rejects a
   proposal that contains it from any reasoner. A model could otherwise put a file name or window title in a search.
+- **"find X online" (M9.2.2)** is a web search too, but "find" is also how people ask for their own things. So it is
+  refused when X starts with "my" or "our", is a file name, or is about a file, folder or document.
 - **"search for X" alone is not a web search.** It could mean the user's own files. "Look up that file online" is refused
   for the same reason.
 - **Quotes.** "search the web for cats and dogs" could be one step or two, so ARC refuses it and suggests double quotes.

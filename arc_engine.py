@@ -14,7 +14,7 @@ from typing import Optional, Tuple, List, Dict, Any
 from intent_parser import IntentParser
 from app_resolver import AppResolver
 from file_access import ApprovedFolders
-from file_command_parser import FILE_GOALS
+from file_command_parser import FILE_GOALS, without_place_comma
 from web_command_parser import SEARCH_GOALS
 from file_resolver import FileResolver
 from saved_sites import SavedSites
@@ -641,7 +641,7 @@ class ArcEngine:
             self.app_resolver, self.file_resolver, self.web_resolver,
             is_negated=self._is_negated_command,
             is_malformed=lambda text: self._is_malformed_command(text)[0],
-        ).normalize(command)
+        ).normalize(without_place_comma(command))
 
     def _process_command_impl(self, command: str) -> str:
         """
@@ -2438,6 +2438,13 @@ class ArcEngine:
         if not proposal or not proposal.proposed_intents:
             return True, None
 
+        is_consistent, err = self._reconcile_by_mode(action_cmd, proposal)
+        if not is_consistent:
+            return False, err
+        return self._check_app_wide_close_wording(action_cmd, proposal)  # R9, whichever mode accepted it
+
+    def _reconcile_by_mode(self, action_cmd: str, proposal: ReasoningProposal) -> Tuple[bool, Optional[str]]:
+        """Every check that depends on how the command names its target (Modes A, B, C1 and C2)."""
         if self._is_negated_command(action_cmd):
             return False, "Negated commands are not supported. ARC will not perform negated actions."
 
@@ -2611,7 +2618,8 @@ class ArcEngine:
                         f"Proposed application '{p_target}' is incompatible with "
                         f"requested category '{matched_cat_name.replace('_', ' ')}'."
                     )
-            return True, None
+            # A category names no app, so the model would choose which one to close (R6).
+            return self._mode_c2_non_destructive_only(proposal, action_cmd)
 
         # Check for unknown / unsupported category phrasing: e.g. "open a quantum simulator", "open my CAD tool"
         category_pattern = r'\b(a|an|my|the)\s+([a-z0-9_-]+\s+)?(app|application|tool|program|editor|viewer|player|browser|simulator|modeler)\b'
@@ -2652,6 +2660,36 @@ class ArcEngine:
 
         # Mode C2 fallback: nothing above bound the proposal to a target (M9.1 R6).
         return self._mode_c2_non_destructive_only(proposal, action_cmd)
+
+    # Words that may surround the app name when a model proposes closing the whole app.
+    _APP_WIDE_CLOSE_WORDS = frozenset(
+        "close stop terminate kill quit exit shut down shutdown please gracefully app application program".split()
+    )
+
+    def _check_app_wide_close_wording(
+        self, action_cmd: str, proposal: ReasoningProposal
+    ) -> Tuple[bool, Optional[str]]:
+        """
+        M9.2.2 rule R9. AppClose closes EVERY window of an app, and a model proposes it even when the
+        user means one window ("shut the notepad you opened"). A model may propose it only when the command
+        is a close word and the app's name with nothing else; any other word could narrow the request.
+        This limits model proposals only. Commands ARC parses itself never come here.
+        """
+        words = [w.strip(",.!?\"'") for w in action_cmd.lower().split()]
+        named = " ".join(w for w in words if w and w not in self._APP_WIDE_CLOSE_WORDS)
+        for p_intent in proposal.proposed_intents:
+            goal = str(getattr(p_intent, "goal", "") or "")
+            if self.action_registry.classify_intent_goal(goal).get("action") != "AppClose":
+                continue
+            entities = getattr(p_intent, "entities", None) or {}
+            target = entities.get("target_app") or entities.get("target") or ""
+            if not (isinstance(target, str) and self._targets_match(target.strip(), named)):
+                return False, (
+                    f"Proposed action '{goal}' is not allowed here: it would close every window of the app, and "
+                    "the command does not plainly ask for that. "
+                    "Say 'close <app>' for all of its windows, or 'close this window' for one."
+                )
+        return True, None
 
     def _mode_c2_non_destructive_only(
         self, proposal: ReasoningProposal, action_cmd: str = ""

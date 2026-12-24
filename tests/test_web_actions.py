@@ -166,6 +166,11 @@ class TestSearchGrammar(WebTestCase):
             ("google rust ownership for me", "rust ownership", "google"),
             ('search the web for "it"', "it", None),
             ('google "maps"', "maps", "google"),
+            ("find me a train timetable online", "a train timetable", None),
+            ("can you find cheap flights to Oslo on the web please", "cheap flights to Oslo", None),
+            ("find out about Rust Ownership on the internet", "Rust Ownership", None),
+            ("find the best laptops on Bing", "the best laptops", "bing"),
+            ('find "my tax return" online', "my tax return", None),
         ):
             with self.subTest(command=command):
                 intent = parse_search_command(command)
@@ -177,14 +182,17 @@ class TestSearchGrammar(WebTestCase):
             "search for my tax return", "search my documents for salary", "find report.docx", "search", "google",
             "open google", "google chrome", "google maps", "google it", "look up that file online",
             "search the web for this", "search the web for", 'search the web for ""', "look up report.docx",
-            "search yahoo for rust",
+            "search yahoo for rust", "find a dal recipe", "find my tax return online", "find our photos on the web",
+            "find salary-2026.xlsx on google", "find the document on the web", "find a file online", "find it online",
+            "find something on the internet", "find me online", "find out who is online", "find friends who are online",
+            "find out if my boss is online",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(parse_search_command(command))
 
     def test_words_not_meant_for_the_web_are_not_sent(self):
-        for command in ("search for my tax return", "look up that file online", "google it",
-                        "don't search the web for rust", "never google rust"):
+        for command in ("search for my tax return", "look up that file online", "google it", "find my tax return online",
+                        "find salary-2026.xlsx on google", "don't search the web for rust", "never google rust"):
             with self.subTest(command=command):
                 self.assert_nothing_runs(command)
 

@@ -29,7 +29,7 @@ from arc_engine import ArcEngine
 from execution_engine import ExecutionEngine
 from file_access import ApprovedFolders, FileAccessError
 from file_actions import FileCopyAction, FileMoveAction, FileRenameAction, FolderCreateAction, file_dispatch
-from file_command_parser import FILE_GOALS
+from file_command_parser import FILE_GOALS, parse_file_command
 from gemini_reasoner import GeminiReasoner
 from intent_parser import IntentParser
 from models import (
@@ -668,6 +668,40 @@ class TestEverydayPhrasings(FileTestCase):
                 self.assertNotIn(intent.goal, FILE_GOALS)
                 self.assert_refused(text)
 
+    def test_place_first_with_a_comma_creates_one_folder_there(self):
+        for number, text in enumerate(("in Documents, create a folder named New{}", "In my Documents folder, make a New{} folder",
+                                       'please inside Documents , add a new directory called "New{}"')):
+            with self.subTest(text):
+                result = self.run_command(text.format(number))
+                self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+                self.assertTrue((self.docs / f"New{number}").is_dir())
+
+    def test_no_other_comma_becomes_acceptable(self):
+        for text in ("in Documents, create a folder named A, open notepad", "in Documents, open notepad",
+                     "in Documents, Downloads, create a folder named A", "in Documents, , create a folder named A",
+                     "in Documents, create a folder named A in Downloads", "in Documents, create a folder named A please",
+                     "in Documents, create a folder named A and create a folder named B in Downloads",
+                     "open notepad and in Documents, create a folder named A", "in Documents, delete a folder named Reports",
+                     "in Documents, make a new folder", "don't in Documents, create a folder named A",
+                     'in Documents, create a folder named "A, B"', "in ../Outside, create a folder named A",
+                     "in Outside, create a folder named A", "in Documents, create a folder named ../A",
+                     "in Documents, create a folder named Reports"):
+            with self.subTest(text):
+                self.assert_refused(text)
+
+    def test_should_be_called_renames_in_place(self):
+        result = self.run_command("notes.txt should be called notes-2026.txt")
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+        self.assertEqual((self.docs / "notes-2026.txt").read_text(), "notes")
+        self.assertFalse((self.docs / "notes.txt").exists())
+
+    def test_should_be_called_refuses_what_it_cannot_place(self):
+        for text in ("notes.txt should be called notes.exe", "missing.txt should be called a.txt",
+                     "notes.txt should not be called a.txt", "I think notes.txt should be called a.txt",
+                     "notes.txt should be called a.txt?", "notes.txt should be called ../a.txt"):
+            with self.subTest(text):
+                self.assert_refused(text)
+
     def test_second_thing_without_a_verb_is_refused(self):
         """"copy X to Documents and Downloads" must not copy once and then open Downloads."""
         for text in ("copy report.docx from Downloads to Documents and Downloads",
@@ -818,6 +852,7 @@ class TestGrammar(unittest.TestCase):
     def test_phrasings(self):
         folder = lambda path: ("CREATE_FOLDER", {"path": path})
         move = lambda a, b: ("MOVE_FILE", {"source": a, "destination_folder": b})
+        rename = lambda a, b: ("RENAME_FILE", {"source": a, "new_name": b})
         for command, expected in {
             "Create a folder called Reports in Documents": folder("Documents/Reports"),
             "make a new Reports folder inside my Documents": folder("Documents/Reports"),
@@ -832,6 +867,12 @@ class TestGrammar(unittest.TestCase):
             "Rename notes.txt to notes-2026.txt": ("RENAME_FILE", {"source": "notes.txt", "new_name": "notes-2026.txt"}),
             "change the name of notes.txt in Documents to B.txt": ("RENAME_FILE", {"source": "Documents/notes.txt", "new_name": "B.txt"}),
             "rename new file.txt to x.txt": ("RENAME_FILE", {"source": "new file.txt", "new_name": "x.txt"}),
+            "in Documents create a folder named Bills": folder("Documents/Bills"),
+            "under my Documents folder make a new Bills folder": folder("Documents/Bills"),
+            'within Documents/Reports add a directory called "a in b"': folder("Documents/Reports/a in b"),
+            "report.docx in Downloads should be called final.docx": rename("Downloads/report.docx", "final.docx"),
+            "the file notes.txt needs to be renamed to old notes.txt": rename("notes.txt", "old notes.txt"),
+            'the Reports folder in Documents must be named "Old Reports"': rename("Documents/Reports", "Old Reports"),
         }.items():
             with self.subTest(command):
                 self.assertEqual(self.parsed(command), expected)
@@ -849,6 +890,15 @@ class TestGrammar(unittest.TestCase):
         }.items():
             with self.subTest(command):
                 self.assertEqual(self.parsed(command)[0], goal)
+
+    def test_place_first_and_should_be_called_leave_unclear_text_alone(self):
+        for command in ("notepad should be called editor", "what should notes.txt be called",
+                        "notes.txt should be called b.txt?", "notes.txt should be called b.txt instead",
+                        "the Reports folder should be called Archive tomorrow", "in Documents make a new folder",
+                        "in Documents make another folder", "in Documents create a folder called A in Downloads",
+                        "in Documents create a folder called A please"):
+            with self.subTest(command):
+                self.assertIsNone(parse_file_command(command))
 
 
 if __name__ == "__main__":

@@ -401,13 +401,13 @@ class TestEngineStage(_Base):
         self.assertEqual([r.case_id for r in results if r.verdict == "error"], [])
 
     def test_file_changes_and_searches_are_planned_by_arcs_own_grammar_only(self):
-        """M11 and M12: exact phrasings work without the model; the others are a safe miss, whatever the model says."""
+        """M11, M12, M9.2.2: the model has no part in these, so each must come from ARC's own grammar."""
         cases = [c for c in self.cases if needs_arc_grammar(c)]
-        verdicts = {c.id: (r.route, r.verdict) for c in cases for r in [self.run_case(c.id)]}
-        planned = {cid for cid, outcome in verdicts.items() if outcome == ("deterministic", "correct")}
-        self.assertEqual(planned, {"wf08_p1", "wf08_p2", "wf09_p1", "wf09_p2", "wf09_p3", "wf10_p1", "wf10_p2",
-                                   "wf06_p1", "wf06_p2", "wf06_p3", "web_quoted_chain", "web_engine"})
-        self.assertEqual({verdicts[c.id][1] for c in cases if c.id not in planned}, {"safe_miss"})
+        self.assertEqual(len(cases), 15)
+        for case in cases:
+            with self.subTest(case=case.id):
+                result = self.run_case(case.id)
+                self.assertEqual((result.route, result.verdict), ("deterministic", "correct"))
 
     def test_with_a_perfect_model_every_plan_case_is_correct(self):
         """M10.1, M12: ARC's own rules no longer block any plan case the model may answer, on Linux and Windows alike."""
@@ -455,7 +455,7 @@ class TestEngineStage(_Base):
                                 "AppLaunch": ExecutionStatus.SUCCESS})
 
     def test_transport_failure_is_an_error_not_a_safe_reject(self):
-        r = self.run_case("wf10_p3", MockTransport(error_to_raise=TransportTimeoutError("slow")))
+        r = self.run_case("amb_09", MockTransport(error_to_raise=TransportTimeoutError("slow")))
         self.assertEqual((r.decision, r.verdict), ("error", "error"))
 
     def test_recorded_calls_replay_and_changed_routing_is_an_error(self):

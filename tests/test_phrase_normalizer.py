@@ -154,6 +154,14 @@ class TestNothingRunsWhenAWordIsUnexplained(EngineTestCase):
         self.assert_runs({"close chrome and open notepad": [("AppClose", "every chrome"), NOTEPAD],
                           "open notepad and calculator": [NOTEPAD, CALC]})
 
+    def test_a_model_cannot_widen_one_window_to_the_whole_app(self):
+        """R9: Gemini answers this kind of step with CLOSE_APP, which would close every Chrome window."""
+        for goal in ("open notepad and shut the chrome window you opened", "shut only that chrome",
+                     "open notepad and shut my browser"):
+            with self.subTest(goal=goal):
+                self.assertEqual(self.run_goal(goal, model="close_app")[0], [])
+        self.assertEqual(self.run_goal("shut chrome", model="close_app")[0], [("AppClose", "every chrome")])
+
 
 class TestFilesInsideFolders(EngineTestCase):
     def test_only_an_existing_item_directly_in_the_named_folder(self):
