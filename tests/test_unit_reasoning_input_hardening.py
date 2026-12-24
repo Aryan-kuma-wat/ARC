@@ -1219,6 +1219,9 @@ class TestM91RuleR6ModeC2NonDestructive(unittest.TestCase):
         named = [
             ("shut Notepad gracefully", "CLOSE_WINDOW", {"target": "Notepad"}),
             ("shut notepad gracefully", "CLOSE_APP", {"target_app": "notepad"}),
+            ("shut the settings window now", "CLOSE_WINDOW", {"target": "settings"}),
+            ("shut  Google Chrome", "CLOSE_WINDOW", {"target": "google chrome"}),
+            ("shut the notepad you opened", "CLOSE_WINDOW", {"target": "notepad"}),
         ]
         for cmd, goal, ent in named:
             ok, msg = self.engine._reconcile_target_integrity(cmd, self._proposal((goal, ent)))
@@ -1236,6 +1239,12 @@ class TestM91RuleR6ModeC2NonDestructive(unittest.TestCase):
             ("shut all the windows gracefully", "CLOSE_WINDOW", {"target": "all"}),
             ("shut all the windows gracefully", "CLOSE_APP", {"target_app": "the"}),
             ("shut notepad gracefully", "CLOSE_WINDOW", {"target": "gracefully"}),
+            # An app's name used as an ordinary word, or an app that is not what the command wants closed (M20 LOW-1).
+            ("shut the settings page in notepad gracefully", "CLOSE_WINDOW", {"target": "settings"}),
+            ("shut every word document gracefully", "CLOSE_WINDOW", {"target": "word"}),
+            ("shut word documents", "CLOSE_WINDOW", {"target": "word"}),
+            ("shut everything except notepad", "CLOSE_WINDOW", {"target": "notepad"}),
+            ("shut google chrome gracefully", "CLOSE_WINDOW", {"target": "chrome"}),
             # Only one of two targets is the named one, or the target is under another goal's name (LOW-3).
             ("shut notepad gracefully", "CLOSE_WINDOW", {"target_app": "notepad", "target": "chrome"}),
             ("shut notepad gracefully", "CLOSE_APP", {"target_app": "notepad", "target": "chrome"}),

@@ -146,7 +146,7 @@ class ExpectedState:
     baseline_observation: Optional[Dict[str, Any]] = None
     file_change: Optional[Dict[str, Any]] = None  # M11: kind, source, destination, source_identity
     launched_process: Optional[Any] = None  # web_open: the subprocess.Popen that was given the address
-    store_app_close: Optional[Dict[str, Any]] = None  # process, windows asked to close (HWNDs)
+    app_close: Optional[Dict[str, Any]] = None  # process, windows asked to close (HWNDs)
 
 
 @dataclass

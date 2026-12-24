@@ -16,7 +16,7 @@ Hardening guarantees (M5D.28):
   attributes cannot obtain a grant via authorize_close_execution() directly.
 - Each grant binds grant_id, action_name, id(action), normalized target,
   permission_key='close', engine_id, thread_id, and nonce via HMAC-SHA256.
-- State transitions (action -> closer -> safe -> dispatch -> revoked) execute
+- State transitions (action -> closer -> dispatch -> revoked) execute
   atomically under a threading.Lock so grants cannot be replayed concurrently
   across inherited ContextVars or threads.
 """
@@ -77,7 +77,6 @@ class _GrantState:
     engine_ref: Optional[weakref.ReferenceType] = None
     action_entered: bool = False
     closer_entered: bool = False
-    safe_entered: bool = False
     dispatch_consumed: bool = False
     revoked: bool = False
 
@@ -213,14 +212,13 @@ def verify_close_authorization(
     Stages:
     - "action": single entry into AppCloseAction.execute()
     - "closer": single entry into AppCloser.close_app()
-    - "safe": single entry into AppCloser._close_app_window_safe()
-    - "dispatch": single terminal destructive dispatch (Alt+F4, taskkill, or WindowCloseAction -> close_window)
+    - "dispatch": single terminal destructive dispatch (close_window, or taskkill)
     - "verify": read-only liveness check (requires non-consumed, non-revoked grant on issuing thread)
     """
     if is_development_freeze_active():
         return False, "Close actions are disabled in development mode."
 
-    if stage not in ("action", "closer", "safe", "dispatch", "verify"):
+    if stage not in ("action", "closer", "dispatch", "verify"):
         return False, f"Close execution denied: invalid verification stage '{stage}'."
 
     grant = _ACTIVE_CLOSE_GRANT.get()
@@ -355,21 +353,15 @@ def verify_close_authorization(
                 _GRANT_AUDIT_COUNTERS["consumed"] += 1
         else:
             if stage == "action":
-                if state.action_entered or state.closer_entered or state.safe_entered:
+                if state.action_entered or state.closer_entered:
                     return False, "Close execution denied: action execution already consumed this grant."
                 state.action_entered = True
             elif stage == "closer":
                 if not state.action_entered:
                     return False, "Close execution denied: invalid state transition ('closer' requires 'action')."
-                if state.closer_entered or state.safe_entered:
+                if state.closer_entered:
                     return False, "Close execution denied: close dispatcher already consumed this grant."
                 state.closer_entered = True
-            elif stage == "safe":
-                if not state.action_entered or not state.closer_entered:
-                    return False, "Close execution denied: invalid state transition ('safe' requires 'action' and 'closer')."
-                if state.safe_entered:
-                    return False, "Close execution denied: window-safe close already consumed this grant."
-                state.safe_entered = True
             elif stage == "dispatch":
                 if not state.action_entered or not state.closer_entered:
                     return False, "Close execution denied: invalid state transition ('dispatch' requires 'action' and 'closer')."

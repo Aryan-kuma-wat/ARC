@@ -2711,17 +2711,32 @@ class ArcEngine:
                 )
         return True, None
 
+    # What may follow the app's name when a model proposes closing it. Any other word ("settings page", "word document")
+    # could mean that the name is only an ordinary word there.
+    _AFTER_CLOSED_NAME = _APP_WIDE_CLOSE_WORDS | frozenset("window now you i that which".split())
+    _BEFORE_CLOSED_NAME = _APP_WIDE_CLOSE_WORDS | frozenset("the my this that".split())
+
+    def _asks_to_close(self, action_cmd: str, name: str) -> bool:
+        """True if ``name`` is an app ARC knows by exactly that name, and is what the command asks to close."""
+        if name not in AppCloser.DEFAULT_PROCESS_NAME_MAP:
+            return False
+        words = [w for w in (raw.strip(",.!?\"'") for raw in action_cmd.lower().split()) if w]
+        size = len(name.split())
+        start = next((i for i, w in enumerate(words) if w not in self._BEFORE_CLOSED_NAME), len(words))
+        return (" ".join(words[start:start + size]) == name
+                and (len(words) == start + size or words[start + size] in self._AFTER_CLOSED_NAME))
+
     def _mode_c2_non_destructive_only(
         self, proposal: ReasoningProposal, action_cmd: str = ""
     ) -> Tuple[bool, Optional[str]]:
         """
         M9.1 rule R6. A proposal that reaches a Mode C2 return was not checked against any
         user-named target. A destructive goal there is allowed only when its target is an app
-        that ARC knows by exactly that name (AppCloser.DEFAULT_PROCESS_NAME_MAP) and stands
-        verbatim (whole words, case-insensitive) in the user's own command, for example
-        CLOSE_WINDOW 'Notepad' for "shut Notepad gracefully". Otherwise ("shut everything
-        gracefully") the model would choose what to close, so the proposal is rejected. Any
-        other app or window title can still be closed with a plain "close <name>".
+        that ARC knows by exactly that name (AppCloser.DEFAULT_PROCESS_NAME_MAP) and is what the
+        user's own command asks to close, for example CLOSE_WINDOW 'Notepad' for "shut Notepad
+        gracefully" (_asks_to_close). Otherwise ("shut everything gracefully", "shut the settings
+        page in Notepad") the model would choose what to close, so the proposal is rejected. Any
+        other app or window title can still be closed with "close <name>".
 
         The proposal must have exactly the entities that PLANNER_GOAL_SPECS lists for the goal.
         A second target-like entity could otherwise name something other than the checked one.
@@ -2732,7 +2747,6 @@ class ArcEngine:
         destructive target here. This is a planning-time check; authorization, the freeze
         policy and Phase 1/Phase 2 revalidation still apply to every action afterwards.
         """
-        cmd_lower = (action_cmd or "").lower()
         for p_intent in proposal.proposed_intents:
             goal = str(getattr(p_intent, "goal", "") or "")
             entry = self.action_registry.classify_intent_goal(goal)
@@ -2753,14 +2767,12 @@ class ArcEngine:
             names = self.action_registry.get_planner_entity_rules().get(goal, {}).get("required")
             p_target = next(iter(entities.values())) if len(entities) == 1 and set(entities) == names else ""
             p_target = p_target.strip().lower() if isinstance(p_target, str) else ""
-            grounded = bool(
-                p_target in AppCloser.DEFAULT_PROCESS_NAME_MAP
-                and re.search(r"(?<!\w)" + re.escape(p_target) + r"(?!\w)", cmd_lower)
-            )
+            grounded = self._asks_to_close(action_cmd or "", p_target)
             if not grounded:
                 return False, (
                     f"Proposed action '{goal}' is not allowed for a goal that names no target. "
-                    "Destructive actions need an explicitly named target."
+                    "Destructive actions need an explicitly named target. "
+                    "Say 'close <app>' for every window of an app, or 'close this window' for one."
                 )
         return True, None
 

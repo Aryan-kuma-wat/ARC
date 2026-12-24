@@ -1,12 +1,13 @@
 """
-Store (UWP) app windows, such as Calculator and Settings.
+Closing every window of an app, and Store (UWP) app windows, such as Calculator and Settings.
 
-Windows shows them in windows owned by the shared ApplicationFrameHost.exe. The window layouts below were read from
+Windows shows Store apps in windows owned by the shared ApplicationFrameHost.exe. The window layouts below were read from
 real Windows (build 26100).
 
 Threats covered:
 - Closing, focusing or changing another Store app's window, because both windows have the same owner.
-- Trusting a window title. Ending a process, or sending a key, to close a Store app.
+- Closing only the first window of an app, or whatever window has the focus. Closing the taskbar with File Explorer.
+- Trusting a window title. Ending a process, or sending a key, to close an app.
 - A window that changes owner between the approval or the listing and the close request.
 - Reporting "closed" while a window is open, or when the desktop could not be read.
 """
@@ -58,8 +59,7 @@ class StoreAppCase(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "ANTIGRAVITY_AGENT"}
         self.keys = mock.MagicMock()
         for patch in (mock.patch.dict(os.environ, env, clear=True),
-                      mock.patch.dict("sys.modules", {"win32gui": mock.MagicMock(), "win32process": mock.MagicMock(),
-                                                      "pyautogui": self.keys}),
+                      mock.patch.dict("sys.modules", {"pyautogui": self.keys}),
                       mock.patch("observer.time.sleep")):
             patch.start()
             self.addCleanup(patch.stop)
@@ -76,12 +76,12 @@ class StoreAppCase(unittest.TestCase):
         desktop = desktop or self.desktop
         engine = ExecutionEngine(window_resolver=desktop, allow_close=True)
         action = AppCloseAction(app, app_closer=AppCloser(window_resolver=desktop))
-        with mock.patch.object(Observer._observe_store_app_close, "__defaults__", (0.0,)):
+        with mock.patch.object(Observer._observe_app_close, "__defaults__", (0.0,)):
             return engine.execute_plan(Plan(intent=Intent(goal="CLOSE_APP", raw_command=f"close {app}"),
                                             actions=[action]))
 
     def assert_no_other_way_was_used(self):
-        self.keys.hotkey.assert_not_called()
+        self.assertEqual(self.keys.mock_calls, [])
         for call in self.run_program.call_args_list:
             self.assertEqual(call.args[0][0], "tasklist", "only reading is allowed")
 
@@ -103,6 +103,11 @@ class TestCloseStoreApp(StoreAppCase):
         self.desktop.add_window(frame(12, "CalculatorApp.exe", "Calculator", **HIDDEN))
         self.assertEqual(self.close().status, ExecutionStatus.SUCCESS)
         self.assertEqual(sorted(self.desktop.asked), [CALC, 11, 12])
+
+    def test_the_inner_part_of_the_app_is_not_asked(self):
+        self.desktop.add_window(frame(13, "CalculatorApp.exe", "Calculator", pid=77, class_name=STORE_CORE_CLASS))
+        self.close()
+        self.assertEqual(self.desktop.asked, [CALC])
 
     def test_a_window_that_stays_open_is_not_reported_closed(self):
         self.desktop.set_prompt_blocked(CALC)
@@ -150,7 +155,7 @@ class TestCloseStoreApp(StoreAppCase):
     def test_direct_calls_are_refused(self):
         closer = AppCloser(window_resolver=self.desktop)
         self.assertFalse(closer.close_app("calculator")[0])
-        self.assertFalse(closer._close_store_app("calculator")[0])
+        self.assertFalse(closer._close_windows("calculator", "CalculatorApp.exe")[0])
         self.assertEqual(self.desktop.asked, [])
 
     def test_denied_when_close_is_not_allowed(self):
@@ -164,16 +169,92 @@ class TestCloseStoreApp(StoreAppCase):
         engine = ArcEngine(window_resolver=self.desktop, allow_close=True)
         self.assertIs(engine.app_closer.window_resolver, self.desktop)
 
-    def test_an_ordinary_app_never_uses_this_path(self):
-        self.assertIsNone(AppCloser(window_resolver=self.desktop)._close_store_app("notepad"))
+
+def window(hwnd, app, title="x", class_name="Window", pid=9, **kwargs):
+    return frame(hwnd, app, title, pid=pid, class_name=class_name, **kwargs)
+
+
+class TestCloseOrdinaryApp(StoreAppCase):
+    """ARC used to press Alt+F4 in the first window it found, although the prompt says that every window closes."""
+
+    def test_every_window_of_that_app_and_no_other(self):
+        for hwnd, app in ((41, "notepad.exe"), (42, "NOTEPAD.EXE"), (43, "notepad++.exe"), (44, "mynotepad.exe"),
+                          (45, None), (46, "explorer.exe")):
+            self.desktop.add_window(window(hwnd, app, "notepad.exe", pid=hwnd))
+        self.desktop.add_window(window(47, "notepad.exe", display_state=WindowDisplayState.MINIMIZED))
+        result = self.close("notepad")
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+        self.assertEqual(sorted(self.desktop.asked), [NOTEPAD, 41, 42, 47])
+        self.assert_no_other_way_was_used()
+
+    def test_one_window_that_asks_about_unsaved_work_means_not_closed(self):
+        self.desktop.add_window(window(41, "notepad.exe"))
+        self.desktop.set_prompt_blocked(41)
+        result = self.close("notepad")
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertIn("still open", result.message)
+        self.assert_no_other_way_was_used()
+
+    def test_file_explorer_means_its_folder_windows(self):
+        for hwnd, kind in ((50, "Shell_TrayWnd"), (51, "Progman"), (52, "WorkerW"), (53, "Shell_SecondaryTrayWnd")):
+            self.desktop.add_window(window(hwnd, "explorer.exe", class_name=kind))
+        result = self.close("file explorer")
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertIn("no open window", result.message)
+        self.desktop.add_window(window(54, "explorer.exe", class_name="CabinetWClass"))
+        self.assertEqual(self.close("file explorer").status, ExecutionStatus.SUCCESS)
+        self.assertEqual(self.desktop.asked, [54])
+        self.assert_no_other_way_was_used()
+
+    def test_without_a_resolver_file_explorers_process_is_never_asked(self):
+        """It is also the taskbar and the desktop."""
+        engine = ExecutionEngine(window_resolver=self.desktop, allow_close=True)
+        result = engine.execute_plan(Plan(intent=Intent(goal="CLOSE_APP", raw_command="x"),
+                                          actions=[AppCloseAction("file explorer", app_closer=AppCloser())]))
+        self.assertEqual(result.status, ExecutionStatus.FAILED)
+        self.assertIn("Safety abort", result.message)
+        self.assert_no_other_way_was_used()
+
+    def test_arc_never_closes_itself(self):
+        """The installed ARC.exe has the same name as the Arc browser."""
+        self.desktop.add_window(window(60, "ARC.exe", pid=5))
+        with mock.patch("app_closer.sys.executable", os.path.join("x", "ARC.exe")):
+            self.assertEqual(self.close("arc").status, ExecutionStatus.FAILED)
         self.assertEqual(self.desktop.asked, [])
+        self.desktop.add_window(window(61, "Arc.exe", pid=os.getpid()))
+        self.assertEqual(self.close("arc").status, ExecutionStatus.FAILED)  # its own window is left, and it says so
+        self.assertEqual(self.desktop.asked, [60])
+        for app in ("command prompt", "powershell"):
+            self.assertIn("Safety abort", self.close(app).message)
+        self.assert_no_other_way_was_used()
+
+    def test_a_window_that_only_hides_is_not_reported_closed(self):
+        """Many apps go to the tray instead of closing."""
+        def hide(hwnd):
+            self.desktop.add_window(window(hwnd, "notepad.exe", **HIDDEN))
+            return True
+
+        with mock.patch.object(self.desktop, "close_window", side_effect=hide):
+            result = self.close("notepad")
+        self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
+        self.assertIn("tray", result.message)
+
+    def test_a_hidden_helper_window_that_stays_does_not_matter(self):
+        self.desktop.add_window(window(41, "notepad.exe", "Default IME", class_name="IME", **HIDDEN))
+        self.desktop.set_close_failure(41)  # Windows' own rule: ARC never asks a hidden window
+        self.assertEqual(self.close("notepad").status, ExecutionStatus.SUCCESS)
+
+    def test_only_hidden_windows_means_nothing_to_close(self):
+        desktop = Desktop(window(41, "notepad.exe", **HIDDEN))
+        self.assertIn("no open window", self.close("notepad", desktop).message)
+        self.assertEqual(desktop.asked, [])
 
 
 class TestVerification(StoreAppCase):
     def verify(self, desktop):
-        state = ExpectedState(expect_process_running=False, action_kind="store_app_close", description="closed",
-                              store_app_close={"process": "CalculatorApp.exe", "windows": [CALC]})
-        with mock.patch.object(Observer._observe_store_app_close, "__defaults__", (0.0,)):
+        state = ExpectedState(expect_process_running=False, action_kind="app_close", description="closed",
+                              app_close={"process": "CalculatorApp.exe", "windows": [CALC]})
+        with mock.patch.object(Observer._observe_app_close, "__defaults__", (0.0,)):
             seen = Observer(window_resolver=desktop).observe_state(state)
         return Verifier().verify(state, seen, "AppClose").status
 

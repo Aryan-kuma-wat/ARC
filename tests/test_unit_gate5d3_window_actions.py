@@ -134,6 +134,9 @@ class TestHiddenHelperWindows(BaseWindowActionTestSetup):
         (valid, message), _action = self.focus()
         self.assertFalse(valid)
         self.assertIn("hidden", message)
+        self.add(103, "main - Notepad", False, class_name="Notepad")  # nothing was chosen, so nothing was left out
+        _result, action = self.focus()
+        self.assertEqual(action.hidden_titles_left_out, ())
 
     def test_window_hidden_after_validation_is_not_replaced_by_another(self):
         """The hidden rule must not redirect a validated action to a different window."""

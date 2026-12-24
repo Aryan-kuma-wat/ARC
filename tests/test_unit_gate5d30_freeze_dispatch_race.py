@@ -85,18 +85,16 @@ def _make_native_mocks(hwnd=1001, pid=4321, title="Notepad", visible=True):
     return user32, kernel32
 
 
-def _make_win32_mocks(fg_hwnd=777, enum_hwnd=777, pid=9999):
-    mock_win32 = MagicMock()
-    mock_win32.IsWindowVisible.return_value = True
-    mock_win32.GetWindowText.return_value = "Untitled - Notepad"
-    mock_win32.GetForegroundWindow.return_value = fg_hwnd
-    mock_win32.SetForegroundWindow.return_value = 1
-    mock_win32.EnumWindows.side_effect = lambda cb, arg: cb(enum_hwnd, arg) or True
+def _pause_listing(resolver, hook):
+    """Run ``hook`` when AppCloser lists the windows: after its first authorization check and before dispatch."""
+    listed = resolver.enumerate_windows
 
-    mock_win32proc = MagicMock()
-    mock_win32proc.GetWindowThreadProcessId.return_value = (1, pid)
-    mock_pyauto = MagicMock()
-    return mock_win32, mock_win32proc, mock_pyauto
+    def _hooked():
+        if _ACTIVE_CLOSE_GRANT.get() is not None:
+            hook()
+        return listed()
+
+    return patch.object(resolver, "enumerate_windows", side_effect=_hooked)
 
 
 def _make_plan(goal, *actions):
@@ -119,6 +117,7 @@ class BaseGate5D30TestCase(unittest.TestCase):
             is_responsive=True,
             display_state=WindowDisplayState.NORMAL,
             is_foreground=True,
+            process_name="notepad.exe",
         ))
         self.mock_observer = MagicMock(spec=Observer)
         self.mock_observer.observe_state.return_value = {
@@ -150,21 +149,17 @@ class TestFreezeBeforeAndDuringDispatch(BaseGate5D30TestCase):
     """Deterministic barrier/event tests for freeze races at dispatch boundaries."""
 
     def test_01_freeze_activates_immediately_before_final_dispatch_check(self):
-        """1. Freeze activating immediately before stage='dispatch' blocks Alt+F4, taskkill, and WindowClose."""
-        # A. AppClose Alt+F4 path: freeze via worker thread right before dispatch
+        """1. Freeze activating immediately before stage='dispatch' blocks AppClose and WindowClose."""
+        # A. AppClose path: freeze via worker thread right before dispatch
         with patch.dict(os.environ, _make_clean_env(), clear=True):
             c_before = get_grant_audit_counters()
-            closer = AppCloser()
-            mock_win32, mock_win32proc, mock_pyauto = _make_win32_mocks()
+            closer = AppCloser(window_resolver=self.mock_resolver)
             reached = threading.Event()
             proceed = threading.Event()
 
             def _pause_before_dispatch():
                 reached.set()
                 assert proceed.wait(timeout=2.0)
-                return 777
-
-            mock_win32.GetForegroundWindow.side_effect = _pause_before_dispatch
 
             def _freezer():
                 assert reached.wait(timeout=2.0)
@@ -175,21 +170,16 @@ class TestFreezeBeforeAndDuringDispatch(BaseGate5D30TestCase):
             t_freeze = threading.Thread(target=_freezer)
             t_freeze.start()
 
-            def _subp(cmd, **kwargs):
-                if cmd and cmd[0] == "tasklist":
-                    return MagicMock(returncode=0, stdout='"notepad.exe","9999","Console","1","10,000 K"')
-                raise AssertionError(f"Unexpected taskkill under freeze: {cmd}")
-
-            with patch.dict("sys.modules", {"win32gui": mock_win32, "win32process": mock_win32proc, "pyautogui": mock_pyauto}), \
-                 patch("subprocess.run", side_effect=_subp), \
-                 patch("time.sleep"), \
-                 patch.object(closer, "is_process_running", return_value=True):
+            with patch("subprocess.run") as spied_subp, \
+                 _pause_listing(self.mock_resolver, _pause_before_dispatch), \
+                 patch.object(self.mock_resolver, "close_window") as spied_close:
                 res = eng.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer)))
             t_freeze.join(timeout=2.0)
 
             self.assertEqual(res.status, ExecutionStatus.FAILED)
             self.assertIn("development", res.error.lower())
-            mock_pyauto.hotkey.assert_not_called()
+            spied_close.assert_not_called()
+            spied_subp.assert_not_called()
             c_after = get_grant_audit_counters()
             self.assertEqual(c_after["consumed"] - c_before["consumed"], 0)
             self.assertEqual(c_after["issued"] - c_before["issued"], c_after["revoked"] - c_before["revoked"])
@@ -329,54 +319,31 @@ class TestFreezeBeforeAndDuringDispatch(BaseGate5D30TestCase):
         for _ in range(10):
             with patch.dict(os.environ, _make_clean_env(), clear=True):
                 c_before = get_grant_audit_counters()
-                closer = AppCloser()
-                mock_win32, mock_win32proc, mock_pyauto = _make_win32_mocks()
+                closer = AppCloser(window_resolver=self.mock_resolver)
                 barrier = threading.Barrier(2)
-
-                def _hotkey_with_check(*args, **kwargs):
-                    # Side effect only counted; verify grant state could never run after freeze inside _LOCK
-                    return None
-
-                mock_pyauto.hotkey.side_effect = _hotkey_with_check
-
-                def _fg_at_barrier():
-                    barrier.wait(timeout=2.0)
-                    return 777
-
-                mock_win32.GetForegroundWindow.side_effect = _fg_at_barrier
 
                 def _freeze_at_barrier():
                     barrier.wait(timeout=2.0)
                     os.environ["ANTIGRAVITY_AGENT"] = "1"
 
-                def _subp(cmd, **kwargs):
-                    if cmd and cmd[0] == "tasklist":
-                        return MagicMock(returncode=0, stdout='"notepad.exe","9999","Console","1","10,000 K"')
-                    return MagicMock(returncode=0, stdout="")
-
                 eng = self._make_engine(allow_close=True)
                 t_freeze = threading.Thread(target=_freeze_at_barrier)
                 t_freeze.start()
 
-                with patch.dict("sys.modules", {"win32gui": mock_win32, "win32process": mock_win32proc, "pyautogui": mock_pyauto}), \
-                     patch("subprocess.run", side_effect=_subp), \
-                     patch("time.sleep"), \
-                     patch.object(closer, "is_process_running", side_effect=[True, False]):
+                with patch("subprocess.run") as spied_subp, \
+                     _pause_listing(self.mock_resolver, lambda: barrier.wait(timeout=2.0)), \
+                     patch.object(self.mock_resolver, "close_window", return_value=True) as spied_close:
                     res = eng.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer)))
                 t_freeze.join(timeout=2.0)
 
-                hotkey_calls = mock_pyauto.hotkey.call_count
                 c_after = get_grant_audit_counters()
-                # Strict invariant: at most 1 consumption; if blocked before dispatch, hotkey_calls == 0 & consumed == 0
-                if res.status == ExecutionStatus.FAILED:
-                    self.assertEqual(hotkey_calls, 0)
-                    self.assertEqual(c_after["consumed"] - c_before["consumed"], 0)
-                else:
-                    self.assertEqual(hotkey_calls, 1)
-                    self.assertEqual(c_after["consumed"] - c_before["consumed"], 1)
+                # Strict invariant: at most 1 consumption; if blocked before dispatch, no request and consumed == 0
+                expected = 0 if res.status == ExecutionStatus.FAILED else 1
+                self.assertEqual(spied_close.call_count, expected)
+                self.assertEqual(c_after["consumed"] - c_before["consumed"], expected)
+                spied_subp.assert_not_called()
                 self.assertEqual(c_after["issued"] - c_before["issued"], 1)
                 self.assertEqual(c_after["revoked"] - c_before["revoked"], 1)
-
 
 class TestGrantCompetitionAndRevocationRaces(BaseGate5D30TestCase):
     """Deterministic competition and revocation race tests."""
@@ -435,8 +402,7 @@ class TestGrantCompetitionAndRevocationRaces(BaseGate5D30TestCase):
         # A. Revoke immediately before stage='dispatch'
         with patch.dict(os.environ, _make_clean_env(), clear=True):
             c_before = get_grant_audit_counters()
-            closer = AppCloser()
-            mock_win32, mock_win32proc, mock_pyauto = _make_win32_mocks()
+            closer = AppCloser(window_resolver=self.mock_resolver)
             reached = threading.Event()
             proceed = threading.Event()
             captured_grant_id = []
@@ -447,9 +413,6 @@ class TestGrantCompetitionAndRevocationRaces(BaseGate5D30TestCase):
                 captured_grant_id.append(grant.grant_id)
                 reached.set()
                 assert proceed.wait(timeout=2.0)
-                return 777
-
-            mock_win32.GetForegroundWindow.side_effect = _capture_and_pause
 
             def _revoker():
                 assert reached.wait(timeout=2.0)
@@ -460,22 +423,17 @@ class TestGrantCompetitionAndRevocationRaces(BaseGate5D30TestCase):
             t_rev = threading.Thread(target=_revoker)
             t_rev.start()
 
-            def _subp(cmd, **kwargs):
-                if cmd and cmd[0] == "tasklist":
-                    return MagicMock(returncode=0, stdout='"notepad.exe","9999","Console","1","10,000 K"')
-                raise AssertionError("taskkill should not run after grant revocation")
-
-            with patch.dict("sys.modules", {"win32gui": mock_win32, "win32process": mock_win32proc, "pyautogui": mock_pyauto}), \
-                 patch("subprocess.run", side_effect=_subp), \
-                 patch("time.sleep"), \
-                 patch.object(closer, "is_process_running", return_value=True):
+            with patch("subprocess.run") as spied_subp, \
+                 _pause_listing(self.mock_resolver, _capture_and_pause), \
+                 patch.object(self.mock_resolver, "close_window") as spied_close:
                 res = eng.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer)))
             t_rev.join(timeout=2.0)
 
             self.assertEqual(revoke_outcomes, [True])
             self.assertEqual(res.status, ExecutionStatus.FAILED)
             self.assertIn("revoked", res.error.lower())
-            mock_pyauto.hotkey.assert_not_called()
+            spied_close.assert_not_called()
+            spied_subp.assert_not_called()
             c_after = get_grant_audit_counters()
             self.assertEqual(c_after["consumed"] - c_before["consumed"], 0)
             self.assertEqual(c_after["revoked"] - c_before["revoked"], 1)
@@ -527,20 +485,14 @@ class TestFallbackFreezeAndSingleUseIntegrity(BaseGate5D30TestCase):
         with patch.dict(os.environ, _make_clean_env(), clear=True):
             c_before = get_grant_audit_counters()
             closer = AppCloser()
-            # Focus mismatch triggers pre-Alt+F4 fallback into _close_app_taskkill
-            mock_win32, mock_win32proc, mock_pyauto = _make_win32_mocks(fg_hwnd=999, enum_hwnd=777)
             eng = self._make_engine(allow_close=True)
 
             reached = threading.Event()
             proceed = threading.Event()
-            check_calls = [0]
 
             def _running_with_pause(proc_name):
-                check_calls[0] += 1
-                # Second call is inside _close_app_taskkill before taskkill dispatch
-                if check_calls[0] == 2:
-                    reached.set()
-                    assert proceed.wait(timeout=2.0)
+                reached.set()
+                assert proceed.wait(timeout=2.0)
                 return True
 
             def _toggle_controller():
@@ -548,15 +500,9 @@ class TestFallbackFreezeAndSingleUseIntegrity(BaseGate5D30TestCase):
                 eng.controller_mode = True
                 proceed.set()
 
-            def _subp(cmd, **kwargs):
-                if cmd and cmd[0] == "tasklist":
-                    return MagicMock(returncode=0, stdout='"notepad.exe","9999","Console","1","10,000 K"')
-                raise AssertionError(f"taskkill must NOT run after controller_mode freeze: {cmd}")
-
             t = threading.Thread(target=_toggle_controller)
             t.start()
-            with patch.dict("sys.modules", {"win32gui": mock_win32, "win32process": mock_win32proc, "pyautogui": mock_pyauto}), \
-                 patch("subprocess.run", side_effect=_subp), \
+            with patch("subprocess.run") as spied_subp, \
                  patch("time.sleep"), \
                  patch.object(closer, "is_process_running", side_effect=_running_with_pause):
                 res = eng.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer)))
@@ -564,61 +510,14 @@ class TestFallbackFreezeAndSingleUseIntegrity(BaseGate5D30TestCase):
 
             self.assertEqual(res.status, ExecutionStatus.FAILED)
             self.assertIn("development", res.error.lower())
-            mock_pyauto.hotkey.assert_not_called()
+            spied_subp.assert_not_called()
             c_after = get_grant_audit_counters()
             self.assertEqual(c_after["consumed"] - c_before["consumed"], 0)
 
     def test_07_environment_freeze_changes_during_taskkill_fallback(self):
-        """7. ANTIGRAVITY_AGENT=1 activating during focus-fail or ImportError taskkill fallback aborts taskkill."""
-        # A. Focus mismatch -> _close_app_taskkill -> env freeze activates during is_process_running
+        """7. ANTIGRAVITY_AGENT=1 activating while taskkill is prepared aborts it."""
         with patch.dict(os.environ, _make_clean_env(), clear=True):
             c_before = get_grant_audit_counters()
-            closer = AppCloser()
-            mock_win32, mock_win32proc, mock_pyauto = _make_win32_mocks(fg_hwnd=999, enum_hwnd=777)
-            eng = self._make_engine(allow_close=True)
-
-            reached = threading.Event()
-            proceed = threading.Event()
-            check_calls = [0]
-
-            def _running_pause(proc_name):
-                check_calls[0] += 1
-                if check_calls[0] == 2:
-                    reached.set()
-                    assert proceed.wait(timeout=2.0)
-                return True
-
-            def _set_env_freeze():
-                assert reached.wait(timeout=2.0)
-                os.environ["ANTIGRAVITY_AGENT"] = "1"
-                proceed.set()
-
-            subp_cmds = []
-
-            def _subp(cmd, **kwargs):
-                subp_cmds.append(list(cmd))
-                if cmd and cmd[0] == "tasklist":
-                    return MagicMock(returncode=0, stdout='"notepad.exe","9999","Console","1","10,000 K"')
-                return MagicMock(returncode=0, stdout="")
-
-            t = threading.Thread(target=_set_env_freeze)
-            t.start()
-            with patch.dict("sys.modules", {"win32gui": mock_win32, "win32process": mock_win32proc, "pyautogui": mock_pyauto}), \
-                 patch("subprocess.run", side_effect=_subp), \
-                 patch("time.sleep"), \
-                 patch.object(closer, "is_process_running", side_effect=_running_pause):
-                res = eng.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer)))
-            t.join(timeout=2.0)
-
-            self.assertEqual(res.status, ExecutionStatus.FAILED)
-            self.assertIn("development", res.error.lower())
-            self.assertEqual([c for c in subp_cmds if c and c[0] == "taskkill"], [])
-            mock_pyauto.hotkey.assert_not_called()
-            c_after = get_grant_audit_counters()
-            self.assertEqual(c_after["consumed"] - c_before["consumed"], 0)
-
-        # B. ImportError -> _close_app_taskkill -> env freeze activates during is_process_running
-        with patch.dict(os.environ, _make_clean_env(), clear=True):
             closer_b = AppCloser()
             eng_b = self._make_engine(allow_close=True)
             reached_b = threading.Event()
@@ -636,8 +535,7 @@ class TestFallbackFreezeAndSingleUseIntegrity(BaseGate5D30TestCase):
 
             t_b = threading.Thread(target=_set_env_freeze_b)
             t_b.start()
-            with patch.dict("sys.modules", {"win32gui": None}), \
-                 patch("subprocess.run") as spied_subp, \
+            with patch("subprocess.run") as spied_subp, \
                  patch.object(closer_b, "is_process_running", side_effect=_running_pause_b):
                 res_b = eng_b.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer_b)))
             t_b.join(timeout=2.0)
@@ -645,82 +543,41 @@ class TestFallbackFreezeAndSingleUseIntegrity(BaseGate5D30TestCase):
             self.assertEqual(res_b.status, ExecutionStatus.FAILED)
             self.assertIn("development", res_b.error.lower())
             spied_subp.assert_not_called()
+            self.assertEqual(get_grant_audit_counters()["consumed"] - c_before["consumed"], 0)
 
-    def test_08_failed_alt_f4_forbids_second_destructive_dispatch(self):
-        """8. Failed Alt+F4 leaves dispatch_consumed=True and blocks taskkill or second close attempt."""
+    def test_08_failed_close_forbids_second_destructive_dispatch(self):
+        """8. A failed close leaves dispatch_consumed=True and blocks taskkill or a second close attempt."""
         with patch.dict(os.environ, _make_clean_env(), clear=True):
             c_before = get_grant_audit_counters()
-            closer = AppCloser()
-            mock_win32, mock_win32proc, mock_pyauto = _make_win32_mocks()
-            mock_pyauto.hotkey.side_effect = RuntimeError("Alt+F4 failed")
+            closer = AppCloser(window_resolver=self.mock_resolver)
             eng = self._make_engine(allow_close=True)
-            subp_cmds = []
-
-            def _subp(cmd, **kwargs):
-                subp_cmds.append(list(cmd))
-                if cmd and cmd[0] == "tasklist":
-                    return MagicMock(returncode=0, stdout='"notepad.exe","9999","Console","1","10,000 K"')
-                return MagicMock(returncode=0, stdout="")
 
             # Wrap AppCloseAction.execute so we attempt a second dispatch inside the same grant scope
             orig_exec = AppCloseAction.execute
             secondary_outcomes = []
 
             def _exec_and_retry(self_act):
-                ok1, msg1, data1 = orig_exec(self_act)
-                ok2, msg2 = closer._close_app_taskkill("notepad")
-                ok3, msg3 = closer._close_app_window_safe("notepad")
-                secondary_outcomes.append((ok2, msg2))
-                secondary_outcomes.append((ok3, msg3))
-                return ok1, msg1, data1
+                result = orig_exec(self_act)
+                secondary_outcomes.append(closer._close_app_taskkill("notepad"))
+                secondary_outcomes.append(closer._close_windows("notepad", "notepad.exe"))
+                return result
 
-            with patch.dict("sys.modules", {"win32gui": mock_win32, "win32process": mock_win32proc, "pyautogui": mock_pyauto}), \
-                 patch("subprocess.run", side_effect=_subp), \
-                 patch("time.sleep"), \
+            with patch("subprocess.run") as spied_subp, \
+                 patch.object(self.mock_resolver, "close_window", return_value=False) as spied_close, \
                  patch.object(closer, "is_process_running", return_value=True), \
                  patch.object(AppCloseAction, "execute", new=_exec_and_retry):
                 res = eng.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer)))
 
             self.assertEqual(res.status, ExecutionStatus.FAILED)
-            self.assertEqual(len(secondary_outcomes), 2)
-            self.assertFalse(secondary_outcomes[0][0])
-            self.assertFalse(secondary_outcomes[1][0])
-            mock_pyauto.hotkey.assert_called_once_with("alt", "f4")
-            self.assertEqual([c for c in subp_cmds if c and c[0] == "taskkill"], [])
+            self.assertEqual([ok for ok, _msg in secondary_outcomes], [False, False])
+            spied_close.assert_called_once_with(1001)
+            spied_subp.assert_not_called()
             c_after = get_grant_audit_counters()
             self.assertEqual(c_after["consumed"] - c_before["consumed"], 1)
             self.assertEqual(c_after["revoked"] - c_before["revoked"], 1)
 
     def test_09_permitted_pre_dispatch_taskkill_fallback_remains_functional(self):
-        """9. Authorized pre-dispatch taskkill fallback succeeds once when neither freeze nor Alt+F4 ran."""
-        # A. Focus mismatch -> taskkill fallback
-        with patch.dict(os.environ, _make_clean_env(), clear=True):
-            c_before = get_grant_audit_counters()
-            closer = AppCloser()
-            mock_win32, mock_win32proc, mock_pyauto = _make_win32_mocks(fg_hwnd=999, enum_hwnd=777)
-            eng = self._make_engine(allow_close=True)
-            subp_cmds = []
-
-            def _subp(cmd, **kwargs):
-                subp_cmds.append(list(cmd))
-                if cmd and cmd[0] == "tasklist":
-                    return MagicMock(returncode=0, stdout='"notepad.exe","9999","Console","1","10,000 K"')
-                return MagicMock(returncode=0, stdout="SUCCESS")
-
-            with patch.dict("sys.modules", {"win32gui": mock_win32, "win32process": mock_win32proc, "pyautogui": mock_pyauto}), \
-                 patch("subprocess.run", side_effect=_subp), \
-                 patch("time.sleep"), \
-                 patch.object(closer, "is_process_running", side_effect=[True, True, False]):
-                res = eng.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer)))
-
-            self.assertEqual(res.status, ExecutionStatus.SUCCESS)
-            mock_pyauto.hotkey.assert_not_called()
-            self.assertEqual([c for c in subp_cmds if c and c[0] == "taskkill"], [["taskkill", "/IM", "notepad.exe"]])
-            c_after = get_grant_audit_counters()
-            self.assertEqual(c_after["consumed"] - c_before["consumed"], 1)
-            self.assertEqual(c_after["revoked"] - c_before["revoked"], 1)
-
-        # B. ImportError (pywin32 unavailable) -> taskkill fallback
+        """9. Authorized taskkill succeeds once for an engine without a window resolver."""
         with patch.dict(os.environ, _make_clean_env(), clear=True):
             c_before_b = get_grant_audit_counters()
             closer_b = AppCloser()
@@ -731,8 +588,7 @@ class TestFallbackFreezeAndSingleUseIntegrity(BaseGate5D30TestCase):
                 subp_cmds_b.append(list(cmd))
                 return MagicMock(returncode=0, stdout="SUCCESS")
 
-            with patch.dict("sys.modules", {"win32gui": None}), \
-                 patch("subprocess.run", side_effect=_subp_b), \
+            with patch("subprocess.run", side_effect=_subp_b), \
                  patch("time.sleep"), \
                  patch.object(closer_b, "is_process_running", side_effect=[True, False]):
                 res_b = eng_b.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer_b)))

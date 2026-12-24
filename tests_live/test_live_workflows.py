@@ -392,6 +392,44 @@ class TestWindows(WorkflowCase):
         self.assertTrue(ctypes.windll.user32.IsZoomed(mine.hwnd))
         self.assert_ends(lines, DONE, DONE)
 
+    def test_close_an_app_closes_each_of_its_windows_and_nothing_else(self):
+        """The prompt says EVERY window. The window with the focus belongs to another program and must stay."""
+        import ctypes
+
+        notepads = [self.start_notepad().hwnd, self.start_notepad().hwnd]
+        ctypes.windll.user32.ShowWindow(notepads[0], 6)  # minimized
+        self.may_show.add("Character Map")
+        other = subprocess.Popen(["charmap.exe"])
+        self.addCleanup(other.wait, 10)
+        self.addCleanup(other.kill)
+        self.assertTrue(_wait_until(lambda: any(w.pid == other.pid for w in windows()), 15), "Character Map must open")
+        charmap = next(w.hwnd for w in windows() if w.pid == other.pid)
+        ctypes.windll.user32.SetForegroundWindow(charmap)
+        lines = self.run_goal("Close Notepad", "Close EVERY window of an app")
+        self.assertEqual([hwnd for hwnd in notepads if ctypes.windll.user32.IsWindow(hwnd)], [])
+        self.assertTrue(ctypes.windll.user32.IsWindow(charmap), "Character Map was closed")
+        self.assertEqual(self.new("notepad.exe"), set())
+        self.assert_ends(lines, DONE)
+
+    def test_close_file_explorer_leaves_the_taskbar_and_the_desktop(self):
+        """One explorer.exe owns the folder windows, the taskbar and the desktop."""
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        shell = [user32.FindWindowW("Shell_TrayWnd", None), user32.FindWindowW("Progman", None)]
+        self.assertTrue(all(shell), "this desktop has a taskbar")
+
+        def folder_windows():
+            return [w for w in windows() if w.class_name == "CabinetWClass"]
+        self.may_show |= {"Documents", "Documents - File Explorer", "File Explorer"}
+        os.startfile(DOCUMENTS)
+        self.assertTrue(_wait_until(lambda: any(w.title.startswith("Documents") for w in folder_windows()), 30),
+                        "the folder must open")
+        lines = self.run_goal("Close File Explorer", "Close EVERY window of an app")
+        self.assertEqual(folder_windows(), [])
+        self.assertEqual([user32.FindWindowW("Shell_TrayWnd", None), user32.FindWindowW("Progman", None)], shell)
+        self.assert_ends(lines, DONE)
+
     def store_window(self, title):
         """The window of a Store app, found by its exact title and class, or None."""
         import ctypes
