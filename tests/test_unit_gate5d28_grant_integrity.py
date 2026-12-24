@@ -39,6 +39,7 @@ from close_authorization import (
     verify_close_authorization,
 )
 from execution_engine import ExecutionEngine
+from executor import windows_program
 import tempfile
 import shutil
 from app_resolver import AppResolver
@@ -387,7 +388,7 @@ class TestReplayAndSingleUseIntegrity(BaseM5D28TestCase):
 
             def _fake_taskkill(cmd, **kwargs):
                 nonlocal taskkill_count
-                if cmd and cmd[0] == "taskkill":
+                if cmd and cmd[0] == windows_program("taskkill.exe"):
                     taskkill_count += 1
                 return MagicMock(returncode=0, stdout="")
 
@@ -582,7 +583,7 @@ class TestConcurrencyAndContextIsolation(BaseM5D28TestCase):
 
             def _fake_taskkill(cmd, **kwargs):
                 nonlocal taskkill_calls
-                if cmd and cmd[0] == "taskkill":
+                if cmd and cmd[0] == windows_program("taskkill.exe"):
                     taskkill_calls += 1
                 return MagicMock(returncode=0, stdout="")
 

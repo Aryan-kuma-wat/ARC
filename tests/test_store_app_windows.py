@@ -21,6 +21,7 @@ from actions import AppCloseAction, WindowFocusAction
 from app_closer import AppCloser
 from arc_engine import ArcEngine
 from execution_engine import ExecutionEngine
+from executor import windows_program
 from models import ExecutionStatus, ExpectedState, ExpectedWindowState, Intent, Plan, WindowDisplayState, WindowInfo
 from observer import Observer
 from verifier import Verifier
@@ -83,7 +84,7 @@ class StoreAppCase(unittest.TestCase):
     def assert_no_other_way_was_used(self):
         self.assertEqual(self.keys.mock_calls, [])
         for call in self.run_program.call_args_list:
-            self.assertEqual(call.args[0][0], "tasklist", "only reading is allowed")
+            self.assertEqual(call.args[0][0], windows_program("tasklist.exe"), "only reading is allowed")
 
 
 class TestCloseStoreApp(StoreAppCase):
@@ -221,6 +222,10 @@ class TestCloseOrdinaryApp(StoreAppCase):
         with mock.patch("app_closer.sys.executable", os.path.join("x", "ARC.exe")):
             self.assertEqual(self.close("arc").status, ExecutionStatus.FAILED)
         self.assertEqual(self.desktop.asked, [])
+        with mock.patch("app_closer.sys.executable", os.path.join("x", "ARC-Window.exe")), \
+                mock.patch("app_closer.sys.frozen", True, create=True):
+            self.assertEqual(self.close("arc").status, ExecutionStatus.FAILED)
+        self.assertEqual(self.desktop.asked, [])
         self.desktop.add_window(window(61, "Arc.exe", pid=os.getpid()))
         self.assertEqual(self.close("arc").status, ExecutionStatus.FAILED)  # its own window is left, and it says so
         self.assertEqual(self.desktop.asked, [60])
@@ -239,6 +244,18 @@ class TestCloseOrdinaryApp(StoreAppCase):
         self.assertEqual(result.status, ExecutionStatus.NOT_VERIFIED)
         self.assertIn("tray", result.message)
 
+    def test_a_program_that_runs_on_without_a_window_is_reported(self):
+        """Discord, Slack and others keep running in the tray after their window is gone."""
+        for tasks, expected, text in (('"NOTEPAD.EXE","9"\r\n', ExecutionStatus.PARTIAL, "is still running"),
+                                      ("", ExecutionStatus.PARTIAL, "could not be checked"),
+                                      ('"notepad++.exe","9"\r\n', ExecutionStatus.SUCCESS, "")):
+            with self.subTest(tasks=tasks):
+                self.run_program.return_value.stdout = tasks
+                self.desktop.add_window(window(NOTEPAD, "notepad.exe"))
+                result = self.close("notepad")
+                self.assertEqual(result.status, expected, result.message)
+                self.assertIn(text, result.verification_results[0].details)
+
     def test_a_hidden_helper_window_that_stays_does_not_matter(self):
         self.desktop.add_window(window(41, "notepad.exe", "Default IME", class_name="IME", **HIDDEN))
         self.desktop.set_close_failure(41)  # Windows' own rule: ARC never asks a hidden window
@@ -253,7 +270,7 @@ class TestCloseOrdinaryApp(StoreAppCase):
 class TestVerification(StoreAppCase):
     def verify(self, desktop):
         state = ExpectedState(expect_process_running=False, action_kind="app_close", description="closed",
-                              app_close={"process": "CalculatorApp.exe", "windows": [CALC]})
+                              app_close={"process": "CalculatorApp.exe", "windows": [CALC], "store": True})
         with mock.patch.object(Observer._observe_app_close, "__defaults__", (0.0,)):
             seen = Observer(window_resolver=desktop).observe_state(state)
         return Verifier().verify(state, seen, "AppClose").status

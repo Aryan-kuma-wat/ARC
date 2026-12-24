@@ -142,7 +142,8 @@ class TestInstaller(unittest.TestCase):
 
     def test_nothing_unwanted_is_packed(self):
         modules, _main = packed()
-        unwanted = {"mouseinfo", "fuzzywuzzy", "Levenshtein", "numpy", "cv2", "pytest", "PyInstaller"}
+        unwanted = {"pyautogui", "win32gui", "win32api", "PIL", "mouseinfo", "fuzzywuzzy",
+                    "Levenshtein", "numpy", "cv2", "pytest", "PyInstaller"}
         self.assertEqual({name.split(".")[0] for name in modules} & unwanted, set())
 
     def test_no_api_key_is_packed(self):
@@ -239,15 +240,14 @@ class TestInstaller(unittest.TestCase):
 
     def test_programs_opened_by_the_build_do_not_get_its_folders(self):
         """
-        Builds a small program with ARC.spec's own settings. It imports what app_closer.py needs, opens a Tk window as
-        ARC does, and starts a Python that prints the DLL folder and the Tk folders it inherited. Before the window
-        and after it, because the terminal ARC.exe never opens one.
+        Builds a small program with ARC.spec's own settings. It opens a Tk window as ARC does, and starts a Python that
+        prints the DLL folder and the Tk folders it inherited. Before the window and after it, because the terminal
+        ARC.exe never opens one.
         """
         child = ("import ctypes, os; b = ctypes.create_unicode_buffer(999); "
                  "ctypes.windll.kernel32.GetDllDirectoryW(999, b); "
                  "print('dll folder [' + b.value + ']', [n for n in ('TCL_LIBRARY', 'TK_LIBRARY') if n in os.environ])")
-        probe = ("import subprocess, win32gui, win32process, pyautogui, arc_window\n"
-                 "pyautogui.hotkey\n"
+        probe = ("import subprocess, arc_window\n"
                  f"look = [{sys.executable!r}, '-c', {child!r}]\n"
                  "subprocess.run(look)\n"
                  "root = arc_window.start_tk()\n"

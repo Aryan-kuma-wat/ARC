@@ -11,7 +11,8 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from close_authorization import dispatch_close_operation, verify_close_authorization
-from window_resolver import EXPLORER, IWindowResolver, shows_app
+from executor import windows_program
+from window_resolver import EXPLORER, IWindowResolver, is_store_frame, shows_app
 
 
 class AppCloser:
@@ -84,7 +85,7 @@ class AppCloser:
     def __init__(self, window_resolver: Optional[IWindowResolver] = None):
         # Finds and closes the windows; it must itself be allowed to close.
         self.window_resolver = window_resolver
-        # What the last close_app() asked to close: {"process", "windows": [hwnd]}
+        # What the last close_app() asked to close: {"process", "windows": [hwnd], "store": bool}
         self.last_app_close: Optional[Dict[str, object]] = None
         # Common app name to process name mappings
         self.process_name_map = dict(self.DEFAULT_PROCESS_NAME_MAP)
@@ -135,6 +136,8 @@ class AppCloser:
     def _runs_arc(self, process_name: str) -> bool:
         """True for programs that ARC may be running in: a terminal, Python, or the installed ARC itself."""
         own = [*self.controller_processes, os.path.basename(sys.executable or "")]
+        if getattr(sys, "frozen", False):  # ARC-Window.exe must not close a terminal that runs ARC.exe
+            own.append("ARC.exe")
         return process_name.lower() in (name.lower() for name in own)
 
     def _close_windows(self, app_name: str, process_name: str) -> Tuple[bool, str]:
@@ -152,6 +155,7 @@ class AppCloser:
             return False, f"{app_name.title()} has no open window that ARC can find. Nothing was closed."
 
         asked: List[int] = []
+        store = any(is_store_frame(w) for w in targets)
 
         def request_close() -> None:
             for target in targets:
@@ -171,7 +175,7 @@ class AppCloser:
             return False, message
         if not asked:
             return False, f"Windows did not accept the request to close {app_name}."
-        self.last_app_close = {"process": process_name, "windows": asked}
+        self.last_app_close = {"process": process_name, "windows": asked, "store": store}
         return True, f"Asked {app_name} to close."
 
     def _close_app_taskkill(self, app_name: str) -> Tuple[bool, str]:
@@ -209,7 +213,7 @@ class AppCloser:
                 action_name="AppClose",
                 target=app_name,
                 dispatch_fn=lambda: subprocess.run(
-                    ['taskkill', '/IM', process_name],
+                    [windows_program('taskkill.exe'), '/IM', process_name],
                     capture_output=True,
                     text=True,
                     timeout=5
@@ -247,7 +251,7 @@ class AppCloser:
         try:
             # Use tasklist to check if process exists
             result = subprocess.run(
-                ['tasklist', '/FI', f'IMAGENAME eq {process_name}'],
+                [windows_program('tasklist.exe'), '/FI', f'IMAGENAME eq {process_name}'],
                 capture_output=True,
                 text=True,
                 timeout=3

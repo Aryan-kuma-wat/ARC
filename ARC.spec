@@ -2,11 +2,6 @@
 # Builds dist/ARC, the program that installer/ARC.iss packs. See docs/INSTALLER.md.
 # ARC.exe is the terminal and ARC-Window.exe the window. Both are arc.py; only the second has no console.
 
-# ARC does not use these. pyautogui imports them only if they are there.
-#   mouseinfo: GPLv3, which does not fit ARC's MIT license.
-#   cv2, numpy: large, and only for finding pictures on the screen.
-UNUSED = ['mouseinfo', 'cv2', 'numpy']
-
 a = Analysis(
     ['arc.py'],
     pathex=[],
@@ -16,7 +11,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=['installer/restore_dll_search.py'],
-    excludes=UNUSED,
+    excludes=[],
     noarchive=False,
     optimize=0,
 )

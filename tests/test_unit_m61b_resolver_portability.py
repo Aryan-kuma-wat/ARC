@@ -16,7 +16,7 @@ from action_registry import ActionRegistry
 from actions import AppLaunchAction, FileOpenAction, WebOpenAction
 from app_resolver import AppResolver
 from arc_engine import ArcEngine
-from executor import Executor, outside_terminal
+from executor import Executor, outside_terminal, windows_program
 from file_resolver import FileResolver
 from models import Intent
 from planner import Planner
@@ -70,7 +70,7 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
 
         self.assertTrue(ok, msg)
         mock_popen.assert_called_once_with(
-            ["explorer.exe", r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"],
+            [windows_program("explorer.exe"), r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"],
             shell=False, **outside_terminal(""),
         )
 

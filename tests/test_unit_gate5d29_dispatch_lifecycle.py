@@ -34,6 +34,7 @@ from close_authorization import (
     verify_close_authorization,
 )
 from execution_engine import ExecutionEngine
+from executor import windows_program
 from models import (
     ActionSpec,
     ExecutionStatus,
@@ -188,6 +189,25 @@ class TestWindowCloseAndTaskkillLifecycle(BaseM5D29TestCase):
             self.assertEqual(c_after["consumed"] - c_before["consumed"], 1)
             self.assertEqual(c_after["revoked"] - c_before["revoked"], 1)
 
+    def test_01b_the_closer_stage_works_once_per_approved_step(self):
+        """1b. A second close_app() under the same grant is refused before it looks at any window."""
+        with patch.dict(os.environ, _make_clean_env(), clear=True):
+            closer = AppCloser(window_resolver=self.mock_resolver)
+            outcomes = []
+
+            def _enter_twice(app_name):
+                for _ in range(2):
+                    outcomes.append(closer._check_close_authorization(app_name, stage="closer"))
+                return False, "stopped by the test"
+
+            with patch.object(closer, "close_app", side_effect=_enter_twice), \
+                 patch.object(self.mock_resolver, "close_window") as spied_close:
+                self._make_engine(allow_close=True).execute_plan(
+                    _make_plan("CLOSE_APP", AppCloseAction("notepad", closer)))
+            self.assertIsNone(outcomes[0])
+            self.assertIn("close dispatcher already consumed", outcomes[1])
+            spied_close.assert_not_called()
+
     def test_02_enum_windows_error_fails_closed_without_taskkill(self):
         """2. A failure to list the windows aborts cleanly without escalating to taskkill."""
         with patch.dict(os.environ, _make_clean_env(), clear=True):
@@ -219,7 +239,7 @@ class TestWindowCloseAndTaskkillLifecycle(BaseM5D29TestCase):
                  patch.object(closer, "is_process_running", side_effect=[True, False]):
                 res = eng.execute_plan(_make_plan("CLOSE_APP", AppCloseAction("notepad", closer)))
                 self.assertEqual(res.status, ExecutionStatus.SUCCESS)
-            self.assertEqual([c.args[0] for c in spied_subp.call_args_list], [["taskkill", "/IM", "notepad.exe"]])
+            self.assertEqual([c.args[0] for c in spied_subp.call_args_list], [[windows_program("taskkill.exe"), "/IM", "notepad.exe"]])
             c_after = get_grant_audit_counters()
             self.assertEqual(c_after["issued"] - c_before["issued"], 1)
             self.assertEqual(c_after["consumed"] - c_before["consumed"], 1)
@@ -282,7 +302,7 @@ class TestWindowCloseAndTaskkillLifecycle(BaseM5D29TestCase):
                 self.assertEqual(res.status, ExecutionStatus.FAILED)
                 self.assertIn("timeout", res.error.lower())
 
-            self.assertEqual(subp_cmds, [["taskkill", "/IM", "notepad.exe"]])
+            self.assertEqual(subp_cmds, [[windows_program("taskkill.exe"), "/IM", "notepad.exe"]])
 
             # B. Unmapped app name fails safely without AttributeError on None.lower()
             with patch.object(closer, "is_process_running", return_value=True), \

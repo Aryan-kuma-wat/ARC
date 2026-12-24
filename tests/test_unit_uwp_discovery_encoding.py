@@ -25,6 +25,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from app_resolver import AppResolver
+from executor import windows_program
 
 
 class TestUwpDiscoveryEncoding(unittest.TestCase):
@@ -48,7 +49,7 @@ class TestUwpDiscoveryEncoding(unittest.TestCase):
 
         self.assertEqual(uwp["calculator"], "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
         self.assertEqual(uwp["photos"], "Microsoft.Windows.Photos_8wekyb3d8bbwe!App")
-        self.assertEqual(captured["cmd"][0], "powershell")
+        self.assertEqual(captured["cmd"][0], windows_program("powershell.exe"))
         self.assertIn("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)", captured["cmd"][-1])
         self.assertIn("$OutputEncoding = [System.Text.UTF8Encoding]::new($false)", captured["cmd"][-1])
         self.assertTrue(captured["kwargs"].get("text"))
