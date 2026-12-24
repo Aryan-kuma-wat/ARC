@@ -276,6 +276,10 @@ class TestWindows(WorkflowCase):
                 self.assertTrue(_wait_until(lambda: self.store_window("Settings"), 30), "Settings must open")
                 settings = self.store_window("Settings")
                 self.assertEqual(owner(settings), owner(other), "both windows must have the same owner")
+                from windows_resolver import WindowsApiResolver
+                shown = [(w.hwnd, w.process_name, WindowsApiResolver()._frame_app_id(w.hwnd)) for w in windows()
+                         if w.class_name == "ApplicationFrameWindow"]
+                print("[live] Store app windows:", shown)
                 if not minimized:
                     for goal, step, happened in (
                         ("Move Settings to 40 50", "Move window", lambda: bounds()[:2] == (40, 50)),

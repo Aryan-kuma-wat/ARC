@@ -228,7 +228,8 @@ class WindowsApiResolver(IWindowResolver):
             # IPropertyStore: 0-2 IUnknown (2 is Release), 3 GetCount, 4 GetAt, 5 GetValue.
             get_value = ctypes.WINFUNCTYPE(
                 ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_PROPERTYKEY), ctypes.POINTER(_PROPVARIANT))(table[5])
-            if get_value(store, ctypes.byref(_PKEY_APPUSERMODEL_ID), ctypes.byref(value)) != 0:
+            # A negative result is a failure. Windows returns a positive one here together with a valid value.
+            if get_value(store, ctypes.byref(_PKEY_APPUSERMODEL_ID), ctypes.byref(value)) < 0:
                 return None
             return ctypes.wstring_at(value.pointer) if value.vt == _VT_LPWSTR and value.pointer else None
         except Exception:
