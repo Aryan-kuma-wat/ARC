@@ -203,6 +203,7 @@ class TestCloseOrdinaryApp(StoreAppCase):
         self.assertEqual(result.status, ExecutionStatus.FAILED)
         self.assertIn("no open window", result.message)
         self.desktop.add_window(window(54, "explorer.exe", class_name="CabinetWClass"))
+        self.run_program.return_value.stdout = '"explorer.exe","4"\r\n'  # it always runs: it is also the taskbar
         self.assertEqual(self.close("file explorer").status, ExecutionStatus.SUCCESS)
         self.assertEqual(self.desktop.asked, [54])
         self.assert_no_other_way_was_used()

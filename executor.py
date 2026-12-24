@@ -158,21 +158,23 @@ _WINDOWS_PROGRAMS = {
 }
 
 
+def windows_folder() -> str:
+    """The Windows folder, as Windows gives it and not from an environment variable. Raises OSError if it gives none."""
+    if os.name != "nt":
+        return r"C:\Windows"  # only for tests on other systems
+    found = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetSystemWindowsDirectoryW(found, len(found))
+    if not 0 < length < len(found):
+        raise OSError("Windows did not say where its folder is.")
+    return found.value
+
+
 def windows_program(name: str) -> str:
     """
     The full path of a Windows tool that ARC itself starts. Given a bare name, Windows looks in ARC's own folder and
-    in the current folder first, so a file planted there would run instead. The folder comes from Windows, not from an
-    environment variable. Raises KeyError for any other program, and OSError if Windows gives no folder.
+    in the current folder first, so a file planted there would run instead. Raises KeyError for any other program.
     """
-    folder = _WINDOWS_PROGRAMS[name]
-    windows = r"C:\Windows"  # only for tests on other systems
-    if os.name == "nt":
-        found = ctypes.create_unicode_buffer(32768)
-        length = ctypes.windll.kernel32.GetSystemWindowsDirectoryW(found, len(found))
-        if not 0 < length < len(found):
-            raise OSError("Windows did not say where its folder is.")
-        windows = found.value
-    return ntpath.join(windows, folder, name)
+    return ntpath.join(windows_folder(), _WINDOWS_PROGRAMS[name], name)
 
 
 def _is_unresolved_reparse_point(real_path: str) -> Tuple[bool, str]:
@@ -510,18 +512,14 @@ class Executor:
                     return False, f"Failed to launch application: {reason}"
             else:
                 resolved = shutil.which(target)
-                if resolved:
-                    if ("\\" in resolved) or ("/" in resolved) or bool(os.path.splitdrive(resolved)[0]):
-                        ok_res, canonical_res, reason = validate_trusted_executable_path(
-                            resolved, trusted_roots=self._trusted_roots
-                        )
-                        if not ok_res:
-                            return False, f"Failed to launch application: {reason}"
-                        launch_target = canonical_res
-                    else:
-                        launch_target = resolved
-                else:
+                if not resolved:
                     return False, f"Failed to launch application: unverified or missing bare executable '{target}'."
+                # Also refuses a result without a folder, which an empty PATH entry can give.
+                ok_res, launch_target, reason = validate_trusted_executable_path(
+                    resolved, trusted_roots=self._trusted_roots
+                )
+                if not ok_res:
+                    return False, f"Failed to launch application: {reason}"
 
             launch_lower = launch_target.lower()
             if launch_lower.endswith((".bat", ".cmd")):

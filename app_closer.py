@@ -142,7 +142,7 @@ class AppCloser:
 
     def _close_windows(self, app_name: str, process_name: str) -> Tuple[bool, str]:
         """
-        Send one WM_CLOSE, the same as the X button, to each window that belongs to exactly this app
+        Send one WM_CLOSE, the usual request to close, to each window that belongs to exactly this app
         (window_resolver.shows_app). The resolver refuses windows that the app itself keeps hidden. The check just
         before each request and the request are not atomic.
         """

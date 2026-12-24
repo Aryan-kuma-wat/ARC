@@ -18,6 +18,7 @@ from typing import Any, Callable, List, Optional, Set
 from ctypes import wintypes
 
 from close_authorization import is_close_dispatch_frozen
+from executor import windows_folder
 from models import (
     WindowDisplayState,
     WindowInfo,
@@ -128,7 +129,8 @@ class WindowsApiResolver(IWindowResolver):
 
         # Only used for Store app windows. Absent with test doubles, which override the methods that use them.
         native = self._is_windows and user32 is None
-        self._dwmapi = ctypes.windll.dwmapi if native else None
+        # Unlike the others, Windows does not always take this DLL from its own folder, so the path is given.
+        self._dwmapi = ctypes.WinDLL(os.path.join(windows_folder(), "System32", "dwmapi.dll")) if native else None
         self._shell32 = ctypes.windll.shell32 if native else None
         if native:
             self._setup_store_app_signatures()

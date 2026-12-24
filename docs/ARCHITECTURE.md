@@ -78,10 +78,10 @@ the report says what was done and what was not. ARC does not undo steps.
 | A bad step hidden late in a chain | The whole chain is checked before step 1 | `test_unit_gate5c13_atomic_preflight.py` |
 | Text that fakes or hides a line of the prompt | Values are quoted on one line, invisible and reordering characters are shown as codes, and a value too long to show is refused | `test_permission_prompt.py` |
 | The target changes between the prompt and the action | Locked plan, second check of the identity just before the action | `test_unit_gate5d19_target_identity_revalidation.py` |
-| The wrong window closes | Closing needs a single-use grant, bound to one step of one engine. Each window gets the same request as its X button. No keys are sent | `test_unit_gate5d27_direct_close_boundary.py`, `test_store_app_windows.py` |
+| The wrong window closes | Closing needs a single-use grant, bound to one step of one engine. Each window gets `WM_CLOSE`, the usual request to close, so an app can still ask about unsaved work. No keys are sent | `test_unit_gate5d27_direct_close_boundary.py`, `test_store_app_windows.py` |
 | A fake program under a known name | A program must be in a trusted install folder, shortcuts are followed to the program that they start, and links are refused | `test_unit_execution_boundary.py` |
 | A fake Windows tool in the current folder | ARC starts its Windows tools by their full path | `test_unit_execution_boundary.py` |
-| Harmful code in a package that ARC depends on | There is none: ARC uses only Python's standard library | `test_unit_execution_boundary.py` |
+| Harmful code in a package that ARC depends on | There is none: ARC uses only Python's standard library. The installed program also holds Python, Tcl/Tk and PyInstaller's starter | `test_unit_execution_boundary.py` |
 | Leaving an approved folder with `..`, a link or a short name | Strict path reading, and a check of the real path | `test_file_actions.py` |
 | Overwriting or losing a file | Windows refuses an existing target. There is no delete action | `test_file_actions.py` |
 | An address that is not what it seems | Only `http` and `https`, no user names in addresses, and the prompt shows the real host | `test_web_actions.py` |
@@ -118,6 +118,8 @@ These are known and accepted. The prompt is the last defence for most of them.
   Private names in Python are a convention, not isolation.
 - **Another program running as you can interfere.** It can send clicks or keys to ARC, cover the prompt, change the
   settings files or edit the history.
+- **A program that ARC starts can still reach ARC's terminal on purpose** (`AttachConsole`). It could then write a line
+  that looks like ARC's.
 - **Check and action are two steps.** Another program could change a window or a file in the short time between them.
 - **ARC approves a path or an address, not its content.** A document can change after you said yes, and a website can
   redirect.
