@@ -772,9 +772,10 @@ class Observer:
 
                 while True:
                     refreshed = self.window_resolver.get_window_by_hwnd(target_hwnd_resolved)
-                    # Only a window on the screen can be asked to close, so a Store app's frame that Windows has
-                    # since taken off the screen is closed even if Windows keeps the frame.
-                    if refreshed is None or (is_store_frame(refreshed) and not refreshed.is_visible):
+                    # Windows may keep an empty, hidden frame after a Store app's window has closed. A hidden frame
+                    # that still shows the app can be on another virtual desktop, so it is not closed.
+                    if refreshed is None or (is_store_frame(refreshed) and not refreshed.is_visible and (
+                            self.window_resolver.get_process_name(refreshed) or "").lower() == STORE_FRAME_HOST):
                         closed = True
                         break
                     target_window = refreshed
@@ -963,8 +964,9 @@ class Observer:
 
     def _observe_store_app_close(self, close: Optional[Dict[str, Any]], timeout_s: float = 5.0) -> Dict[str, Any]:
         """
-        Which windows of a Store app are left after a close request: ``open`` on the screen, and ``hidden`` ones
-        that were already hidden when they were asked, such as a window on another virtual desktop.
+        Which windows of a Store app are left after a close request: ``open`` on the screen, and ``hidden`` ones that
+        still show the app, such as a window on another virtual desktop. Hidden alone is not closed: the user may have
+        switched desktop while the app asks about unsaved work.
         """
         seen: Dict[str, Any] = {"telemetry_available": False, "open": [], "hidden": []}
         if not close or self.window_resolver is None:
@@ -980,11 +982,11 @@ class Observer:
                 return dict(seen, telemetry_available=False, error=f"{type(exc).__name__}: {exc}")
             if not windows:  # a desktop always has windows, so this is a failed read, not an empty desktop
                 return dict(seen, telemetry_available=False, error="No window could be read.")
-            # A window that was asked still counts while its app cannot be identified.
-            left = [w for w in windows if w.hwnd in names and (
-                names[w.hwnd] == process or (w.hwnd in asked and names[w.hwnd] == STORE_FRAME_HOST))]
+            # A window that was asked still counts while it is on the screen and its app cannot be identified.
+            left = [w for w in windows if w.hwnd in names and (names[w.hwnd] == process or (
+                w.is_visible and w.hwnd in asked and names[w.hwnd] == STORE_FRAME_HOST))]
             seen = {"telemetry_available": True, "open": [w.hwnd for w in left if w.is_visible],
-                    "hidden": [w.hwnd for w in left if not w.is_visible and asked.get(w.hwnd) is not True]}
+                    "hidden": [w.hwnd for w in left if not w.is_visible]}
             if not (seen["open"] or seen["hidden"]) or time.monotonic() >= deadline:
                 return seen
             time.sleep(0.1)

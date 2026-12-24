@@ -87,7 +87,7 @@ class AppCloser:
     def __init__(self, window_resolver: Optional[IWindowResolver] = None):
         # Finds and closes Store app windows; it must itself be allowed to close.
         self.window_resolver = window_resolver
-        # What the last close_app() asked a Store app to close: {"process", "windows": {hwnd: was on screen}}
+        # What the last close_app() asked a Store app to close: {"process", "windows": [hwnd]}
         self.last_store_app_close: Optional[Dict[str, object]] = None
         # Common app name to process name mappings
         self.process_name_map = dict(self.DEFAULT_PROCESS_NAME_MAP)
@@ -183,7 +183,7 @@ class AppCloser:
                 return False, f"{app_name.title()} has no open window that ARC can find. Nothing was closed."
             return None
 
-        asked: Dict[int, bool] = {}
+        asked: List[int] = []
 
         def request_close() -> None:
             for target in targets:
@@ -191,7 +191,7 @@ class AppCloser:
                 if live is None or live.pid != target.pid or not belongs(live):
                     continue
                 if self.window_resolver.close_window(target.hwnd):
-                    asked[target.hwnd] = target.is_visible
+                    asked.append(target.hwnd)
 
         dispatched, message, _ = dispatch_close_operation(
             action_name="AppClose",

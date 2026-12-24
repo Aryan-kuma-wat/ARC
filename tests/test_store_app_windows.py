@@ -20,7 +20,7 @@ from actions import AppCloseAction, WindowFocusAction
 from app_closer import AppCloser
 from arc_engine import ArcEngine
 from execution_engine import ExecutionEngine
-from models import ExecutionStatus, ExpectedState, Intent, Plan, WindowDisplayState, WindowInfo
+from models import ExecutionStatus, ExpectedState, ExpectedWindowState, Intent, Plan, WindowDisplayState, WindowInfo
 from observer import Observer
 from verifier import Verifier
 from window_resolver import STORE_CORE_CLASS, STORE_FRAME_CLASS, MockWindowResolver
@@ -170,9 +170,9 @@ class TestCloseStoreApp(StoreAppCase):
 
 
 class TestVerification(StoreAppCase):
-    def verify(self, desktop, windows=None):
+    def verify(self, desktop):
         state = ExpectedState(expect_process_running=False, action_kind="store_app_close", description="closed",
-                              store_app_close={"process": "CalculatorApp.exe", "windows": windows or {CALC: True}})
+                              store_app_close={"process": "CalculatorApp.exe", "windows": [CALC]})
         with mock.patch.object(Observer._observe_store_app_close, "__defaults__", (0.0,)):
             seen = Observer(window_resolver=desktop).observe_state(state)
         return Verifier().verify(state, seen, "AppClose").status
@@ -180,22 +180,33 @@ class TestVerification(StoreAppCase):
     def test_outcomes(self):
         calc, other = frame(CALC, "CalculatorApp.exe", "Calculator"), frame(SETTINGS, "SystemSettings.exe", "Settings")
         cases = [
-            ("gone", [other], None, ExecutionStatus.SUCCESS),
-            ("its handle now shows another app", [replace(other, hwnd=CALC)], None, ExecutionStatus.SUCCESS),
-            ("taken off the screen", [other, replace(calc, **HIDDEN)], None, ExecutionStatus.SUCCESS),
-            ("still open", [calc], None, ExecutionStatus.FAILED),
-            ("still open, app not identified", [replace(calc, process_name="ApplicationFrameHost.exe")], None,
+            ("gone", [other], ExecutionStatus.SUCCESS),
+            ("its handle now shows another app", [replace(other, hwnd=CALC)], ExecutionStatus.SUCCESS),
+            ("only an empty hidden frame is left",
+             [other, replace(calc, process_name="ApplicationFrameHost.exe", **HIDDEN)], ExecutionStatus.SUCCESS),
+            ("moved to another desktop", [other, replace(calc, **HIDDEN)], ExecutionStatus.NOT_VERIFIED),
+            ("still open", [calc], ExecutionStatus.FAILED),
+            ("still open, app not identified", [replace(calc, process_name="ApplicationFrameHost.exe")],
              ExecutionStatus.FAILED),
-            ("still open, no name", [replace(calc, process_name=None)], None, ExecutionStatus.FAILED),
-            ("another window open", [replace(calc, hwnd=11)], None, ExecutionStatus.FAILED),
-            ("was hidden before and still there", [replace(calc, **HIDDEN)], {CALC: False},
-             ExecutionStatus.NOT_VERIFIED),
-            ("another hidden window", [replace(calc, hwnd=11, **HIDDEN)], None, ExecutionStatus.NOT_VERIFIED),
-            ("nothing could be read", [], None, ExecutionStatus.NOT_VERIFIED),
+            ("still open, no name", [replace(calc, process_name=None)], ExecutionStatus.FAILED),
+            ("another window open", [replace(calc, hwnd=11)], ExecutionStatus.FAILED),
+            ("another hidden window", [replace(calc, hwnd=11, **HIDDEN)], ExecutionStatus.NOT_VERIFIED),
+            ("nothing could be read", [], ExecutionStatus.NOT_VERIFIED),
         ]
-        for name, windows, asked, expected in cases:
+        for name, windows, expected in cases:
             with self.subTest(name):
-                self.assertEqual(self.verify(Desktop(*windows), asked), expected)
+                self.assertEqual(self.verify(Desktop(*windows)), expected)
+
+    def test_one_window_that_only_left_the_screen_is_not_closed(self):
+        calc = frame(CALC, "CalculatorApp.exe", "Calculator", **HIDDEN)
+        for name, app, closed in (("still shows the app", "CalculatorApp.exe", False),
+                                  ("no name", None, False), ("empty frame", "ApplicationFrameHost.exe", True)):
+            with self.subTest(name):
+                desktop = Desktop(replace(calc, process_name=app))
+                seen = Observer(window_resolver=desktop).observe_window_state(ExpectedWindowState(
+                    target_hwnd=CALC, expect_closed=True, require_visible=False, require_responsive=False,
+                    timeout_seconds=0.0))
+                self.assertIs(seen["is_closed"], closed)
 
     def test_no_resolver_and_a_failing_resolver_are_not_verified(self):
         self.assertEqual(self.verify(None), ExecutionStatus.NOT_VERIFIED)
