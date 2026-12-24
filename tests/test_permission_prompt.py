@@ -32,6 +32,7 @@ import arc
 import permission
 import planner_engine_eval as engine_eval
 import planner_eval_core as core
+from activity_report import ApprovalMemory
 from arc_engine import ArcEngine
 from execution_engine import ExecutionEngine
 from models import ExecutionStatus, FailureCategory
@@ -518,7 +519,9 @@ class TestConsoleApprover(PermissionTestCase):
                 mock.patch("executor.Executor.execute_website") as dispatch, \
                 mock.patch("sys.stdin", io.StringIO("y\n")):
             arc.main()
-        self.assertIsInstance(engines[0].execution_engine._plan_approver, ConsoleApprover)
+        approver = engines[0].execution_engine._plan_approver
+        self.assertIs(type(approver), ApprovalMemory)  # M13: only remembers what the console approver allowed
+        self.assertIs(type(approver._approver), ConsoleApprover)
         self.assertIn("no interactive terminal", sys.stdout.getvalue())
         dispatch.assert_not_called()
 

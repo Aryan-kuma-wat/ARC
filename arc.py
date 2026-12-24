@@ -7,6 +7,7 @@ A command-driven desktop automation system.
 
 import json
 import sys
+from activity_report import ApprovalMemory, plain_line, what_i_did
 from arc_engine import ArcEngine
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
 from saved_sites import SavedSiteError, SavedSites
@@ -28,6 +29,23 @@ OFFLINE_DISCLOSURE = (
 )
 
 
+HELP_COMMANDS = ("help", "?", "what can you do")
+HELP = """Type what you want, for example:
+  open notepad
+  open github.com
+  open notepad then open calculator
+  search the web for rust ownership
+  create a folder called Reports in Documents
+  move report.docx from Downloads to Documents
+ARC shows you the exact plan first. Nothing runs unless you answer y.
+
+Other commands:
+  trace        technical details of the last command ('trace json' to export them)
+  folders      the folders ARC may change files in
+  sites        the website names you saved
+  exit         close ARC"""
+
+
 def _trace_ids(engine):
     return [t.execution_id for t in engine.get_trace_history()]
 
@@ -43,6 +61,29 @@ def format_trace_output(traces, as_json=False):
     if as_json:
         return json.dumps(traces_to_export(traces), indent=2)
     return render_traces(traces)
+
+
+def _is_help(command):
+    return " ".join(command.lower().split()) in HELP_COMMANDS
+
+
+def run_command(engine, memory, command):
+    """
+    Run one command. Returns (report, traces). An error is reported here, because part of the command may have
+    run before it.
+    """
+    memory.forget()
+    before = _trace_ids(engine)
+    try:
+        message = engine.process_command(command)
+    except Exception as e:
+        report = f"Error: {plain_line(e)}\nPart of this command may have run. Check before you try again."
+        return report, _traces_since(engine, before)
+    traces = _traces_since(engine, before)
+    try:
+        return what_i_did(traces, memory.approved, message), traces
+    except Exception as e:  # a report problem must not hide what the engine said
+        return f"{plain_line(message)}\n(ARC could not write its report: {type(e).__name__}. Type 'trace' for details.)", traces
 
 
 FOLDERS_HELP = (
@@ -158,15 +199,16 @@ def main():
     cmd_args = [arg for arg in raw_args if arg not in ("--live", "--trace", "--trace-json")]
 
     approver = ConsoleApprover()
+    memory = ApprovalMemory(approver)
     approved_folders = ApprovedFolders.load()
-    engine = ArcEngine(live=live, plan_approver=approver, allow_files=True, approved_folders=approved_folders,
+    engine = ArcEngine(live=live, plan_approver=memory, allow_files=True, approved_folders=approved_folders,
                        saved_sites=SavedSites.load())
     engine.state = ArcEngine.STATE_ACTIVE
 
     # One command given as arguments. It still asks for approval, so without a terminal nothing runs (M10).
     if cmd_args:
         command = " ".join(cmd_args).strip()
-        settings_reply = handle_folders_command(command, approved_folders, approver)
+        settings_reply = HELP if _is_help(command) else handle_folders_command(command, approved_folders, approver)
         if settings_reply is None:
             settings_reply = handle_sites_command(command, engine)
         if settings_reply is not None:
@@ -174,15 +216,11 @@ def main():
         elif command:
             if live:
                 print(LIVE_DISCLOSURE)
-            before = _trace_ids(engine)
-            try:
-                result = engine.process_command(command)
-                print(result)
-            except Exception as e:
-                print(f"Error: {e}")
+            report, traces = run_command(engine, memory, command)
+            print(report)
             if show_trace or trace_json:
                 print()
-                print(format_trace_output(_traces_since(engine, before), as_json=trace_json))
+                print(format_trace_output(traces, as_json=trace_json))
         return
 
     print("=" * 60)
@@ -193,8 +231,7 @@ def main():
     else:
         print(OFFLINE_DISCLOSURE)
     print()
-    print("ARC is ready. Type commands or 'exit' to quit.")
-    print("Type 'trace' to see what the last command did, or 'trace json' to export it.")
+    print("ARC is ready. Type what you want, 'help' for examples, or 'exit' to quit.")
     print()
     if approved_folders.load_error:
         print(approved_folders.load_error + "\n")
@@ -216,7 +253,7 @@ def main():
                 print()
                 continue
 
-            settings_reply = handle_folders_command(command, approved_folders, approver)
+            settings_reply = HELP if _is_help(command) else handle_folders_command(command, approved_folders, approver)
             if settings_reply is None:
                 settings_reply = handle_sites_command(command, engine)
             if settings_reply is not None:
@@ -224,15 +261,9 @@ def main():
                 continue
 
             # Process command
-            before = _trace_ids(engine)
-            try:
-                result = engine.process_command(command)
-            finally:
-                # Audit J3: refresh even if the command raised, so 'trace' never shows a stale command.
-                last_traces = _traces_since(engine, before)
-            
-            # Print result
-            print(result)
+            # Audit J3: run_command returns the traces even if the command raised, so 'trace' is never stale.
+            report, last_traces = run_command(engine, memory, command)
+            print(report)
             print()
             
             # Check for exit
