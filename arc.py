@@ -7,10 +7,12 @@ A command-driven desktop automation system.
 
 import json
 import sys
+import time
 from activity_report import ApprovalMemory, plain_line, what_i_did
 from arc_engine import ArcEngine
+from execution_memory import KEEP_COMMANDS, KEEP_DAYS, ExecutionMemory, MemoryStoreError, make_record
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
-from saved_sites import SavedSiteError, SavedSites
+from saved_sites import SavedSiteError, SavedSites, normal_name
 from permission import ApprovalDecision, ConsoleApprover, PermissionRequest, PlanStep, show_text
 from trace_report import render_traces, traces_to_export
 from window_setting import WindowSetting, WindowSettingError
@@ -45,6 +47,8 @@ Other commands:
   trace        technical details of the last command ('trace json' to export them)
   folders      the folders ARC may change files in
   sites        the website names you saved
+  routines     names for commands you use often, such as 'run morning setup'
+  history      what ARC did before (off until you turn it on)
   windows      let ARC move, resize, minimize or close windows (off until you turn it on)
   exit         close ARC"""
 
@@ -70,7 +74,32 @@ def _is_help(command):
     return " ".join(command.lower().split()) in HELP_COMMANDS
 
 
-def run_command(engine, memory, command):
+_SUGGEST_AT = 3  # exactly, so that ARC says it once
+
+
+def remember(history, command, traces, approved, failed_midway=False):
+    """
+    Add a finished command to the history. Returns a line for the user, or an empty string: why it was not added, or
+    an offer to name a command of several steps that has now worked a few times.
+    """
+    if history is None:
+        return ""
+    try:
+        record = make_record(command, traces, approved, failed_midway)
+        kept = record is not None and history.record(record)
+    except Exception as e:  # the command has already run, so its report must still reach the user
+        return f"\nNot added to the history: {plain_line(e)}"
+    if not kept or not record.worked or len(record.steps) < 2 or record.shortened:
+        return ""
+    try:
+        if history.times_worked(record.typed) != _SUGGEST_AT or command in history.routines().values():
+            return ""
+    except MemoryStoreError:  # only an offer is lost
+        return ""
+    return f"\nThis has worked {_SUGGEST_AT} times. To give it a name, type: routines add <name>: {plain_line(command)}"
+
+
+def run_command(engine, memory, command, history=None):
     """
     Run one command. Returns (report, traces). An error is reported here, because part of the command may have
     run before it.
@@ -81,12 +110,14 @@ def run_command(engine, memory, command):
         message = engine.process_command(command)
     except Exception as e:
         report = f"Error: {plain_line(e)}\nPart of this command may have run. Check before you try again."
-        return report, _traces_since(engine, before)
+        traces = _traces_since(engine, before)
+        return report + remember(history, command, traces, memory.approved, failed_midway=True), traces
     traces = _traces_since(engine, before)
+    not_kept = remember(history, command, traces, memory.approved)
     try:
-        return what_i_did(traces, memory.approved, message), traces
+        return what_i_did(traces, memory.approved, message) + not_kept, traces
     except Exception as e:  # a report problem must not hide what the engine said
-        return f"{plain_line(message)}\n(ARC could not write its report: {type(e).__name__}. Type 'trace' for details.)", traces
+        return f"{plain_line(message)}\n(ARC could not write its report: {type(e).__name__}. Type 'trace' for details.)" + not_kept, traces
 
 
 FOLDERS_HELP = (
@@ -208,6 +239,116 @@ def handle_windows_command(command, setting, approver):
     return f"Window controls are {'on' if setting.on else 'off'}.{problem}\n{WINDOWS_HELP}"
 
 
+ROUTINES_HELP = (
+    "Say 'run <name>' to run one. ARC shows the plan and asks every time.\n"
+    "  routines add <name>: <command>\n"
+    "  routines remove <name>"
+)
+
+
+def _routine_line(name, command, records):
+    runs = [r for r in records if r.typed == command]
+    line = f"  {show_text(name)}: {show_text(command)}"
+    if not runs:
+        return line
+    good = sum(r.worked for r in runs)
+    line += f"\n       Worked {good} of the last {len(runs)} time{'' if len(runs) == 1 else 's'}."
+    bad = next((r for r in reversed(runs) if not r.worked), None)
+    step = bad and next(((n, s) for n, s in enumerate(bad.steps, 1) if s.outcome not in ("SUCCESS", "PARTIAL")), None)
+    if step:
+        line += f" Last problem: step {step[0]}, {plain_line(step[1].what)}: {_HISTORY_WORDS.get(step[1].outcome, 'result unknown')}."
+    return line
+
+
+def handle_routines_command(command, history, engine):
+    """
+    "routines", "routines add <name>: <command>" and "routines remove <name>" (M15). Returns the reply, or None if
+    ``command`` is something else. Handled before the engine, so no plan or model answer can add or change a routine.
+    Adding one runs nothing and allows nothing, so there is no question.
+    """
+    words = command.strip().split(None, 2)
+    if not words or words[0].lower() != "routines":
+        return None
+    verb, rest = words[1].lower() if len(words) > 1 else "", words[2] if len(words) > 2 else ""
+    try:
+        if verb == "add" and ":" in rest:
+            name, _colon, does = rest.partition(":")
+            if engine.app_resolver.is_exact_app_name(name.strip()):
+                raise MemoryStoreError("that is the name of an app. Choose another name.")
+            return f"Saved. Say 'run {history.add_routine(name, does)}' to run it."
+        if verb == "remove" and rest:
+            return f"Removed {show_text(history.remove_routine(rest))}."
+        records = history.recent(KEEP_COMMANDS)
+        listed = "\n".join(_routine_line(n, c, records) for n, c in history.routines().items()) or "  (none)"
+    except MemoryStoreError as exc:
+        return f"Not done: {plain_line(exc)}"
+    return f"Routines:\n{listed}\n{ROUTINES_HELP}"
+
+
+def routine_named(command, history):
+    """The command behind "run <name>", or None. The result is never looked up again, so routines cannot nest."""
+    words = command.split(None, 1)
+    if len(words) != 2 or words[0].lower() != "run":
+        return None
+    try:
+        return history.routines().get(normal_name(words[1]))
+    except MemoryStoreError:  # already said when ARC started; "run notepad" must still work
+        return None
+
+
+HISTORY_HELP = (
+    f"With the history on, ARC keeps each command that did something, its steps and how they ended, for {KEEP_DAYS} days.\n"
+    "It stays in a file on this computer that is not encrypted. ARC does not send it anywhere.\n"
+    "  history <number>   show that many commands\n"
+    "  history on\n"
+    "  history off        stop adding to it\n"
+    "  history clear      delete everything in it"
+)
+_CLEAR_HISTORY = PlanStep("Delete ARC's whole history", (), "This cannot be undone.")
+_HISTORY_SHOWN, _HISTORY_MOST = 10, 200
+_HISTORY_WORDS = {
+    "SUCCESS": "done and checked", "PARTIAL": "only partly confirmed", "NOT_VERIFIED": "not confirmed",
+    "FAILED": "did not work", "BLOCKED": "stopped", "NOT_RUN": "not run",
+}
+
+
+def show_history(records):
+    lines = []
+    for record in records:
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(record.started))
+        lines.append(f"  {when}  {plain_line(record.typed)}: {_HISTORY_WORDS.get(record.outcome, 'result unknown')}")
+        if len(record.steps) > 1 or record.outcome != "SUCCESS":
+            lines.extend(f"       {number}. {plain_line(step.what)}: {_HISTORY_WORDS.get(step.outcome, 'result unknown')}"
+                         for number, step in enumerate(record.steps, 1))
+    return "\n".join(lines) or "  (nothing yet)"
+
+
+def handle_history_command(command, history, approver):
+    """
+    "history", "history <number>", "history on", "history off" and "history clear" (M14). Returns the reply, or None
+    if ``command`` is something else. Handled before the engine, so no plan or model answer can read or change it.
+    """
+    words = command.lower().split()
+    if not words or words[0] != "history" or len(words) > 2:
+        return None
+    verb = words[1] if len(words) == 2 else str(_HISTORY_SHOWN)
+    try:
+        if verb in ("on", "off"):
+            history.turn(verb == "on")
+            return f"The history is {verb}.\n{HISTORY_HELP}"
+        if verb == "clear":
+            if approver.decide(PermissionRequest(command, (_CLEAR_HISTORY,))) is not ApprovalDecision.APPROVED:
+                return "Not deleted: you did not approve it."
+            count = history.clear()
+            return f"Deleted {count} command{'' if count == 1 else 's'} from the history."
+        if not (verb.isascii() and verb.isdigit() and 1 <= int(verb[:9]) <= _HISTORY_MOST):
+            return f"Type a number from 1 to {_HISTORY_MOST}, 'on', 'off' or 'clear' after 'history'."
+        state = "on" if history.on else "off"
+        return f"The history is {state}. Newest last:\n{show_history(history.recent(int(verb)))}\n{HISTORY_HELP}"
+    except MemoryStoreError as exc:
+        return f"Not done: {plain_line(exc)}"
+
+
 def build_engine(live, approver, approved_folders, saved_sites, window_setting):
     """
     The engine for this session. Window actions are authorized only while the setting is on. An engine's
@@ -269,6 +410,7 @@ def main():
     memory = ApprovalMemory(approver)
     approved_folders = ApprovedFolders.load()
     saved_sites, window_setting = SavedSites.load(), WindowSetting.load()
+    history = ExecutionMemory()
     engine = build_engine(live, memory, approved_folders, saved_sites, window_setting)
 
     def settings_command(command):
@@ -282,10 +424,16 @@ def main():
             engine = build_engine(live, memory, approved_folders, saved_sites, window_setting)
         if reply is None:
             reply = handle_folders_command(command, approved_folders, approver)
+        if reply is None:
+            reply = handle_history_command(command, history, approver)
+        if reply is None:
+            reply = handle_routines_command(command, history, engine)
         return handle_sites_command(command, engine) if reply is None else reply
 
     def run(command):
-        report, traces = run_command(engine, memory, command)
+        routine = routine_named(command, history)
+        memory.always_ask = routine is not None  # the user typed a name, not what it opens
+        report, traces = run_command(engine, memory, routine or command, history)
         return explain_windows_off(report, traces, window_setting), traces
 
     # One command given as arguments. It still asks for approval, so without a terminal nothing runs (M10).
@@ -318,6 +466,10 @@ def main():
         print(approved_folders.load_error + "\n")
     if window_setting.load_error:
         print(window_setting.load_error + "\n")
+    try:
+        history.on  # also deletes what is older than KEEP_DAYS
+    except MemoryStoreError as exc:
+        print(f"Nothing is added to the history, because {plain_line(exc)}\n")
     offer_default_folders(approved_folders, approver)
     last_traces = []
     
