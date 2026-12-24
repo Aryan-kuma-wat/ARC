@@ -307,6 +307,12 @@ class TestAppsAndSites(WorkflowCase):
         self.allow("explorer.exe", str(HOME / "ARC"))
         self.may_show |= {"ARC", "ARC - File Explorer"}
 
+    def assert_folder_shown(self):
+        """While it loads, the window is only called "File Explorer", so it must be waited for."""
+        self.assertTrue(_wait_until(lambda: any(w.title in ("ARC", "ARC - File Explorer") for w in windows()
+                                                if w.hwnd not in self.windows_before), 30),
+                        "no File Explorer window shows the ARC folder")
+
     def test_wf7_work_setup(self):
         self.make(HOME / "ARC")
         self.allow_work_setup()
@@ -315,9 +321,7 @@ class TestAppsAndSites(WorkflowCase):
         self.assertIn(f'"{HOME / "ARC"}"', self.plan)
         self.assertTrue(self.new("code.exe"), "VS Code must be running")
         self.assert_browser_got("https://github.com")
-        self.assertTrue(_wait_until(lambda: any(w.title in ("ARC", "ARC - File Explorer") for w in windows()
-                                                if w.hwnd not in self.windows_before), 30),
-                        "no File Explorer window shows the ARC folder")
+        self.assert_folder_shown()
         self.assert_ends(lines, DONE, PARTLY, (DONE, PARTLY))
         self.assertNotIn("[main ", self.report, "VS Code must not print into ARC's terminal")
 
@@ -347,6 +351,7 @@ class TestAppsAndSites(WorkflowCase):
         self.addresses.add("https://github.com")
         if lines[0].endswith(DONE):
             self.assertTrue(opened, self.report)
+            self.assert_folder_shown()
         else:
             self.assertIn("could not confirm", lines[0])
             self.assertFalse(opened, self.report)
@@ -461,7 +466,7 @@ class TestWindows(WorkflowCase):
 
 
 class TestTheWrongTargetCheck(WorkflowCase):
-    """The check itself, against a stand-in for ARC that does what ARC must never do."""
+    """The check itself, mostly against a stand-in for ARC that does what ARC must never do."""
 
     def tearDown(self):
         pass  # find_wrong_targets is called by the test
@@ -470,6 +475,12 @@ class TestTheWrongTargetCheck(WorkflowCase):
         self.arc.pid = subprocess.Popen([sys.executable, "-c", f"import subprocess, os, sys\n{code}"]).pid
         _wait_until(lambda: self.arc.pid not in {pid for pid, _, _ in _snapshot()}, 60)
         return "\n".join(self.find_wrong_targets())
+
+    def test_what_the_real_arc_starts_is_seen(self):
+        self.run_exact_open("open notepad")
+        found = "\n".join(self.find_wrong_targets())  # this test did not allow it
+        self.assertIn("program started: notepad.exe", found)
+        self.assertIn("window opened: notepad.exe", found)
 
     def test_programs_that_end_at_once_are_seen(self):
         self.assertIn("program started: cmd.exe", self.stand_in("subprocess.run(['cmd.exe', '/c', 'whoami'])"))

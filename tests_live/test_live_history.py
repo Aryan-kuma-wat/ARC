@@ -34,6 +34,7 @@ class TestHistory(WorkflowCase):
         self.arc.command("history off")
 
     def test_history_is_kept_for_the_next_session_and_can_be_cleared(self):
+        self.allow("notepad.exe")
         self.run_exact_open("open notepad")
         with ArcTerminal() as later:
             later.start()
@@ -47,6 +48,7 @@ class TestHistory(WorkflowCase):
         self.arc.command("routines add live check: open notepad")
         refused = self.arc.command("run live check", answer="n")
         self.assertEqual((len(refused.plans), self.new("notepad.exe")), (1, set()))
+        self.allow("notepad.exe")
         self.run_goal("run live check", "Open app")
         self.assertTrue(self.new("notepad.exe"))
         self.assertIn("ARC checked that it worked 1 of the last 1 times", self.arc.command("routines").report)
@@ -63,6 +65,7 @@ class TestHistory(WorkflowCase):
         self.assertEqual(self.new("notepad.exe"), set())
         self.assertIn("2 steps are left", self.report)
         first.write_bytes(b"second")
+        self.allow("notepad.exe")
         self.run_goal("continue", "Move file", "Open app")
         self.assertEqual((renamed.read_bytes(), moved.read_bytes()), (b"first", b"second"))
         self.assertTrue(self.new("notepad.exe"))
