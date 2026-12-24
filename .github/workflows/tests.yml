@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   pytest-windows:
-    if: ${{ !inputs.rounds }}
+    if: ${{ !(inputs.rounds > 0) }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -34,7 +34,7 @@ jobs:
   # M6.5: real desktop side effects (launches notepad.exe) on the disposable runner only.
   # tests_live/ is outside pytest.ini testpaths, so local `python -m pytest -q` never runs it.
   pytest-windows-live:
-    if: ${{ !inputs.rounds }}
+    if: ${{ !(inputs.rounds > 0) }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -68,7 +68,7 @@ jobs:
 
   # W13: builds the installer, then installs, uses and uninstalls it. Uploads it only as an artifact of this run.
   installer-windows:
-    if: ${{ !inputs.rounds }}
+    if: ${{ !(inputs.rounds > 0) }}
     runs-on: windows-latest
     timeout-minutes: 45
     env:
