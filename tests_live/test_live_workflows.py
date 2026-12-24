@@ -307,6 +307,12 @@ class TestAppsAndSites(WorkflowCase):
         self.allow("explorer.exe", str(HOME / "ARC"))
         self.may_show |= {"ARC", "ARC - File Explorer"}
 
+    def assert_folder_shown(self):
+        """While it loads, the window is only called "File Explorer", so it must be waited for."""
+        self.assertTrue(_wait_until(lambda: any(w.title in ("ARC", "ARC - File Explorer") for w in windows()
+                                                if w.hwnd not in self.windows_before), 30),
+                        "no File Explorer window shows the ARC folder")
+
     def test_wf7_work_setup(self):
         self.make(HOME / "ARC")
         self.allow_work_setup()
@@ -315,9 +321,7 @@ class TestAppsAndSites(WorkflowCase):
         self.assertIn(f'"{HOME / "ARC"}"', self.plan)
         self.assertTrue(self.new("code.exe"), "VS Code must be running")
         self.assert_browser_got("https://github.com")
-        self.assertTrue(_wait_until(lambda: any(w.title in ("ARC", "ARC - File Explorer") for w in windows()
-                                                if w.hwnd not in self.windows_before), 30),
-                        "no File Explorer window shows the ARC folder")
+        self.assert_folder_shown()
         self.assert_ends(lines, DONE, PARTLY, (DONE, PARTLY))
         self.assertNotIn("[main ", self.report, "VS Code must not print into ARC's terminal")
 
@@ -347,6 +351,7 @@ class TestAppsAndSites(WorkflowCase):
         self.addresses.add("https://github.com")
         if lines[0].endswith(DONE):
             self.assertTrue(opened, self.report)
+            self.assert_folder_shown()
         else:
             self.assertIn("could not confirm", lines[0])
             self.assertFalse(opened, self.report)
