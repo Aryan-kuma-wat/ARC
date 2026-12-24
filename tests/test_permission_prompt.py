@@ -621,9 +621,23 @@ class TestEveryDispatchIsBehindThePrompt(unittest.TestCase):
         runs = self.references({"execute"})
         gates = [line for file, function, line in self.references({"_approve_locked_plan"})
                  if (file, function) == ("execution_engine.py", "execute_plan")]
+        runs = {run for run in runs if run[0] != "execution_memory.py"}  # SQL only, see the next test
         self.assertEqual({(file, function) for file, function, _ in runs}, {("execution_engine.py", "execute_plan")})
         self.assertEqual(len(gates), 1)
         self.assertGreater(min(line for *_, line in runs), gates[0])
+
+    def test_the_history_runs_sql_and_nothing_else(self):
+        """execution_memory.py is left out of the check above, so every execute in it must be the database's own."""
+        tree = ast.parse((self.ROOT / "execution_memory.py").read_text(encoding="utf-8"))
+        receivers = [ast.unparse(n.value) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "execute"]
+        self.assertEqual(set(receivers), {"connection"})
+        bound = {ast.unparse(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                 for t in n.targets if ast.unparse(t) == "connection"}
+        self.assertEqual({value.split("(")[0] for value in bound}, {"None", "sqlite3.connect"})
+        imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | {
+            alias.name for n in ast.walk(tree) if isinstance(n, ast.Import) for alias in n.names}
+        self.assertFalse(imported & {"actions", "action_registry", "executor", "app_closer", "execution_engine",
+                                     "arc_engine", "file_actions", "windows_resolver", "subprocess"})
 
     def test_only_actions_use_the_executor_and_app_closer(self):
         users = self.references({"execute_app", "execute_file", "execute_website", "close_app"})

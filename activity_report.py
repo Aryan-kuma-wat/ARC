@@ -13,6 +13,7 @@ Design rules:
 """
 
 import re
+from dataclasses import replace
 from typing import Any, List, Optional, Sequence, Tuple
 
 from models import ExecutionStatus, ExecutionTrace
@@ -37,10 +38,14 @@ _STOPPED_CHAIN_RE = re.compile(
 
 
 class ApprovalMemory(PlanApprover):
-    """Passes every question to the real approver, returns its answer untouched, and remembers approved plans."""
+    """
+    Passes every question to the real approver, returns its answer untouched, and remembers approved plans.
+    While ``always_ask`` is set, no plan counts as an app or website that the user named exactly.
+    """
 
     def __init__(self, approver: PlanApprover):
         self._approver = approver
+        self.always_ask = False
         self.approved: List[PermissionRequest] = []
 
     def forget(self) -> None:
@@ -48,6 +53,8 @@ class ApprovalMemory(PlanApprover):
         self.approved = []
 
     def decide(self, request: PermissionRequest) -> ApprovalDecision:
+        if self.always_ask:
+            request = replace(request, exact_open=False)
         decision = self._approver.decide(request)
         if decision is ApprovalDecision.APPROVED:
             self.approved.append(request)
@@ -178,17 +185,26 @@ def _plain_message(message: str) -> str:
     return "\n".join(plain_line(line) for line in message.strip().splitlines())
 
 
+def step_rows(traces: Sequence[ExecutionTrace], approved: Sequence[PermissionRequest],
+              message: str = "") -> Optional[List[_Row]]:
+    """One row per step of a command that reached execution. None if the traces hold no such command."""
+    chain = next((t for t in reversed(traces) if _chain_steps(t) is not None), None)
+    if chain is not None:
+        return _chain_rows(chain, traces, approved, message)
+    if len(traces) == 1 and traces[0].action_traces:
+        return _single_plan_rows(traces[0], approved, message)
+    return None
+
+
 def what_i_did(traces: Sequence[ExecutionTrace], approved: Sequence[PermissionRequest], message: Any) -> str:
     """The report for one command: its traces, the plans approved for it, and the engine's reply."""
     message = message if isinstance(message, str) else ""
-    chain = next((t for t in reversed(traces) if _chain_steps(t) is not None), None)
-    if chain is not None:
-        return _render(_chain_rows(chain, traces, approved, message))
+    rows = step_rows(traces, approved, message)
+    if rows is not None:
+        return _render(rows)
     if len(traces) != 1:
         return f"{_plain_message(message)}\nARC has no complete record of this command, so please check what changed."
     trace = traces[0]
-    if trace.action_traces:
-        return _render(_single_plan_rows(trace, approved, message))
     said = _plain_message(message)
     if _not_dispatched(trace) or _rejected_before_execution(trace) or not trace.plan_action_names:
         return said if _NOTHING_CHANGED in said or said in _ARC_STATE_REPLIES else f"{said}\n{_NOTHING_CHANGED}".lstrip()
