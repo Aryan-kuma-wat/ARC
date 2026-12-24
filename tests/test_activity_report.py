@@ -11,6 +11,7 @@ Threats covered:
 
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -275,20 +276,40 @@ class TestEntryPoint(unittest.TestCase):
                 process.assert_not_called()
                 self.assertIn("open notepad", out.getvalue())
 
-    @unittest.skipUnless(os.name == "nt", "needs Windows shortcuts")
-    def test_keyboard_shortcut_script(self):
-        script = Path(arc.__file__).with_name("ARC-Hotkey.ps1")
+    def make_shortcut(self, script, *options):
+        """Run the shortcut script. Returns the program, arguments and keys Windows stored."""
         with tempfile.TemporaryDirectory() as tmp:
             link = os.path.join(tmp, "ARC.lnk")
             shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"]
-            subprocess.run([*shell, "-File", str(script), "-ShortcutPath", link], check=True, timeout=60)
+            subprocess.run([*shell, "-File", str(script), "-ShortcutPath", link, *options], check=True, timeout=60)
             read = (f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}'); "
                     "$s.TargetPath; $s.Arguments; $s.Hotkey")
             out = subprocess.run([*shell, "-Command", read], check=True, timeout=60, capture_output=True, text=True)
-        target, arguments, hotkey = out.stdout.strip().splitlines()
+        return out.stdout.strip().splitlines()
+
+    @unittest.skipUnless(os.name == "nt", "needs Windows shortcuts")
+    def test_keyboard_shortcut_script(self):
+        script = Path(arc.__file__).with_name("ARC-Hotkey.ps1")
+        target, arguments, hotkey = self.make_shortcut(script)
         self.assertTrue(target.lower().endswith("python.exe"), target)
         self.assertEqual(arguments, f'"{script.with_name("arc.py")}"')
         self.assertEqual({part.lower() for part in hotkey.split("+")}, {"ctrl", "alt", "k"})
+
+    @unittest.skipUnless(os.name == "nt", "needs Windows shortcuts")
+    def test_keyboard_shortcut_prefers_arcs_own_virtual_environment(self):
+        """The first Python on PATH may not have ARC's packages; the one in ARC's folder does."""
+        for name in ("venv", ".venv"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(os.path.realpath(tmp))
+                for file in ("ARC-Hotkey.ps1", "arc.py"):
+                    shutil.copy(Path(arc.__file__).with_name(file), folder)
+                own = folder / name / "Scripts" / "python.exe"
+                own.parent.mkdir(parents=True)
+                own.touch()
+                target, _arguments, _keys = self.make_shortcut(folder / "ARC-Hotkey.ps1")
+                self.assertEqual(target.lower(), str(own).lower())
+                chosen, _arguments, _keys = self.make_shortcut(folder / "ARC-Hotkey.ps1", "-Python", sys.executable)
+                self.assertEqual(chosen.lower(), sys.executable.lower())
 
 
 if __name__ == "__main__":

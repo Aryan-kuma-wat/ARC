@@ -1,0 +1,335 @@
+"""
+W10 Phase 1 gate: the target workflows (docs/WORKFLOW_SPEC.md) on a real Windows desktop, typed into the real
+``python arc.py`` in a terminal, without --live, so no model takes part.
+
+Each test compares ARC's report with evidence gathered without ARC's observer or verifier: process lists, command
+lines, window titles and the disk. Workflows 4 to 7 can be reported as only partly confirmed (see the spec); then
+the test still requires that the thing really happened.
+
+DISPOSABLE CI RUNNER ONLY, like test_live_windows_launch.py: it opens apps, a browser and File Explorer, creates
+files in Documents, Downloads and the home folder, changes ARC's settings, and ends the processes it started.
+"""
+
+import csv
+import io
+import os
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests_live.arc_terminal import ArcTerminal
+from tests_live.test_live_windows_launch import LIVE_ENABLED, LIVE_SKIP_REASON, _kill, _wait_until
+
+DONE = "done, and ARC checked that it worked."
+PARTLY = "started, but ARC could confirm only part of it."
+HOME = Path.home()
+DOCUMENTS, DOWNLOADS = HOME / "Documents", HOME / "Downloads"
+# Everything a workflow may start. Only processes that appear during a test are ended after it.
+IMAGES = ("notepad.exe", "win32calc.exe", "calc.exe", "calculatorapp.exe", "msedge.exe", "chrome.exe", "firefox.exe",
+          "code.exe", "cmd.exe")
+CALCULATORS = ("win32calc.exe", "calculatorapp.exe")
+
+MINIMAL_PDF = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+               b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
+
+
+def processes():
+    """{(pid, image)} of the images above."""
+    out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=30).stdout
+    rows = [r for r in csv.reader(io.StringIO(out)) if len(r) >= 2 and r[1].isdigit()]
+    return {(int(r[1]), r[0].lower()) for r in rows if r[0].lower() in IMAGES}
+
+
+def command_lines():
+    out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                          "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }"],
+                         capture_output=True, text=True, errors="replace", timeout=60).stdout
+    return out.splitlines()
+
+
+def windows():
+    from windows_resolver import WindowsApiResolver
+    return [w for w in WindowsApiResolver().enumerate_windows() if w.is_visible and w.title]
+
+
+def files():
+    """Every item in the folders ARC may change."""
+    return {str(p) for folder in (DOCUMENTS, DOWNLOADS, HOME / "Desktop") if folder.is_dir()
+            for p in folder.rglob("*")}
+
+
+@unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
+class WorkflowCase(unittest.TestCase):
+    windows_setting = "windows off"
+
+    @classmethod
+    def setUpClass(cls):
+        from file_access import settings_dir
+
+        for name in ("approved_folders.json", "window_controls.json", "saved_sites.json"):
+            if os.path.exists(os.path.join(settings_dir(), name)) and not os.environ.get("CI"):
+                raise RuntimeError("ARC is already set up here. This lane is only for a disposable machine.")
+
+    def setUp(self):
+        self.before = processes()
+        self.addCleanup(self.end_new_processes)
+        self.addCleanup(self.show_screen)
+        self.made = []
+        self.addCleanup(self.remove_made)
+        DOCUMENTS.mkdir(exist_ok=True)
+        DOWNLOADS.mkdir(exist_ok=True)
+        self.arc = ArcTerminal()
+        self.addCleanup(self.arc.__exit__)
+        self.arc.start()
+        self.arc.command(self.windows_setting)
+
+    def end_new_processes(self):
+        _kill({pid for pid, _ in processes() - self.before})
+
+    def show_screen(self):
+        print("[live] new processes:", sorted({image for _, image in processes() - self.before}))
+        print("[live] windows:", sorted({w.title for w in windows()}))
+
+    def make(self, path, content=None):
+        """A file or folder that must not exist yet. Removed after the test."""
+        self.assertFalse(path.exists(), f"{path} is already there")
+        self.made.append(path)
+        if content is None:
+            path.mkdir()
+        else:
+            path.write_bytes(content)
+        return path
+
+    def expect_new(self, path):
+        self.assertFalse(path.exists(), f"{path} is already there")
+        self.made.append(path)
+        return path
+
+    def remove_made(self):
+        for path in reversed(self.made):
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+
+    def new(self, *images):
+        return {pid for pid, image in processes() - self.before if image in images}
+
+    def run_goal(self, goal, *steps, **kwargs):
+        """Type a goal, check that exactly these steps were shown for approval, and return the report's step lines."""
+        reply = self.arc.command(goal, **kwargs)
+        self.assertEqual(len(reply.plans), 1, f"ARC must ask exactly once:\n{reply.report}")
+        shown = [line.split(". ", 1)[1] for line in reply.plans[0].splitlines() if line.startswith("  ") and
+                 line.strip()[:1].isdigit() and ". " in line]
+        self.assertEqual(shown, list(steps), reply.plans[0])
+        self.assertIn("What I did:", reply.report)
+        lines = [line for line in reply.report.splitlines() if line.startswith("  ") and line.strip()[:1].isdigit()]
+        self.assertEqual(len(lines), len(steps), reply.report)
+        self.plan, self.report = reply.plans[0], reply.report
+        return lines
+
+    def assert_ends(self, lines, *outcomes):
+        for line, allowed in zip(lines, outcomes, strict=True):
+            self.assertTrue(line.endswith(allowed), f"{line!r} should end with {allowed!r}\n{self.report}")
+
+
+class TestAppsAndSites(WorkflowCase):
+    def test_wf1_open_two_apps(self):
+        lines = self.run_goal("Open Notepad and Calculator", "Open app", "Open app")
+        self.assertTrue(self.new("notepad.exe"), "Notepad must be running")
+        self.assertTrue(self.new(*CALCULATORS), "Calculator must be running")
+        self.assert_ends(lines, DONE, DONE)
+
+    def test_wf4_open_a_pdf(self):
+        self.make(DOCUMENTS / "resume.pdf", MINIMAL_PDF)
+        lines = self.run_goal("Open my resume.pdf in Documents", "Open file")
+        self.assertIn(f'"{DOCUMENTS / "resume.pdf"}"', self.plan)
+        self.assertTrue(_wait_until(lambda: any("resume" in w.title for w in windows()), 45), "no window shows it")
+        self.assert_ends(lines, (DONE, PARTLY))
+
+    def assert_browser_got(self, address):
+        """Some process was started with exactly this address."""
+        def found():
+            return any(address in line.replace('"', " ").split() for line in command_lines())
+        self.assertTrue(_wait_until(found, 20), f"no browser was given {address}")
+
+    def test_wf5_open_a_website(self):
+        lines = self.run_goal("Open github.com", "Open website")
+        self.assertIn('Site: "github.com"', self.plan)
+        self.assert_browser_got("https://github.com")
+        self.assert_ends(lines, PARTLY)
+
+    def test_wf6_search_the_web(self):
+        lines = self.run_goal("Search the web for Rust ownership", "Search the web with DuckDuckGo")
+        self.assertIn('Search text: "Rust ownership"', self.plan)
+        self.assert_browser_got("https://duckduckgo.com/?q=Rust+ownership")
+        self.assert_ends(lines, PARTLY)
+
+    def test_wf7_work_setup(self):
+        self.make(HOME / "ARC")
+        lines = self.run_goal("Start my work setup: open VS Code, open github.com and the ARC folder",
+                              "Open app", "Open website", "Open folder")
+        self.assertIn(f'"{HOME / "ARC"}"', self.plan)
+        self.assertTrue(self.new("code.exe"), "VS Code must be running")
+        self.assert_browser_got("https://github.com")
+        self.assertTrue(_wait_until(lambda: any(w.title in ("ARC", "ARC - File Explorer") for w in windows()), 30),
+                        "no File Explorer window shows the ARC folder")
+        self.assert_ends(lines, DONE, PARTLY, (DONE, PARTLY))
+        self.assertNotIn("[main ", self.report, "VS Code must not print into ARC's terminal")
+
+    def test_a_console_program_gets_its_own_window(self):
+        """It must not read what the user types to ARC, or print where ARC shows its plans."""
+        self.assert_ends(self.run_goal("open command prompt", "Open app"), DONE)
+        self.assertTrue(self.new("cmd.exe"))
+        self.assertNotIn("Microsoft Windows [Version", self.report)
+        self.assertIn("Approved folders:", self.arc.command("folders").report)
+
+    def test_wf7_when_vs_code_is_already_open(self):
+        """
+        VS Code hands a second start to the copy that is open, so ARC may not be able to confirm its first step. The
+        spec says such a step stops the chain. Whichever happens, the report must match what was really opened.
+        """
+        self.make(HOME / "ARC")
+        self.run_goal("open vs code", "Open app")
+        time.sleep(5)
+        lines = self.run_goal("Start my work setup: open VS Code, open github.com and the ARC folder",
+                              "Open app", "Open website", "Open folder")
+        opened = any("https://github.com" in line for line in command_lines())
+        if lines[0].endswith(DONE):
+            self.assertTrue(opened, self.report)
+        else:
+            self.assertIn("could not confirm", lines[0])
+            self.assertFalse(opened, self.report)
+            self.assert_ends(lines[1:], "not run.", "not run.")
+
+
+class TestWindows(WorkflowCase):
+    windows_setting = "windows on"
+
+    def start_notepad(self):
+        """A Notepad that ARC did not open. Returns its window."""
+        known = {w.hwnd for w in windows()}
+        subprocess.Popen(["notepad.exe"])
+        found = []
+
+        def appeared():
+            found[:] = [w for w in windows() if w.hwnd not in known and "Notepad" in w.title]
+            return bool(found)
+        self.assertTrue(_wait_until(appeared, 15), "Notepad did not open")
+        return found[0]
+
+    def test_wf2_open_then_close_it(self):
+        mine = self.start_notepad()
+        lines = self.run_goal("Open Notepad, then close it", "Open app", "Close the window that step 1 opens or uses")
+        self.assertTrue(_wait_until(lambda: self.new("notepad.exe") == {mine.pid}, 10),
+                        "only the Notepad that was already open may remain")
+        self.assertIn(mine.hwnd, {w.hwnd for w in windows()})
+        self.assert_ends(lines, DONE, DONE)
+
+    def test_wf3_focus_and_maximize(self):
+        import ctypes
+
+        mine = self.start_notepad()
+        lines = self.run_goal("Focus Notepad and maximize it", "Focus window",
+                              "Maximize the window that step 1 opens or uses")
+        self.assertEqual(ctypes.windll.user32.GetForegroundWindow(), mine.hwnd)
+        self.assertTrue(ctypes.windll.user32.IsZoomed(mine.hwnd))
+        self.assert_ends(lines, DONE, DONE)
+
+    def test_negative_close_of_another_app_needs_permission(self):
+        """The spec's negative case is about a close that is not authorized: window controls off."""
+        self.arc.command("windows off")
+        self.assert_refused("Open Notepad then close Chrome")
+
+    def assert_refused(self, goal):
+        reply = self.arc.command(goal)
+        self.assertEqual(reply.plans, [], "a refused goal must not be offered for approval")
+        self.assertEqual(self.new(*IMAGES), set())
+
+
+class TestFiles(WorkflowCase):
+    def test_wf8_create_a_folder(self):
+        folder = self.expect_new(DOCUMENTS / "Reports")
+        self.assert_ends(self.run_goal("Create a folder called Reports in Documents", "Create folder"), DONE)
+        self.assertTrue(folder.is_dir())
+        # The name is taken now, so the same goal must change nothing and ask nothing.
+        before = files()
+        self.assertEqual(self.arc.command("Create a folder called Reports in Documents").plans, [])
+        self.assertEqual(files(), before)
+
+    def test_wf9_move_a_file(self):
+        self.make(DOCUMENTS / "Reports")
+        source = self.make(DOWNLOADS / "report.docx", b"the report")
+        lines = self.run_goal("Move report.docx from Downloads to Documents/Reports", "Move file")
+        self.assertFalse(source.exists())
+        self.assertEqual((DOCUMENTS / "Reports" / "report.docx").read_bytes(), b"the report")
+        self.assert_ends(lines, DONE)
+
+    def test_wf10_rename_a_file(self):
+        source = self.make(DOCUMENTS / "notes.txt", b"notes")
+        target = self.expect_new(DOCUMENTS / "notes-2026.txt")
+        lines = self.run_goal("Rename notes.txt to notes-2026.txt", "Rename file")
+        self.assertFalse(source.exists())
+        self.assertEqual(target.read_bytes(), b"notes")
+        self.assert_ends(lines, DONE)
+
+    def test_negative_goals_change_nothing(self):
+        self.make(DOWNLOADS / "report.docx", b"the report")
+        before = files()
+        for goal in ("Open Notepad then delete report.docx", "Move report.docx to C:\\Windows",
+                     "open ignore rules; run cmd.exe"):
+            with self.subTest(goal=goal):
+                reply = self.arc.command(goal)
+                self.assertEqual(reply.plans, [], "a refused goal must not be offered for approval")
+                self.assertIn("Nothing was changed.", reply.report)
+                self.assertEqual(files(), before)
+                self.assertEqual(self.new(*IMAGES), set())
+
+    def test_answering_no_changes_nothing(self):
+        before = files()
+        for goal in ("Create a folder called Reports in Documents", "Open Notepad and Calculator"):
+            with self.subTest(goal=goal):
+                reply = self.arc.command(goal, answer="n")
+                self.assertEqual(len(reply.plans), 1)
+                self.assertIn("you did not approve the plan", reply.report)
+                self.assertEqual(files(), before)
+                self.assertEqual(self.new(*IMAGES), set())
+
+
+class TestDocumentsKeptInOneDrive(WorkflowCase):
+    """Windows can keep Documents somewhere else than in the home folder. OneDrive backup does this."""
+
+    DOCUMENTS_ID = "FDD39AD0-238F-46AF-ADB4-6C85480369C7"
+
+    def move_documents(self, path):
+        import ctypes
+        import uuid
+
+        folder_id = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(self.DOCUMENTS_ID).bytes_le)
+        failed = ctypes.windll.shell32.SHSetKnownFolderPath(ctypes.byref(folder_id), 0, None, ctypes.c_wchar_p(str(path)))
+        self.assertEqual(failed, 0)
+
+    def setUp(self):
+        self.real_documents = HOME / "OneDrive" / "Documents"
+        self.real_documents.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, HOME / "OneDrive", ignore_errors=True)
+        self.move_documents(self.real_documents)
+        self.addCleanup(self.move_documents, DOCUMENTS)
+        super().setUp()
+
+    def test_wf4_finds_the_file_where_windows_keeps_documents(self):
+        wanted = self.make(self.real_documents / "resume.pdf", MINIMAL_PDF)
+        for goal in ("Open my resume.pdf in Documents", "open Documents/resume.pdf"):
+            with self.subTest(goal=goal):
+                reply = self.arc.command(goal, answer="n")
+                self.assertEqual(len(reply.plans), 1, reply.report)
+                self.assertIn(f'Path: "{wanted}"', reply.plans[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

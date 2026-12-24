@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
+from file_access import user_folders
+
 
 class FileResolver:
     """Resolve file and folder references to actual paths"""
@@ -20,16 +22,11 @@ class FileResolver:
     def __init__(self, user_home: Optional[str] = None, search_roots: Optional[List[str]] = None):
         self.user_home = os.path.abspath(user_home) if user_home else str(Path.home())
         
-        # Common directory mappings
-        self.common_dirs = {
-            "desktop": os.path.join(self.user_home, "Desktop"),
-            "downloads": os.path.join(self.user_home, "Downloads"),
-            "documents": os.path.join(self.user_home, "Documents"),
-            "pictures": os.path.join(self.user_home, "Pictures"),
-            "videos": os.path.join(self.user_home, "Videos"),
-            "music": os.path.join(self.user_home, "Music"),
-            "home": self.user_home,
-        }
+        # Common directory mappings. For the real user, ask Windows: OneDrive can keep these folders elsewhere.
+        names = ("Desktop", "Downloads", "Documents", "Pictures", "Videos", "Music")
+        found = {} if user_home else user_folders()
+        self.common_dirs = {name.lower(): found.get(name) or os.path.join(self.user_home, name) for name in names}
+        self.common_dirs["home"] = self.user_home
 
         if search_roots is not None:
             configured_roots = [
@@ -67,6 +64,7 @@ class FileResolver:
         strategies = [
             self._resolve_common_dir,
             self._resolve_absolute,
+            self._resolve_inside_common_dir,
             self._resolve_relative_to_home,
             self._resolve_relative_to_cwd,
             self._resolve_env_vars,
@@ -104,6 +102,14 @@ class FileResolver:
         
         return None
     
+    def _resolve_inside_common_dir(self, path_ref: str) -> Optional[str]:
+        """Resolve "Documents/resume.pdf" and "~/Documents/resume.pdf" from where that folder really is"""
+        match = re.fullmatch(r"(?:~[\\/])?(\w+)[\\/]([^:]+)", path_ref)
+        folder = self.common_dirs.get(match.group(1).lower()) if match else None
+        if folder is None or match.group(1).lower() == "home":
+            return None
+        return os.path.join(folder, match.group(2).lstrip("\\/"))
+
     def _resolve_relative_to_home(self, path_ref: str) -> Optional[str]:
         """Resolve paths relative to user home"""
         # Handle ~ notation
@@ -178,13 +184,7 @@ class FileResolver:
         }
         
         # Priority search locations within user home (search these first)
-        priority_dirs = [
-            os.path.join(self.user_home, "Desktop"),
-            os.path.join(self.user_home, "Documents"),
-            os.path.join(self.user_home, "Downloads"),
-            os.path.join(self.user_home, "Pictures"),
-            os.path.join(self.user_home, "Videos"),
-        ]
+        priority_dirs = [self.common_dirs[name] for name in ("desktop", "documents", "downloads", "pictures", "videos")]
         
         def should_skip_dir(dir_name: str) -> bool:
             """Check if directory should be skipped"""

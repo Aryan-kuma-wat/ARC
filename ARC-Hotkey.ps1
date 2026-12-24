@@ -18,6 +18,11 @@ $ErrorActionPreference = "Stop"
 $script = Join-Path $PSScriptRoot "arc.py"
 if (-not (Test-Path -LiteralPath $script)) { throw "arc.py was not found next to this script." }
 if (-not $Python) {
+    # ARC's own virtual environment has its packages. The first Python on PATH may not.
+    $Python = "venv", ".venv" | ForEach-Object { Join-Path $PSScriptRoot "$_\Scripts\python.exe" } |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+}
+if (-not $Python) {
     # The WindowsApps entry can be a placeholder that only opens the Microsoft Store.
     $Python = Get-Command python.exe -All -CommandType Application -ErrorAction SilentlyContinue |
         Where-Object { $_.Source -notlike "*\WindowsApps\*" } | Select-Object -First 1 -ExpandProperty Source

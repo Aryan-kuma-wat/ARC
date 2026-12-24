@@ -23,7 +23,7 @@ from unittest.mock import patch, MagicMock
 
 from actions import FileOpenAction, WebOpenAction, SUPPORTED_FILE_EXTENSIONS
 from app_resolver import AppResolver
-from executor import Executor, validate_trusted_executable_path
+from executor import Executor, outside_terminal, validate_trusted_executable_path
 from arc_engine import ArcEngine
 from models import ExecutionStatus, FailureCategory, VerificationResult
 
@@ -161,7 +161,7 @@ class TestFileExecutionBoundary(unittest.TestCase):
         success, msg = executor.execute_file("C:\\Users\\test\\Documents")
         self.assertTrue(success)
         self.assertIn("Opened folder", msg)
-        mock_popen.assert_called_once_with(["explorer", "C:\\Users\\test\\Documents"], shell=False)
+        mock_popen.assert_called_once_with(["explorer", "C:\\Users\\test\\Documents"], shell=False, **outside_terminal(""))
 
 
 class TestWebExecutionBoundary(unittest.TestCase):
@@ -406,7 +406,8 @@ class TestWebExecutionBoundary(unittest.TestCase):
             executor = Executor(trusted_roots=(tmpdir,))
             success, msg = executor.execute_website("https://example.com/search?q=test", browser_path)
             self.assertTrue(success, msg)
-            mock_popen.assert_called_once_with([browser_path, "--new-window", "https://example.com/search?q=test"])
+            mock_popen.assert_called_once_with([browser_path, "--new-window", "https://example.com/search?q=test"],
+                                               **outside_terminal(""))
 
 
 class TestExecutionBoundaryIntegration(unittest.TestCase):
@@ -540,7 +541,7 @@ class TestReparsePointExecutionBoundary(unittest.TestCase):
             executor = Executor(trusted_roots=(real_tmp,))
             launch_ok, launch_msg = executor.execute_app(exe_path)
             self.assertTrue(launch_ok, launch_msg)
-            mock_popen.assert_called_once_with([os.path.realpath(exe_path)], shell=False)
+            mock_popen.assert_called_once_with([os.path.realpath(exe_path)], shell=False, **outside_terminal(""))
 
     @patch("executor.subprocess.Popen")
     def test_lstat_oserror_rejected_fail_closed(self, mock_popen):

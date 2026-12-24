@@ -16,6 +16,11 @@ from models import ExpectedState, ExpectedWindowState, WindowDisplayState, Windo
 from window_resolver import IWindowResolver, WindowResolverError
 
 
+# tasklist can take several seconds while an app is starting. Giving up early loses the evidence, and a step that
+# cannot be confirmed stops a chain.
+TASKLIST_TIMEOUT_S = 10
+
+
 class Observer:
     """Gathers actual OS system state observations into raw telemetry objects"""
 
@@ -72,7 +77,7 @@ class Observer:
                 ['tasklist', '/FI', f'IMAGENAME eq {proc_clean}'],
                 capture_output=True,
                 text=True,
-                timeout=2,
+                timeout=TASKLIST_TIMEOUT_S,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
             )
             if result.returncode == 0:
@@ -152,7 +157,7 @@ class Observer:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=2,
+                timeout=TASKLIST_TIMEOUT_S,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
             if res.returncode != 0:

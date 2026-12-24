@@ -7,15 +7,16 @@ All tests are offline/mocked and make zero live desktop or registry mutations.
 import ast
 import inspect
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
 from action_registry import ActionRegistry
-from actions import FileOpenAction, WebOpenAction
+from actions import AppLaunchAction, FileOpenAction, WebOpenAction
 from app_resolver import AppResolver
 from arc_engine import ArcEngine
-from executor import Executor
+from executor import Executor, outside_terminal
 from file_resolver import FileResolver
 from models import Intent
 from planner import Planner
@@ -46,7 +47,7 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
             ok, msg = executor.execute_app(exe_path)
 
             self.assertTrue(ok, msg)
-            mock_popen.assert_called_once_with([exe_path], shell=False)
+            mock_popen.assert_called_once_with([exe_path], shell=False, **outside_terminal(""))
 
     @patch("executor.subprocess.Popen")
     def test_execute_app_unicode_exe_path_uses_shell_false_list(self, mock_popen):
@@ -60,7 +61,7 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
             ok, msg = executor.execute_app(exe_path)
 
             self.assertTrue(ok, msg)
-            mock_popen.assert_called_once_with([exe_path], shell=False)
+            mock_popen.assert_called_once_with([exe_path], shell=False, **outside_terminal(""))
 
     @patch("executor.subprocess.Popen")
     def test_execute_app_uwp_uses_explorer_argv_shell_false(self, mock_popen):
@@ -70,7 +71,7 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
         self.assertTrue(ok, msg)
         mock_popen.assert_called_once_with(
             ["explorer.exe", r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"],
-            shell=False,
+            shell=False, **outside_terminal(""),
         )
 
     @patch("executor.subprocess.Popen")
@@ -81,7 +82,7 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
 
         self.assertTrue(ok, msg)
         mock_which.assert_called_once_with("notepad")
-        mock_popen.assert_called_once_with([r"C:\Windows\System32\notepad.exe"], shell=False)
+        mock_popen.assert_called_once_with([r"C:\Windows\System32\notepad.exe"], shell=False, **outside_terminal(""))
 
     def test_execute_app_missing_executable_fails_cleanly_without_mock(self):
         executor = Executor()
@@ -105,7 +106,7 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
 
             self.assertFalse(ok)
             self.assertIn("Access denied", msg)
-            mock_popen.assert_called_once_with([tool_path], shell=False)
+            mock_popen.assert_called_once_with([tool_path], shell=False, **outside_terminal(""))
 
     @patch("executor.subprocess.Popen")
     def test_execute_app_rejects_batch_scripts_without_shell_fallback(self, mock_popen):
@@ -134,7 +135,30 @@ class TestExecutorSubprocessSafety(unittest.TestCase):
             # Trusted resolved/qualified path with metacharacters is passed as literal argv with shell=False
             ok, _ = executor.execute_app(trusted_cmd)
             self.assertFalse(ok)
-            mock_popen.assert_called_once_with([trusted_cmd], shell=False)
+            mock_popen.assert_called_once_with([trusted_cmd], shell=False, **outside_terminal(""))
+
+    def test_started_programs_stay_out_of_arcs_terminal(self):
+        """A program must not print into the terminal where ARC shows plans, or read the answer typed there."""
+        silent = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+        own_window = {"creationflags": getattr(subprocess, "CREATE_NEW_CONSOLE", 0)}
+
+        def program(subsystem):
+            return b"MZ".ljust(0x3C, b"\0") + (0x80).to_bytes(4, "little") + bytes(0x40) + b"PE\0\0" + bytes(88) + \
+                bytes([subsystem, 0]) + bytes(64)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "app.exe")
+            for content, expected in ((program(3), own_window), (program(2), silent), (b"MZ", silent), (b"", silent),
+                                      (b"\xff" * 200, silent)):
+                with self.subTest(content=content[-70:-60]):
+                    with open(path, "wb") as fh:
+                        fh.write(content)
+                    self.assertEqual(outside_terminal(path), expected)
+            self.assertEqual(outside_terminal(os.path.join(tmp, "missing.exe")), silent)
+        if os.name == "nt":
+            system = os.path.join(os.environ["SystemRoot"], "System32")
+            self.assertEqual(outside_terminal(os.path.join(system, "cmd.exe")), own_window)
+            self.assertEqual(outside_terminal(os.path.join(system, "notepad.exe")), silent)
 
 
 class TestFileResolverPortabilityAndAmbiguity(unittest.TestCase):
@@ -165,6 +189,26 @@ class TestFileResolverPortabilityAndAmbiguity(unittest.TestCase):
             self.assertEqual(len(matches), 1)
             self.assertEqual(matches[0][0], target_in_home)
             self.assertTrue(matches[0][1])
+
+    def test_documents_kept_in_onedrive(self):
+        """Windows decides where Documents is. A leftover folder of that name in the home folder is not it."""
+        with tempfile.TemporaryDirectory() as tmp_home:
+            real, old = os.path.join(tmp_home, "OneDrive", "Documents"), os.path.join(tmp_home, "Documents")
+            for folder in (real, old):
+                os.makedirs(folder)
+                with open(os.path.join(folder, "resume.pdf"), "w", encoding="utf-8") as fh:
+                    fh.write("x")
+            wanted = os.path.join(real, "resume.pdf")
+            with patch("file_resolver.user_folders", return_value={"Documents": real}), \
+                    patch("file_resolver.Path.home", return_value=tmp_home):
+                resolver = FileResolver()
+            self.assertEqual(resolver.resolve("documents"), real)
+            for ref in ("Documents/resume.pdf", "~/Documents/resume.pdf", "documents\\resume.pdf"):
+                with self.subTest(ref=ref):
+                    self.assertEqual(resolver.resolve(ref), wanted)
+            for ref in ("Documents/missing.pdf", "Documents//etc/passwd", "Documents/C:\\Windows\\win.ini"):
+                with self.subTest(ref=ref):
+                    self.assertIsNone(resolver.resolve(ref))
 
     def test_file_resolver_skips_filesystem_root_injection(self):
         drive_root = os.path.abspath(os.sep)
@@ -389,6 +433,39 @@ class TestWebResolverPortabilityAndUrls(unittest.TestCase):
                 self.assertIn("Could not resolve destination", msg)
 
 
+class TestDesktopAppsListedWithStoreApps(unittest.TestCase):
+    """W10: Get-StartApps also lists desktop apps, by an id that does not say which program starts."""
+
+    def resolver(self, tmp, apps, ids):
+        index = {}
+        for name, image in apps.items():
+            index[name] = os.path.join(os.path.realpath(tmp), image)
+            open(index[name], "w").close()
+        return AppResolver(trusted_roots=(tmp,), app_index=index, uwp_index=ids, enable_execution_alias=False), index
+
+    def test_known_app_resolves_to_its_program(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            resolver, index = self.resolver(tmp, {"visual studio code": "Code.exe"},
+                                            {"visual studio code": "Microsoft.VisualStudioCode"})
+            for name in ("vs code", "vscode", "Visual Studio Code"):
+                with self.subTest(name=name):
+                    self.assertEqual(resolver.resolve(name), index["visual studio code"])
+                    action = AppLaunchAction(name, app_resolver=resolver, executor=Executor(trusted_roots=(tmp,)))
+                    self.assertTrue(action.validate()[0], action.validate()[1])
+
+    def test_known_app_without_a_program_is_still_refused(self):
+        resolver, _index = self.resolver("", {}, {"visual studio code": "Microsoft.VisualStudioCode"})
+        self.assertIsNone(resolver.resolve("vs code"))
+
+    def test_store_apps_and_unknown_apps_are_unchanged(self):
+        ids = {"spotify": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "some tool": "Vendor.SomeTool"}
+        with tempfile.TemporaryDirectory() as tmp:
+            resolver, _index = self.resolver(tmp, {"spotify": "Spotify.exe", "some tool": "Update.exe"}, ids)
+            for name, app_id in ids.items():
+                with self.subTest(name=name):
+                    self.assertEqual(resolver.resolve(name), f"uwp:{app_id}")
+
+
 class TestCommonDirectoryReferences(unittest.TestCase):
     """M9.2.1: a reference that merely contains "documents", "home", ... must not open that whole folder."""
 
@@ -467,12 +544,10 @@ class TestCommonDirectoryReferences(unittest.TestCase):
                 self.assertEqual(self._command(command), [])
 
     def test_engine_opens_the_file_named_in_a_folder_never_the_folder(self):
-        """M10.1. The parser lower-cases commands, so on a case-sensitive disk (Linux) nothing is found."""
-        ignores_case = os.path.exists(os.path.join(self.home, "documents", "resume.pdf"))
-        expected = [os.path.realpath(self.resume)] if ignores_case else []
+        """M10.1. The parser lower-cases commands; the folder name is still recognised."""
         for command in ("Open my resume.pdf in Documents", "open the resume.pdf file from my Documents folder"):
             with self.subTest(command=command):
-                self.assertEqual(self._command(command), expected)
+                self.assertEqual(self._command(command), [os.path.realpath(self.resume)])
 
     def test_open_x_in_app_does_not_launch_the_app_without_the_file(self):
         self.assertIsNotNone(AppResolver(trusted_roots=(self.home,), app_index={"word": self.word}, uwp_index={},

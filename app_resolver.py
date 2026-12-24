@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Optional, Dict, List, Sequence, Set, Tuple
 
+from app_closer import AppCloser
 from executor import (
     _has_control_chars,
     _has_ntfs_ads,
@@ -204,7 +205,10 @@ class AppResolver:
         
         # PRIORITY 3: UWP/Store apps (hardcoded AppIDs)
         uwp_result = self._finalize_resolved_path(self._find_uwp_app(app_name_lower))
-        if uwp_result:
+        # Windows lists desktop apps here too, by an id without "!" ("Microsoft.VisualStudioCode"). That id does not
+        # show which program starts, so AppLaunchAction rejects it for a known app. Look for the program instead.
+        only_an_id = uwp_result is not None and "!" not in uwp_result
+        if uwp_result and not (only_an_id and app_name_lower in AppCloser.DEFAULT_PROCESS_NAME_MAP):
             self.app_cache[app_name_lower] = uwp_result
             return uwp_result
         
@@ -528,12 +532,17 @@ class AppResolver:
         """Resolve built-in Windows applications"""
         if app_name in self._BUILTIN_APP_EXECUTABLES:
             exe_name = self._BUILTIN_APP_EXECUTABLES[app_name]
+            windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows"
+            if exe_name == "calc.exe":
+                # Windows Server: calc.exe only starts this program and exits, so its launch cannot be confirmed.
+                classic = self._finalize_resolved_path(os.path.join(windir, "System32", "win32calc.exe"))
+                if classic:
+                    return classic
             resolved_exe = shutil.which(exe_name)
             if resolved_exe and "windowsapps" not in resolved_exe.lower():
                 final = self._finalize_resolved_path(resolved_exe)
                 if final:
                     return final
-            windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or r"C:\Windows"
             for subdir in ("System32", "SysWOW64", ""):
                 candidate = os.path.join(windir, subdir, exe_name) if subdir else os.path.join(windir, exe_name)
                 if os.path.isfile(candidate):

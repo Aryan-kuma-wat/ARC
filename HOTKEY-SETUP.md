@@ -8,6 +8,8 @@ powershell -ExecutionPolicy Bypass -File ARC-Hotkey.ps1
 
 It adds ARC to the Start menu with the shortcut **Ctrl+Alt+K**. Windows handles the keys, so nothing keeps running in the background. If the keys don't work right away, sign out and in again.
 
+The shortcut uses the Python in ARC's `venv` or `.venv` folder if there is one, otherwise the first Python on your PATH. The last line the script prints says which one it chose.
+
 | To | Do this |
 |---|---|
 | Use other keys | Add `-Hotkey "CTRL+ALT+J"` |
