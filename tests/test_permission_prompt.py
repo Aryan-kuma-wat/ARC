@@ -9,6 +9,7 @@ Threats covered:
   an approval reused for another step, "close it" landing on another window or another size.
 - User, file-name, window-title or URL text faking, hiding or reordering plan lines.
 - Keys typed or pasted before the plan was visible answering it.
+- Something other than one app or website that the user named exactly opening without a question.
 
 The desktop is the eval harness fixture: real resolvers and validation over temp files and in-memory windows,
 where every side-effect call is recorded instead of performed.
@@ -33,6 +34,7 @@ import permission
 import planner_engine_eval as engine_eval
 import planner_eval_core as core
 from activity_report import ApprovalMemory
+from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from execution_engine import ExecutionEngine
 from models import ExecutionStatus, FailureCategory
@@ -420,6 +422,170 @@ class TestUntrustedTextCannotMisrepresentThePlan(PermissionTestCase):
         for url in ("https://github.com/@user", "https://example.com/a%20b?mail=a@b.c", "http://[::1]:8080/"):
             with self.subTest(url):
                 self.assertTrue(WebResolver._is_valid_http_url(url))
+
+
+class TestExactOpenIsNotAsked(PermissionTestCase):
+    """Owner decision, 2026-12-24: one exact app or website opens at once. Anything else still asks."""
+
+    def questions(self, command, answer="n", windows=(), world=None, tty=True, option=True, structured=True):
+        """(how often ARC asked, what reached dispatch, result)"""
+        asked = []
+        approver = ConsoleApprover(input_fn=lambda prompt: (asked.append(prompt), answer)[1],
+                                   discard_typeahead=lambda: None, open_without_asking=option)
+        world = world or self.world(None, windows=windows)
+        world.engine.execution_engine._plan_approver = approver
+        with mock.patch("permission._is_terminal", return_value=tty):
+            engine = world.engine
+            result = (engine.process_command_to_result if structured else engine.process_command)(command)
+        return len(asked), [d["name"] for d in world.dispatched], result
+
+    def assert_asks(self, command, **kwargs):
+        asked, ran, result = self.questions(command, **kwargs)
+        self.assertEqual((asked, ran), (1, []), (command, result))
+
+    def test_exact_opens(self):
+        for structured in (True, False):
+            for command, action in (
+                ("open notepad", "AppLaunch"), ("Open Notepad.", "AppLaunch"), ("  launch  calculator ", "AppLaunch"),
+                ("start vs code", "AppLaunch"), ("run cmd", "AppLaunch"), ("open google chrome", "AppLaunch"),
+                ("open github.com", "WebOpen"), ("Go to docs.python.org/3", "WebOpen"), ("visit youtube", "WebOpen"),
+                ("open gmail", "WebOpen"), ("open https://youtu.be/dQw4w9WgXcQ?t=1", "WebOpen"),
+                ("open github.com in chrome", "WebOpen"),
+            ):
+                with self.subTest(command=command, structured=structured):
+                    asked, ran, result = self.questions(command, structured=structured)
+                    self.assertEqual((asked, ran), (0, [action]), result)
+
+    def test_everything_else_still_asks(self):
+        for command in (
+            "open notes.txt", "open documents", "open new file in notepad", "search the web for rust", "google rust",
+            "minimize chrome", "close chrome", "close chrome window",
+            "open notepad and calculator", "open notepad then close it", "open github.com then open notepad",
+            "please open notepad", "i need notepad", "open notepad?", "open the notepad app", "open browser",
+            "open my github website", "show notepad", "notepad",
+        ):
+            with self.subTest(command=command):
+                self.assert_asks(command, windows=["chrome"])
+
+    def test_addresses_that_may_not_be_what_they_look_like_still_ask(self):
+        for command in (
+            "open notes.company", "open app.config", "open http://192.168.1.1/reboot",
+            "open http://localhost:8080/", "open https://xn--ggle-55da.com", "open https://g\u043e\u043egle.com/",
+        ):
+            with self.subTest(command=command):
+                asked, ran, _result = self.questions(command)
+                self.assertEqual(ran, [])
+                self.assertLessEqual(asked, 1)  # some are refused before the question
+
+    def test_a_file_or_folder_of_that_name_asks(self):
+        for name, command in (("logo.ai", "open logo.ai"), ("notepad", "open notepad")):
+            with self.subTest(name=name):
+                world = self.world(None)
+                (world.home / name).touch()
+                self.assertEqual(self.questions(command, world=world)[1], [])
+
+    def test_contextual_step_of_a_chain_still_asks_again(self):
+        asked, ran, _result = self.questions("open notepad then open it", answer="y")
+        self.assertEqual((asked, len(ran)), (2, 2))
+
+    def test_a_plan_from_a_model_asks_even_if_it_opens_what_was_typed(self):
+        for structured in (True, False):
+            with self.subTest(structured=structured):
+                world = self.world(None)
+                with mock.patch.object(world.engine, "_is_direct_command", return_value=False), \
+                        mock.patch.object(world.engine, "_reconcile_target_integrity", return_value=(True, None)):
+                    self.assert_asks("open cmd", world=world, structured=structured)
+
+    def test_without_a_terminal_nothing_opens(self):
+        asked, ran, result = self.questions("open notepad", tty=False)
+        self.assertEqual((asked, ran), (0, []))
+        self.assertIn("no interactive terminal", result.message)
+
+    def test_report_still_knows_what_was_opened(self):
+        memory = ApprovalMemory(ConsoleApprover(open_without_asking=True))
+        request = PermissionRequest("open notepad", TestConsoleApprover.REQUEST.steps, exact_open=True)
+        with mock.patch("permission._is_terminal", return_value=True):
+            self.assertIs(memory.decide(request), YES)
+        self.assertEqual(memory.approved, [request])
+        self.assertIn('Open app: "notepad"', sys.stdout.getvalue())
+
+    def test_off_unless_turned_on(self):
+        self.assert_asks("open notepad", option=False)
+        for value in (1, "yes", mock.MagicMock()):
+            self.assert_asks("open notepad", option=value)
+
+    def test_plan_that_cannot_be_shown_is_refused(self):
+        with mock.patch.object(permission, "MAX_VALUE_CHARS", 5):
+            asked, ran, result = self.questions("open notepad")
+        self.assertEqual((asked, ran, result.failure_category), (0, [], FailureCategory.PERMISSION_DENIED))
+
+    def test_error_while_deciding_asks(self):
+        with mock.patch("execution_engine.is_exact_open", side_effect=RuntimeError("x")):
+            self.assert_asks("open notepad")
+
+    def test_action_changed_after_validation_does_not_run(self):
+        world = self.world(None)
+        binary = world.home.parent / "apps" / "notepad.exe"
+        real = permission.show_text
+        with mock.patch("permission.show_text",
+                        side_effect=lambda v: (binary.write_bytes(b"MZ something else"), real(v))[1]):
+            asked, ran, result = self.questions("open notepad", world=world)
+        self.assertEqual((asked, ran, result.status), (0, [], ExecutionStatus.FAILED))
+
+    def test_typed_line_is_forgotten_after_the_command(self):
+        world = self.world(None)
+        self.questions("open notepad", world=world)
+        self.assertIsNone(world.engine._typed_line)
+        world.dispatched.clear()
+        with mock.patch.object(world.engine.execution_engine, "execute_plan", side_effect=ValueError("x")), \
+                self.assertRaises(ValueError):
+            self.questions("open notepad", world=world)
+        self.assertIsNone(world.engine._typed_line)
+
+    def test_other_plans_are_never_an_exact_open(self):
+        from actions import AppLaunchAction, FileOpenAction
+
+        class Lookalike(AppLaunchAction):
+            pass
+
+        resolver = mock.Mock(resolves_exactly=mock.Mock(return_value=True))
+        app = AppLaunchAction("notepad", app_resolver=resolver)
+        self.assertTrue(permission.is_exact_open("open notepad", [app]))
+        for typed, actions in (
+            ("open notepad", [app, app]), ("open notepad", []), ("open calculator", [app]), (None, [app]),
+            ("open notepad", [Lookalike("notepad", app_resolver=resolver)]), ("open notepad", [FileOpenAction("notepad")]),
+            ("open notepad\n", [app]), ("open n\u043etepad", [app]), ("visit notepad", [app]),
+            ("open notepad", [AppLaunchAction("notepad", app_resolver=mock.MagicMock())]),
+        ):
+            with self.subTest(typed=typed):
+                self.assertFalse(permission.is_exact_open(typed, actions))
+
+
+class TestResolvesExactly(unittest.TestCase):
+    def check(self, name, found, **indexes):
+        resolver = AppResolver(app_index={}, enable_execution_alias=False, **{"uwp_index": {}, **indexes})
+        with mock.patch.object(resolver, "resolve", return_value=found):
+            return resolver.resolves_exactly(name)
+
+    def test_only_the_named_app(self):
+        store = {"slack helper": "Slack.Helper_x!App", "calculator": "Calc_x!App"}
+        for name, found, exact in (
+            ("notepad", "C:\\Windows\\System32\\notepad.exe", True),
+            ("command prompt", "C:\\Windows\\System32\\cmd.exe", True),
+            ("calculator", "C:\\Windows\\System32\\win32calc.exe", True),
+            ("ms word", "C:\\Office\\WINWORD.EXE", True),
+            ("vlc media player", "C:\\Menu\\VLC media player.lnk", True),
+            ("calculator", "uwp:Calc_x!App", True),
+            ("slack", "uwp:Slack.Helper_x!App", False),
+            ("calculator", "uwp:Other_x!App", False),
+            ("vlc", "C:\\Menu\\VLC media player.lnk", False),
+            ("studio", "C:\\Menu\\Android Studio.lnk", False),
+            ("browser", "C:\\Edge\\msedge.exe", False),
+            ("terminal", "C:\\x\\terminal.exe", False),
+            ("missing", None, False),
+        ):
+            with self.subTest(name=name, found=found):
+                self.assertIs(self.check(name, found, uwp_index=store), exact)
 
 
 class TestEveryDispatchIsBehindThePrompt(unittest.TestCase):

@@ -744,6 +744,31 @@ class AppResolver:
             for index in (self._get_app_index(), self._get_uwp_index()) for key in index
         )
 
+    def resolves_exactly(self, app_name: str) -> bool:
+        """
+        True only when resolve() finds the very app that ``app_name`` names, so opening it needs no question
+        (permission.is_exact_open). It judges what resolve() returned, because resolve() can also return the only
+        app whose name contains the words ("slack" for "Slack Helper"). "browser" is refused: ARC picks which one.
+        """
+        name = " ".join(app_name.lower().split())
+        if name == "browser" or name in self.GENERIC_AMBIGUOUS_TERMS:
+            return False
+        resolved = self.resolve(app_name)
+        if not resolved:
+            return False
+        canonical = self.CANONICAL_APP_ALIASES.get(name, name)
+        if resolved.lower().startswith("uwp:"):
+            return any(
+                key.lower().strip() in (name, canonical) and f"uwp:{app_id}".lower() == resolved.lower()
+                for key, app_id in self._get_uwp_index().items()
+            )
+        # Every other source is a file: a program, or a Start Menu shortcut, whose file name is the app's name.
+        programs = [self._BUILTIN_APP_EXECUTABLES.get(name), AppCloser.DEFAULT_PROCESS_NAME_MAP.get(canonical)]
+        expected = {name, canonical} | {os.path.splitext(p)[0].lower() for p in programs if p}
+        if "calc" in expected:
+            expected.add("win32calc")  # the classic Calculator, see _resolve_builtin
+        return os.path.splitext(resolved.replace("\\", "/").rsplit("/", 1)[-1])[0].lower() in expected
+
     def is_known_app_or_browser(self, app_name: str) -> bool:
         """
         Check if target is a known application or browser
