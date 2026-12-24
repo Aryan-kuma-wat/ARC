@@ -772,6 +772,7 @@ class BaseWebAction(Action, ABC):
         self._constructed_url: Optional[str] = None
         self._constructed_browser_path: Optional[str] = None
         self._validation_seal: Optional[str] = None
+        self._browser_process: Optional[Any] = None
 
     def parameters_unchanged(self) -> bool:
         return isinstance(self.parameters, dict) and tuple(self.parameters.items()) == self._constructed_params
@@ -862,6 +863,7 @@ class BaseWebAction(Action, ABC):
         
         success, message = self.executor.execute_website(self._constructed_url, self._constructed_browser_path)
         if success:
+            self._browser_process = getattr(self.executor, "last_browser_process", None)
             return True, self._opening_message(), {"url": self._constructed_url, "browser_path": self._constructed_browser_path}
         return False, f"Error opening website: {message}", {}
 
@@ -890,6 +892,7 @@ class BaseWebAction(Action, ABC):
             expect_process_running=bool(browser_exe),
             is_intermediate=False,
             action_kind="web_open",
+            launched_process=self._browser_process,
             requires_launch_delta_for_success=True,
             expected_title_keywords=tuple(title_keywords),
             description=(
