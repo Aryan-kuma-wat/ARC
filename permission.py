@@ -269,6 +269,14 @@ def render_request(request: PermissionRequest) -> str:
     return "\n".join(lines)
 
 
+def announce_exact_open(request: PermissionRequest) -> Optional[str]:
+    """The line that replaces the question for an app or website the user named exactly, else None."""
+    if request.exact_open is not True or len(request.steps) != 1:
+        return None
+    step = request.steps[0]
+    return f"{step.title}: " + ", ".join(show_text(value) for _label, value in step.details)
+
+
 # ---- approvers -----------------------------------------------------------------------------------------
 
 
@@ -325,9 +333,9 @@ class ConsoleApprover(PlanApprover):
         if not (_is_terminal(sys.stdin) and _is_terminal(sys.stdout)):
             return ApprovalDecision.NO_USER
         shown = render_request(request)  # raises if the plan cannot be shown in full
-        if self._open_without_asking and request.exact_open is True and len(request.steps) == 1:
-            step = request.steps[0]
-            print(f"{step.title}: " + ", ".join(show_text(value) for _label, value in step.details))
+        opens = announce_exact_open(request) if self._open_without_asking else None
+        if opens is not None:
+            print(opens)
             return ApprovalDecision.APPROVED
         print("\n" + shown)
         try:

@@ -296,6 +296,12 @@ class TestEntryPoint(unittest.TestCase):
         self.assertEqual({part.lower() for part in hotkey.split("+")}, {"ctrl", "alt", "k"})
 
     @unittest.skipUnless(os.name == "nt", "needs Windows shortcuts")
+    def test_keyboard_shortcut_can_open_the_window(self):
+        target, arguments, _keys = self.make_shortcut(Path(arc.__file__).with_name("ARC-Hotkey.ps1"), "-Window")
+        self.assertEqual(Path(target).name.lower(), "pythonw.exe")  # no empty console next to the window
+        self.assertTrue(arguments.endswith('arc.py" --window'), arguments)
+
+    @unittest.skipUnless(os.name == "nt", "needs Windows shortcuts")
     def test_keyboard_shortcut_prefers_arcs_own_virtual_environment(self):
         """The first Python on PATH may not have ARC's packages; the one in ARC's folder does."""
         for name in ("venv", ".venv"):

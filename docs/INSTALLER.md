@@ -42,6 +42,10 @@ python -m PyInstaller --noconfirm ARC.spec
 
 The installer appears in `dist\`, which git ignores. The version number is at the top of `installer\ARC.iss`.
 
+## No window yet
+
+`arc.py --window` (M18) doesn't work in the installed program. The installer leaves out Tk, because PyInstaller would set `TCL_LIBRARY` and `TK_LIBRARY` for every program that ARC opens, and other Tk programs would break. Started from source, Python doesn't do that, and a test checks it.
+
 ## What CI checks
 
 The `installer-windows` job builds the installer, installs it on a new GitHub Windows machine, runs `tests_live/test_installer.py`, then runs the target workflows of [`WORKFLOW_SPEC.md`](WORKFLOW_SPEC.md) in the installed program. The tested file is attached to the run for 14 days.

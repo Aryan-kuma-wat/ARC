@@ -21,6 +21,7 @@ from trace_report import render_traces, traces_to_export
 from window_setting import WindowSetting, WindowSettingError
 
 TRACE_COMMANDS = ("trace", "trace json")
+EXIT_COMMANDS = ("exit", "quit", "close")
 
 LIVE_DISCLOSURE = (
     "[Online / Live Reasoning Mode]\n"
@@ -51,7 +52,7 @@ HELP = """Type what you want, for example:
   create a folder called Reports in Documents
   move report.docx from Downloads to Documents
 One well-known app, Store app or website that you name exactly opens at once. For everything else ARC shows you the
-exact plan first, and nothing runs unless you answer y.
+exact plan first, and nothing runs unless you say yes.
 
 Other commands:
   continue     do the steps that are left after a command stopped partway
@@ -391,7 +392,7 @@ def build_engine(live, approver, approved_folders, saved_sites, window_setting, 
     return engine
 
 
-def offer_default_folders(approved, approver, suggestions=None):
+def offer_default_folders(approved, approver, suggestions=None, say=print):
     """First start only: offer Documents, Downloads and Desktop together. A no is remembered."""
     if approved.is_set_up:
         return
@@ -411,13 +412,91 @@ def offer_default_folders(approved, approver, suggestions=None):
         if decision is ApprovalDecision.APPROVED:
             for folder in found:
                 approved.add(folder)
-            print("Saved.", end=" ")
+            result = "Saved."
         else:
             approved.save()
-            print("No folder is approved.", end=" ")
-        print("Type 'folders' to change this at any time.\n")
+            result = "No folder is approved."
+        say(f"{result} Type 'folders' to change this at any time.\n")
     except FileAccessError as exc:
-        print(f"{exc}\n")
+        say(f"{exc}\n")
+
+
+class Session:
+    """
+    One person's session, behind the terminal or the window (M18): the settings commands, the engine, and what
+    'trace' and 'continue' mean. Both ask through ``approver``, so neither can do more than the other.
+    """
+
+    def __init__(self, approver, live=False, local_model=None):
+        self.approver = approver
+        self.memory = ApprovalMemory(approver)
+        self.folders = ApprovedFolders.load()
+        self.saved_sites, self.window_setting = SavedSites.load(), WindowSetting.load()
+        self.history = ExecutionMemory()
+        self.traces = []
+        self.left = None  # what "continue" means: only ever about the command before it
+        self._live, self._local_model = live, local_model
+        self._build_engine()
+
+    def _build_engine(self):
+        self.engine = build_engine(self._live, self.memory, self.folders, self.saved_sites, self.window_setting,
+                                   self._local_model)
+
+    def start(self, say):
+        """Before the first command: say what is wrong with the settings, and offer the usual folders once."""
+        for error in (self.folders.load_error, self.window_setting.load_error):
+            if error:
+                say(error + "\n")
+        try:
+            self.history.on  # also deletes what is older than KEEP_DAYS
+        except MemoryStoreError as exc:
+            say(f"Nothing is added to the history, because {plain_line(exc)}\n")
+        offer_default_folders(self.folders, self.approver, say=say)
+
+    def settings(self, command):
+        """The reply to a command that ARC answers without the engine, or None."""
+        if _is_help(command):
+            return HELP
+        was_on = self.window_setting.on
+        reply = handle_windows_command(command, self.window_setting, self.approver)
+        if self.window_setting.on != was_on:
+            self._build_engine()
+        if reply is None:
+            reply = handle_folders_command(command, self.folders, self.approver)
+        if reply is None:
+            reply = handle_history_command(command, self.history, self.approver)
+        if reply is None:
+            reply = handle_routines_command(command, self.history, self.engine)
+        return handle_sites_command(command, self.engine) if reply is None else reply
+
+    def run(self, command, can_continue=False):
+        """Run one command with the engine. Returns (report, traces)."""
+        before, self.left = self.left, None
+        if can_continue and command.lower() == "continue":
+            if before is None:
+                return "There is nothing to continue.", []
+            behind = before.command
+        else:
+            behind = routine_named(command, self.history)
+        self.memory.always_ask = behind is not None  # the user did not type what it opens
+        report, traces = run_command(self.engine, self.memory, behind or command, self.history)
+        try:
+            self.left = steps_left(traces, self.engine.intent_parser) if can_continue else None
+        except Exception:  # only an offer is lost, and the report must still reach the user
+            self.left = None
+        return (explain_windows_off(report, traces, self.window_setting)
+                + (offer_to_continue(self.left) if self.left else "")), traces
+
+    def answer(self, command):
+        """The reply to one line that the user typed in an interactive session."""
+        normalized = " ".join(command.lower().split())
+        if normalized in TRACE_COMMANDS:  # never reaches the engine
+            return format_trace_output(self.traces, as_json=normalized == "trace json")
+        reply = self.settings(command)
+        if reply is None:
+            # Audit J3: run_command returns the traces even if the command raised, so 'trace' is never stale.
+            reply, self.traces = self.run(command, can_continue=True)
+        return reply
 
 
 def main():
@@ -426,7 +505,7 @@ def main():
     live = "--live" in raw_args
     show_trace = "--trace" in raw_args
     trace_json = "--trace-json" in raw_args
-    cmd_args = [arg for arg in raw_args if arg not in ("--live", "--local", "--trace", "--trace-json")]
+    cmd_args = [arg for arg in raw_args if arg not in ("--live", "--local", "--window", "--trace", "--trace-json")]
     local_model, disclosure = None, LIVE_DISCLOSURE if live else OFFLINE_DISCLOSURE
     if "--local" in raw_args:
         if live:
@@ -439,59 +518,29 @@ def main():
             return
         disclosure = LOCAL_DISCLOSURE.format(model=local_model)
 
-    approver = ConsoleApprover(open_without_asking=True)
-    memory = ApprovalMemory(approver)
-    approved_folders = ApprovedFolders.load()
-    saved_sites, window_setting = SavedSites.load(), WindowSetting.load()
-    history = ExecutionMemory()
-    engine = build_engine(live, memory, approved_folders, saved_sites, window_setting, local_model)
-
-    def settings_command(command):
-        """The reply to a command that ARC answers without the engine, or None."""
-        nonlocal engine
-        if _is_help(command):
-            return HELP
-        was_on = window_setting.on
-        reply = handle_windows_command(command, window_setting, approver)
-        if window_setting.on != was_on:
-            engine = build_engine(live, memory, approved_folders, saved_sites, window_setting, local_model)
-        if reply is None:
-            reply = handle_folders_command(command, approved_folders, approver)
-        if reply is None:
-            reply = handle_history_command(command, history, approver)
-        if reply is None:
-            reply = handle_routines_command(command, history, engine)
-        return handle_sites_command(command, engine) if reply is None else reply
-
-    left = None  # what "continue" means: only ever about the command before it
-
-    def run(command, can_continue=False):
-        nonlocal left
-        before, left = left, None
-        if can_continue and command.lower() == "continue":
-            if before is None:
-                return "There is nothing to continue.", []
-            behind = before.command
-        else:
-            behind = routine_named(command, history)
-        memory.always_ask = behind is not None  # the user did not type what it opens
-        report, traces = run_command(engine, memory, behind or command, history)
+    if "--window" in raw_args:
+        if cmd_args or show_trace or trace_json:
+            print("Use --window alone, or with --live or --local.")
+            return
         try:
-            left = steps_left(traces, engine.intent_parser) if can_continue else None
-        except Exception:  # only an offer is lost, and the report must still reach the user
-            left = None
-        return explain_windows_off(report, traces, window_setting) + (offer_to_continue(left) if left else ""), traces
+            from arc_window import show_window
+            show_window(lambda approver: Session(approver, live, local_model), disclosure)
+        except (ImportError, RuntimeError) as exc:
+            print(f"ARC's window can't open here ({plain_line(exc)}). Start ARC without --window.")
+        return
+
+    session = Session(ConsoleApprover(open_without_asking=True), live, local_model)
 
     # One command given as arguments. It still asks for approval, so without a terminal nothing runs (M10).
     if cmd_args:
         command = " ".join(cmd_args).strip()
-        settings_reply = settings_command(command)
+        settings_reply = session.settings(command)
         if settings_reply is not None:
             print(settings_reply)
         elif command:
             if live or local_model:
                 print(disclosure)
-            report, traces = run(command)
+            report, traces = session.run(command)
             print(report)
             if show_trace or trace_json:
                 print()
@@ -505,17 +554,8 @@ def main():
     print()
     print("ARC is ready. Type what you want, 'help' for examples, or 'exit' to quit.")
     print()
-    if approved_folders.load_error:
-        print(approved_folders.load_error + "\n")
-    if window_setting.load_error:
-        print(window_setting.load_error + "\n")
-    try:
-        history.on  # also deletes what is older than KEEP_DAYS
-    except MemoryStoreError as exc:
-        print(f"Nothing is added to the history, because {plain_line(exc)}\n")
-    offer_default_folders(approved_folders, approver)
-    last_traces = []
-    
+    session.start(print)
+
     while True:
         try:
             # Get command from user
@@ -524,26 +564,11 @@ def main():
             if not command:
                 continue
 
-            # Trace inspection is handled here and never reaches the engine
-            normalized = " ".join(command.lower().split())
-            if normalized in TRACE_COMMANDS:
-                print(format_trace_output(last_traces, as_json=normalized == "trace json"))
-                print()
-                continue
-
-            settings_reply = settings_command(command)
-            if settings_reply is not None:
-                print(settings_reply + "\n")
-                continue
-
-            # Process command
-            # Audit J3: run_command returns the traces even if the command raised, so 'trace' is never stale.
-            report, last_traces = run(command, can_continue=True)
-            print(report)
+            print(session.answer(command))
             print()
-            
+
             # Check for exit
-            if command.lower() in ['exit', 'quit', 'close']:
+            if command.lower() in EXIT_COMMANDS:
                 break
                 
         except (KeyboardInterrupt, EOFError):

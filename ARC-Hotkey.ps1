@@ -9,6 +9,7 @@
 param(
     [string]$Hotkey = "CTRL+ALT+K",
     [switch]$Live,
+    [switch]$Window,
     [string]$Python,
     [string]$ShortcutPath = (Join-Path ([Environment]::GetFolderPath("Programs")) "ARC.lnk")
 )
@@ -31,9 +32,15 @@ if (-not $Python -or -not (Test-Path -LiteralPath $Python)) {
     throw 'Python was not found. Add -Python "C:\full\path\python.exe".'
 }
 
+if ($Window) {
+    # Next to python.exe, and the same Python without a console window.
+    $quiet = Join-Path (Split-Path -Parent $Python) "pythonw.exe"
+    if (Test-Path -LiteralPath $quiet) { $Python = $quiet }
+}
+
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($ShortcutPath)
 $shortcut.TargetPath = $Python
-$shortcut.Arguments = '"' + $script + '"' + $(if ($Live) { " --live" } else { "" })
+$shortcut.Arguments = '"' + $script + '"' + $(if ($Live) { " --live" } else { "" }) + $(if ($Window) { " --window" } else { "" })
 $shortcut.WorkingDirectory = $PSScriptRoot
 $shortcut.Hotkey = $Hotkey
 $shortcut.Description = "ARC - Action & Reasoning Core"
