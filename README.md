@@ -102,6 +102,8 @@ Searches go to DuckDuckGo unless you name another engine ("search Bing for ...")
 
 To use Gemini, set the `GEMINI_API_KEY` environment variable and add `--live`. Your commands are then sent to Google, and API charges may apply. Without `--live`, ARC makes no language model requests.
 
+To build a Windows installer, so that ARC runs without Python, see [`docs/INSTALLER.md`](docs/INSTALLER.md).
+
 To open ARC with a keyboard shortcut, see [`HOTKEY-SETUP.md`](HOTKEY-SETUP.md).
 
 ## Tests

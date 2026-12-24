@@ -1,0 +1,216 @@
+"""
+W13: the Windows installer, on a machine that has never had ARC. Installs it, checks the installed program against
+this checkout, and uninstalls it again.
+
+DISPOSABLE CI RUNNER ONLY, like the rest of tests_live/. Needs the built installer in ARC_INSTALLER. The workflow
+builds it with a marker in GEMINI_API_KEY and in a .env file (ARC_KEY_MARKER), to prove that neither is packed.
+"""
+
+import marshal
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests_live.arc_terminal import ArcTerminal, installed_program_env
+from tests_live.test_live_windows_launch import LIVE_ENABLED, _notepad_pids, _wait_until
+
+ROOT = Path(__file__).resolve().parent.parent
+INSTALLER = os.environ.get("ARC_INSTALLER", "")
+LOCAL = Path(os.environ.get("LOCALAPPDATA", ""))
+APP = LOCAL / "Programs" / "ARC"
+SETTINGS = LOCAL / "ARC"
+SHORTCUT = Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs/ARC.lnk"
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B0C0A-5C1B-4F0B-9B53-0D2C3C0A7A41}_is1"
+QUIET = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+
+
+def install():
+    return subprocess.run([INSTALLER, *QUIET], timeout=300).returncode
+
+
+def uninstall():
+    return subprocess.run([str(APP / "unins000.exe"), *QUIET], timeout=300).returncode
+
+
+def registered(hive):
+    import winreg
+    try:
+        with winreg.OpenKey(getattr(winreg, hive), UNINSTALL_KEY) as key:
+            return winreg.QueryValueEx(key, "DisplayName")[0]
+    except FileNotFoundError:
+        return None
+
+
+def run(program, *args, **env):
+    """One command without a terminal. Returns the exit code and what was printed."""
+    done = subprocess.run([*program, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+                          cwd=Path.home(), env=installed_program_env(**env))
+    text = (done.stdout + done.stderr).decode("utf-8", "replace").replace("\r", "")
+    return done.returncode, re.sub(r"trace-[0-9a-f]+", "trace-ID", text)
+
+
+def same_code(built, source):
+    """The two code objects do the same, wherever their files are."""
+    parts = ("co_code", "co_names", "co_varnames", "co_freevars", "co_cellvars", "co_argcount", "co_kwonlyargcount",
+             "co_flags", "co_exceptiontable")
+    if any(getattr(built, p) != getattr(source, p) for p in parts) or len(built.co_consts) != len(source.co_consts):
+        return False
+    return all(same_code(a, b) if isinstance(b, types.CodeType) and isinstance(a, types.CodeType)
+               else type(a) is type(b) and a == b for a, b in zip(built.co_consts, source.co_consts))
+
+
+def packed():
+    """{module name: code} of everything inside the installed ARC.exe, and arc.py itself."""
+    from PyInstaller.archive.readers import CArchiveReader
+    exe = CArchiveReader(str(APP / "ARC.exe"))
+    modules = exe.open_embedded_archive("PYZ.pyz")
+    return {name: modules.extract(name) for name in modules.toc}, marshal.loads(exe.extract("arc"))
+
+
+@unittest.skipUnless(LIVE_ENABLED and INSTALLER, "needs Windows, ARC_LIVE_DESKTOP_TESTS=1 and ARC_INSTALLER")
+class TestInstaller(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if APP.exists() or SHORTCUT.exists() or registered("HKEY_CURRENT_USER"):
+            raise RuntimeError("ARC is already installed. This lane is only for a disposable machine.")
+        assert install() == 0, "the installer failed"
+        cls.addClassCleanup(lambda: APP.exists() and uninstall())
+
+    def test_installed_for_this_user_only(self):
+        names = {p.name for p in APP.iterdir()} - {"LICENSE.txt"}
+        self.assertEqual(names, {"ARC.exe", "_internal", "unins000.exe", "unins000.dat"})
+        self.assertIn("ARC", registered("HKEY_CURRENT_USER"))
+        self.assertIsNone(registered("HKEY_LOCAL_MACHINE"))
+
+    def test_start_menu_shortcut(self):
+        read = (f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{SHORTCUT}'); "
+                "$s.TargetPath; $s.Hotkey; $s.WorkingDirectory; '[' + $s.Arguments + ']'")
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", read], capture_output=True, text=True,
+                             check=True, timeout=60).stdout.split("\n")
+        target, keys, folder, arguments = (line.strip() for line in out[:4])
+        self.assertEqual(target.lower(), str(APP / "ARC.exe").lower())
+        self.assertEqual({k.lower() for k in keys.split("+")}, {"ctrl", "alt", "k"})
+        self.assertEqual(folder.lower(), str(Path.home()).lower())
+        self.assertEqual(arguments, "[]", "the shortcut must not turn on --live")
+
+    def test_the_program_is_this_checkout(self):
+        """Every ARC module inside the program is the source file here, with the permission prompt among them."""
+        modules, main = packed()
+        self.assertTrue(same_code(main, compile((ROOT / "arc.py").read_bytes(), "arc.py", "exec", dont_inherit=True)))
+        ours = {p.stem for p in ROOT.glob("*.py")} & set(modules)
+        for needed in ("permission", "execution_engine", "actions", "executor", "app_closer", "close_authorization",
+                       "file_access", "file_actions", "windows_resolver", "gemini_reasoner", "plan_validator"):
+            self.assertIn(needed, ours)
+        for name in sorted(ours):
+            with self.subTest(module=name):
+                source = compile((ROOT / f"{name}.py").read_bytes(), name, "exec", dont_inherit=True)
+                self.assertTrue(same_code(modules[name], source), f"{name} differs from {name}.py")
+        self.assertEqual([n for n in ours if n.startswith(("test_", "gate5", "verify_"))], [])
+
+    def test_nothing_unwanted_is_packed(self):
+        modules, _main = packed()
+        unwanted = {"mouseinfo", "tkinter", "fuzzywuzzy", "Levenshtein", "numpy", "cv2", "pytest", "PyInstaller"}
+        self.assertEqual({name.split(".")[0] for name in modules} & unwanted, set())
+
+    def test_no_api_key_is_packed(self):
+        marker = os.environ["ARC_KEY_MARKER"].encode()
+        modules, main = packed()
+        inside = {name: marshal.dumps(code) for name, code in modules.items() if code is not None}
+        inside["arc"] = marshal.dumps(main)
+        inside.update({str(p): p.read_bytes() for p in APP.rglob("*") if p.is_file()})
+        inside["installer"] = Path(INSTALLER).read_bytes()
+        for name, data in inside.items():
+            self.assertNotIn(marker, data, name)
+            self.assertIsNone(re.search(rb"AIza[0-9A-Za-z_\-]{35}", data), name)
+        self.assertEqual([p for p in APP.rglob("*") if p.suffix == ".env"], [])
+
+    def test_same_answers_as_arc_py(self):
+        before = _notepad_pids()
+        for args in (["help"], ["folders"], ["sites"], ["windows"], ["open", "notepad"], ["--trace", "delete", "x.txt"],
+                     ["--live", "--trace", "please", "get", "my", "stuff", "ready"]):
+            with self.subTest(args=args):
+                built = run([str(APP / "ARC.exe")], *args)
+                self.assertEqual(built, run([sys.executable, str(ROOT / "arc.py")], *args))
+        self.assertEqual(_notepad_pids(), before, "without a terminal there is nobody to approve, so nothing may open")
+
+    def test_the_api_key_comes_from_the_users_own_settings(self):
+        """No key, then a made-up key: Google's refusal shows that the key was read and that HTTPS works."""
+        goal = ["--live", "please", "get", "my", "stuff", "ready"]
+        self.assertIn("GEMINI_API_KEY environment variable is missing", run([str(APP / "ARC.exe")], *goal)[1])
+        self.assertRegex(run([str(APP / "ARC.exe")], *goal, GEMINI_API_KEY="not-a-real-key")[1], r"HTTP (error|status) 40\d")
+
+    def test_yes_opens_and_no_does_not(self):
+        with ArcTerminal(program=str(APP / "ARC.exe")) as arc:
+            arc.start()
+            before = _notepad_pids()
+            self.addCleanup(lambda: [subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+                                     for pid in _notepad_pids() - before])
+            refused = arc.command("open notepad", answer="n")
+            self.assertEqual(len(refused.plans), 1)
+            time.sleep(2)
+            self.assertEqual(_notepad_pids(), before)
+            self.assertEqual(len(arc.command("open notepad", answer="y").plans), 1)
+            self.assertTrue(_wait_until(lambda: _notepad_pids() - before, 15))
+
+    def test_an_open_arc_is_never_replaced_or_removed(self):
+        with ArcTerminal(program=str(APP / "ARC.exe")) as arc:
+            arc.start()
+            self.assertNotEqual(install(), 0)
+            self.assertNotEqual(uninstall(), 0)
+            self.assertTrue((APP / "ARC.exe").is_file())
+            self.assertTrue(registered("HKEY_CURRENT_USER"))
+            self.assertIn("Approved folders:", arc.command("folders").report)
+
+    def test_installing_again_leaves_no_old_module(self):
+        old = APP / "_internal" / "old_module.pyd"
+        old.write_bytes(b"old")
+        self.assertEqual(install(), 0)
+        self.assertFalse(old.exists())
+        self.assertEqual(run([str(APP / "ARC.exe")], "help")[0], 0)
+
+    def test_uninstall_removes_the_program_and_keeps_the_settings(self):
+        SETTINGS.mkdir(exist_ok=True)
+        kept = SETTINGS / "installer_test.json"
+        kept.write_text("{}")
+        self.addCleanup(kept.unlink)
+        self.addCleanup(lambda: self.assertEqual(install(), 0))  # the other tests need it
+        self.assertEqual(uninstall(), 0)
+        self.assertTrue(_wait_until(lambda: not APP.exists(), 30), "the program folder is still there")
+        self.assertFalse(SHORTCUT.exists())
+        self.assertIsNone(registered("HKEY_CURRENT_USER"))
+        self.assertTrue(kept.exists())
+
+    def test_programs_opened_by_the_build_do_not_get_its_dll_folder(self):
+        """
+        Builds a small program with ARC.spec's own settings. It imports what app_closer.py needs, and starts a Python
+        that prints the DLL folder it inherited.
+        """
+        child = ("import ctypes; b = ctypes.create_unicode_buffer(999); "
+                 "ctypes.windll.kernel32.GetDllDirectoryW(999, b); print('dll folder [' + b.value + ']')")
+        probe = ("import os, subprocess, win32gui, win32process, pyautogui\n"
+                 "pyautogui.hotkey\n"
+                 "print('tcl', 'TCL_LIBRARY' in os.environ, flush=True)\n"
+                 f"subprocess.run([{sys.executable!r}, '-c', {child!r}])\n")
+        spec = (ROOT / "ARC.spec").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "probe.py"
+            script.write_text(probe)
+            changed = spec.replace("'arc.py'", repr(str(script))).replace("name='ARC'", "name='probe'")
+            changed = changed.replace("'installer/", repr(str(ROOT / "installer"))[:-1] + "/")
+            (Path(tmp) / "probe.spec").write_text(changed)
+            subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--log-level=WARN", "probe.spec"],
+                           cwd=tmp, check=True, timeout=300)
+            out = subprocess.run([str(Path(tmp) / "dist/probe/probe.exe")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.split("\n")[:2], ["tcl False", "dll folder []"], out.stdout + out.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

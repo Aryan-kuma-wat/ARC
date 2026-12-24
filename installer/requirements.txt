@@ -1,0 +1,23 @@
+# Exact versions for the installer build (Python 3.12, 64-bit Windows), so that a build can be repeated.
+# Left out on purpose: fuzzywuzzy and python-Levenshtein, which ARC's code does not import.
+
+# Packed into ARC.exe
+pyautogui==0.9.54
+pymsgbox==2.0.1
+pyscreeze==1.0.1
+pytweening==1.2.0
+pygetwindow==0.0.9
+pyrect==0.2.0
+pillow==13.0.0
+pywin32==312
+
+# Needed by the build only. pyautogui installs mouseinfo, and ARC.spec keeps it out of the program.
+mouseinfo==0.1.3
+pyperclip==1.11.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+altgraph==0.17.5
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+packaging==26.4
+setuptools==84.2.1
