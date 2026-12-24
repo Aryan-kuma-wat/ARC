@@ -151,6 +151,13 @@ def _window_process(action: BaseWindowAction) -> str:
     return name if isinstance(name, str) and name.strip() else "unknown"
 
 
+def _left_out(action: BaseWindowAction) -> Tuple[Tuple[str, Any], ...]:
+    """The app's hidden windows that also matched. The user may mean one of them, for example one in the tray."""
+    titles = getattr(action, "hidden_titles_left_out", ())
+    shown = tuple(("Hidden, not included", title[:80]) for title in titles[:3])
+    return shown + ((("Also hidden", f"{len(titles) - 3} more"),) if len(titles) > 3 else ())
+
+
 def _geometry(params: Dict[str, Any]) -> Tuple[Tuple[str, Any], ...]:
     if "x" in params or "y" in params:
         return (("Position", f"{params.get('x')}, {params.get('y')}"),)
@@ -198,6 +205,7 @@ def describe_action(action: Any) -> PlanStep:
                    ("Process ID", action.validated_pid))
         if isinstance(action, (WindowMoveAction, WindowResizeAction)):
             details += _geometry(action.parameters)
+        details += _left_out(action)
         return PlanStep(f"{WINDOW_VERBS[action.name]} window", details,
                         _CLOSE_WARNING if action.name == "WindowClose" else None)
     # Custom registered capability: ARC has no wording for it, so show its raw name and parameters.

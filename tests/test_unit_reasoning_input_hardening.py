@@ -1231,6 +1231,19 @@ class TestM91RuleR6ModeC2NonDestructive(unittest.TestCase):
             ("shut notepad gracefully", "CLOSE_APP", {"target_app": "chrome"}),
             ("shut Notepad gracefully", "CLOSE_WINDOW", {"target": "Chrome"}),      # audit swap regression
             ("shut notepad gracefully", "CLOSE_WINDOW", {"target": ".*"}),          # no regex injection
+            # A word of the command that is not an app (audit M9.1 LOW-2).
+            ("shut everything gracefully", "CLOSE_WINDOW", {"target": "everything"}),
+            ("shut all the windows gracefully", "CLOSE_WINDOW", {"target": "all"}),
+            ("shut all the windows gracefully", "CLOSE_APP", {"target_app": "the"}),
+            ("shut notepad gracefully", "CLOSE_WINDOW", {"target": "gracefully"}),
+            # Only one of two targets is the named one, or the target is under another goal's name (LOW-3).
+            ("shut notepad gracefully", "CLOSE_WINDOW", {"target_app": "notepad", "target": "chrome"}),
+            ("shut notepad gracefully", "CLOSE_APP", {"target_app": "notepad", "target": "chrome"}),
+            ("shut notepad gracefully", "CLOSE_APP", {"target_app": "notepad", "app": "chrome"}),
+            ("shut notepad gracefully", "CLOSE_WINDOW", {"target_app": "notepad"}),
+            ("shut notepad gracefully", "CLOSE", {"target_app": "notepad"}),        # not a goal the model may use
+            ("shut notepad gracefully", "CLOSE_APP", {"target_app": ["notepad"]}),
+            ("shut notepad gracefully", "CLOSE_APP", {}),
         ]
         for cmd, goal, ent in unnamed:
             ok, msg = self.engine._reconcile_target_integrity(cmd, self._proposal((goal, ent)))

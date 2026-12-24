@@ -2716,10 +2716,15 @@ class ArcEngine:
     ) -> Tuple[bool, Optional[str]]:
         """
         M9.1 rule R6. A proposal that reaches a Mode C2 return was not checked against any
-        user-named target. A destructive goal there is allowed only when its target is named
+        user-named target. A destructive goal there is allowed only when its target is an app
+        that ARC knows by exactly that name (AppCloser.DEFAULT_PROCESS_NAME_MAP) and stands
         verbatim (whole words, case-insensitive) in the user's own command, for example
         CLOSE_WINDOW 'Notepad' for "shut Notepad gracefully". Otherwise ("shut everything
-        gracefully") the model would choose what to close, so the proposal is rejected.
+        gracefully") the model would choose what to close, so the proposal is rejected. Any
+        other app or window title can still be closed with a plain "close <name>".
+
+        The proposal must have exactly the entities that PLANNER_GOAL_SPECS lists for the goal.
+        A second target-like entity could otherwise name something other than the checked one.
 
         A goal counts as destructive when its registered action is a close action, is marked
         destructive, or requires the 'close' permission. A goal that does not map to a
@@ -2745,11 +2750,11 @@ class ArcEngine:
             if not destructive:
                 continue
             entities = getattr(p_intent, "entities", None) or {}
-            p_target = entities.get("target_app") or entities.get("target") or ""
+            names = self.action_registry.get_planner_entity_rules().get(goal, {}).get("required")
+            p_target = next(iter(entities.values())) if len(entities) == 1 and set(entities) == names else ""
             p_target = p_target.strip().lower() if isinstance(p_target, str) else ""
             grounded = bool(
-                p_target
-                and not self.context_resolver._is_contextual_reference(p_target)
+                p_target in AppCloser.DEFAULT_PROCESS_NAME_MAP
                 and re.search(r"(?<!\w)" + re.escape(p_target) + r"(?!\w)", cmd_lower)
             )
             if not grounded:

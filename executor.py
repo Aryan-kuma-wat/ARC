@@ -393,11 +393,15 @@ def outside_terminal(path: str) -> Dict[str, Any]:
     """
     Popen options that keep a started program out of ARC's own terminal. ARC shows plans and reads answers there, so
     a program that prints into it could hide or imitate a plan, and one that reads from it could take the answer.
-    A console program gets its own window; any other program gets no input or output.
+    A console program gets its own window. Any other program gets no input or output, and also a new console: Windows
+    ignores that for a program with windows, and it keeps out a console program whose header could not be read.
+
+    Limit: any program can still attach to its parent's console on purpose (AttachConsole). ARC can't prevent that.
     """
+    own_console = {"creationflags": getattr(subprocess, "CREATE_NEW_CONSOLE", 0)}
     if _is_console_program(path):
-        return {"creationflags": getattr(subprocess, "CREATE_NEW_CONSOLE", 0)}
-    return dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+        return own_console
+    return dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL) | own_console
 
 
 class Executor:

@@ -527,7 +527,10 @@ def main():
             return
         disclosure = LOCAL_DISCLOSURE.format(model=local_model)
 
-    if "--window" in raw_args or (sys.stdin is None and not cmd_args):  # no terminal, so only a window can ask
+    if sys.stdin is None and cmd_args:
+        say_why_not("ARC can't ask you anything here, so it doesn't run commands. Start it without a command.")
+        return
+    if "--window" in raw_args or sys.stdin is None:  # without a terminal, only the window can ask
         if cmd_args or show_trace or trace_json:
             say_why_not("Use --window alone, or with --live or --local.")
             return

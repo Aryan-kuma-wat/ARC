@@ -1397,6 +1397,10 @@ class CreateFilePrepareAction(Action):
 # ============================================================================
 
 
+# Hidden windows that Windows itself adds to every app with a text field. They say nothing about the app.
+_HELPER_WINDOW_CLASSES = frozenset({"IME", "MSCTFIME UI"})
+
+
 class BaseWindowAction(Action, ABC):
     """
     Abstract base class for window management actions with explicit DI.
@@ -1864,8 +1868,14 @@ class BaseWindowAction(Action, ABC):
 
         # M13.1: real apps also own hidden helper windows (every Notepad has "Default IME"). Every window action
         # refuses a hidden window, so one is never a candidate next to a visible one. If only hidden windows
-        # match they are kept, and the action still refuses. Two visible matches stay ambiguous.
-        matches = [w for w in matches if w.is_visible] or matches
+        # match they are kept, and the action still refuses. Two visible matches stay ambiguous. A hidden window
+        # can also be the app's main one (closed to the tray), so the approval prompt names those left out.
+        visible = [w for w in matches if w.is_visible]
+        self.hidden_titles_left_out = tuple(
+            w.title for w in matches
+            if visible and not w.is_visible and w.title.strip() and w.class_name not in _HELPER_WINDOW_CLASSES
+        )
+        matches = visible or matches
 
         if not matches:
             return False, f"Window not found matching target '{target_clean}'.", None, "WINDOW_NOT_FOUND", []
