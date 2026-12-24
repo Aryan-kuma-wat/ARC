@@ -479,7 +479,7 @@ class TestM71EngineHasNoDirectDispatch(unittest.TestCase):
         "action_registry", "actions", "app_closer", "app_resolver", "chain_parser", "context_resolver",
         "context_store", "copy", "execution_engine", "executor", "file_access", "file_command_parser", "file_resolver", "gemini_reasoner",
         "intent_parser", "json", "models", "os", "permission", "phrase_normalizer", "plan_validator", "planner", "re", "reasoner",
-        "reasoning_transport", "time", "typing", "urllib", "web_resolver", "window_resolver", "windows_resolver",
+        "reasoning_transport", "saved_sites", "time", "typing", "urllib", "web_command_parser", "web_resolver", "window_resolver", "windows_resolver",
     }
     FORBIDDEN_FROM_IMPORT_NAMES = FORBIDDEN_NAMES | {"spawn", "webbrowser"}
 

@@ -18,7 +18,9 @@ from actions import (
     Action,
     AppLaunchAction,
     FileOpenAction,
+    BaseWebAction,
     WebOpenAction,
+    WebSearchAction,
     CreateFilePrepareAction,
     AppCloseAction,
     BaseWindowAction,
@@ -397,6 +399,7 @@ class ExecutionEngine:
         "OPEN_FILE": (FileOpenAction,),
         "OPEN_WEBSITE": (WebOpenAction,),
         "OPEN_IN_BROWSER": (WebOpenAction,),
+        "WEB_SEARCH": (WebSearchAction,),
         "CREATE_NEW_FILE": (CreateFilePrepareAction,),
         "OPEN_TARGET": (AppLaunchAction, FileOpenAction, WebOpenAction),
         "CLOSE_APP": (AppCloseAction,),
@@ -418,6 +421,7 @@ class ExecutionEngine:
         AppLaunchAction,
         FileOpenAction,
         WebOpenAction,
+        WebSearchAction,
         CreateFilePrepareAction,
         AppCloseAction,
         WindowFocusAction,
@@ -554,6 +558,10 @@ class ExecutionEngine:
             for act in actions_list:
                 if type(act) is not cls._ENGINE_FILE_GOALS[goal_upper]:
                     return False, f"Incompatible action '{type(act).__name__}' for file intent goal '{goal_upper}'."
+        elif goal_upper == "WEB_SEARCH":
+            for act in actions_list:
+                if type(act) is not WebSearchAction:
+                    return False, f"Incompatible action '{type(act).__name__}' for search intent goal '{goal_upper}'."
         elif goal_upper in cls._ENGINE_WINDOW_GOALS or goal_upper in compact_win_goals or is_descriptive_win_goal:
             for act in actions_list:
                 if not isinstance(act, BaseWindowAction):
@@ -561,7 +569,7 @@ class ExecutionEngine:
         else:
             # Custom/test goals must never smuggle launch/open/close/window actions without a matching intent
             restricted = (
-                AppLaunchAction, FileOpenAction, WebOpenAction, CreateFilePrepareAction,
+                AppLaunchAction, FileOpenAction, BaseWebAction, CreateFilePrepareAction,
                 AppCloseAction, BaseWindowAction, BaseFileAction,
             )
             for act in actions_list:
@@ -833,15 +841,13 @@ class ExecutionEngine:
                 return False, "Invalid Executor dependency on FileOpenAction."
             if not callable(getattr(action.file_resolver, "resolve", None)):
                 return False, "Invalid FileResolver dependency on FileOpenAction."
-        elif isinstance(action, WebOpenAction):
-            web_ref = params.get("website_ref")
-            if not isinstance(web_ref, str) or not web_ref.strip():
-                return False, "Missing required 'website_ref' for WebOpen."
-            if hasattr(action, "_constructed_website_ref") and (
-                web_ref != action._constructed_website_ref
-                or params.get("browser_name") != getattr(action, "_constructed_browser_name", None)
-            ):
-                return False, "Website open destination or browser was modified after construction."
+        elif isinstance(action, BaseWebAction):
+            text_param = "query" if isinstance(action, WebSearchAction) else "website_ref"
+            text = params.get(text_param)
+            if not isinstance(text, str) or not text.strip():
+                return False, f"Missing required '{text_param}' for {act_name}."
+            if not action.parameters_unchanged():
+                return False, action.CHANGED_MESSAGE
             c_url = getattr(action, "_constructed_url", None)
             c_bp = getattr(action, "_constructed_browser_path", None)
             if c_url is not None and action.url != c_url:
@@ -849,9 +855,9 @@ class ExecutionEngine:
             if c_bp is not None and action.browser_path != c_bp:
                 return False, "Resolved browser path was modified after validation."
             if action.executor is not None and not callable(getattr(action.executor, "execute_website", None)):
-                return False, "Invalid Executor dependency on WebOpenAction."
+                return False, f"Invalid Executor dependency on {act_name}."
             if not callable(getattr(action.web_resolver, "resolve", None)):
-                return False, "Invalid WebResolver dependency on WebOpenAction."
+                return False, f"Invalid WebResolver dependency on {act_name}."
         elif isinstance(action, CreateFilePrepareAction):
             tgt_app = params.get("target_app")
             if not isinstance(tgt_app, str) or not tgt_app.strip():

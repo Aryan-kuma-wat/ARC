@@ -41,7 +41,7 @@ from window_resolver import IWindowResolver, WindowResolverError, require_window
 _T_RES = TypeVar("_T_RES")
 from app_resolver import AppResolver
 from file_resolver import FileResolver
-from web_resolver import WebResolver
+from web_resolver import SearchError, WebResolver
 from app_closer import AppCloser
 from close_authorization import dispatch_close_operation, verify_close_authorization
 from executor import (
@@ -749,26 +749,44 @@ class FileOpenAction(Action):
         return False, "Rollback is not supported for file opening in Milestone 1B."
 
 
-class WebOpenAction(Action):
-    """Action to open a website in a browser"""
+NO_BROWSER_MESSAGE = "Browser not found. Please install a supported browser to open websites."
 
-    def __init__(self, website_ref: str, browser_name: Optional[str] = None, web_resolver: Optional[WebResolver] = None, app_resolver: Optional[AppResolver] = None, executor: Optional[Executor] = None):
-        super().__init__(name="WebOpen", parameters={"website_ref": website_ref, "browser_name": browser_name}, risk_level=RiskLevel.LOW)
+
+class BaseWebAction(Action, ABC):
+    """
+    Opens one address in one browser. Subclasses turn their parameters into the two; the checks, the seal and
+    the dispatch are shared.
+    """
+
+    CHANGED_MESSAGE = "Web action parameters were modified after construction."
+
+    def __init__(self, name: str, parameters: Dict[str, Any], web_resolver: Optional[WebResolver],
+                 app_resolver: Optional[AppResolver], executor: Optional[Executor]):
+        super().__init__(name=name, parameters=parameters, risk_level=RiskLevel.LOW)
         self.web_resolver = web_resolver or WebResolver()
         self.app_resolver = app_resolver or AppResolver()
         self.executor = executor
         self.url: Optional[str] = None
         self.browser_path: Optional[str] = None
-        self._constructed_website_ref: Any = website_ref
-        self._constructed_browser_name: Any = browser_name
+        self._constructed_params: Tuple[Tuple[str, Any], ...] = tuple(parameters.items())
         self._constructed_url: Optional[str] = None
         self._constructed_browser_path: Optional[str] = None
         self._validation_seal: Optional[str] = None
 
+    def parameters_unchanged(self) -> bool:
+        return isinstance(self.parameters, dict) and tuple(self.parameters.items()) == self._constructed_params
+
+    @abstractmethod
+    def _resolve_destination(self) -> Tuple[Optional[str], Optional[str], str]:
+        """(address, browser path, "") from the parameters, or (None, None, reason)."""
+
+    @abstractmethod
+    def _opening_message(self) -> str:
+        """What the user is told once the browser was started."""
+
     def _seal_values(self) -> Tuple[Any, ...]:
         return (
-            self._constructed_website_ref,
-            self._constructed_browser_name,
+            self._constructed_params,
             self._constructed_url,
             self._constructed_browser_path,
             id(self.executor),
@@ -778,51 +796,13 @@ class WebOpenAction(Action):
 
     def validate(self) -> Tuple[bool, str]:
         if not isinstance(self.parameters, dict):
-            return False, "Invalid WebOpen parameters: expected dict."
-        raw_site = self.parameters.get("website_ref")
-        raw_browser = self.parameters.get("browser_name")
-        if raw_site != self._constructed_website_ref or raw_browser != self._constructed_browser_name:
-            return False, "Website open destination or browser was modified after construction."
+            return False, f"Invalid {self.name} parameters: expected dict."
+        if not self.parameters_unchanged():
+            return False, self.CHANGED_MESSAGE
 
-        website_ref = raw_site.strip() if isinstance(raw_site, str) else ""
-        browser_name = raw_browser
-        
-        if not website_ref:
-            return False, "Website reference cannot be empty."
-
-        # Prevent browser CLI option switches and command flags
-        if website_ref.startswith("-") or website_ref.startswith("/"):
-            return False, f"Invalid website destination '{website_ref}': destination cannot start with '-' or '/'."
-
-        # Check for forbidden protocol schemes upfront
-        ref_lower = website_ref.lower().strip()
-        if any(ref_lower.startswith(scheme) for scheme in FORBIDDEN_URL_SCHEMES):
-            return False, f"Invalid URL scheme in '{website_ref}'. Only HTTP and HTTPS destinations are permitted."
-
-        # Reject control characters
-        if any(ord(c) < 32 or ord(c) == 127 for c in website_ref):
-            return False, "Invalid website destination: contains control characters."
-
-        # Validate browser name if explicitly specified (OPEN_IN_BROWSER)
-        resolved_browser_path: Optional[str] = None
-        resolved_url: Optional[str] = None
-        if browser_name:
-            if not isinstance(browser_name, str) or not browser_name.strip():
-                return False, "Browser name cannot be empty."
-            if browser_name.strip().startswith("-") or browser_name.strip().startswith("/"):
-                return False, f"Invalid browser name '{browser_name}': cannot start with '-' or '/'."
-            resolved_browser_path = self.app_resolver.resolve(browser_name.strip())
-            if not resolved_browser_path:
-                return False, f"Could not find specified browser '{browser_name}'."
-            resolved_url, _ = self.web_resolver.resolve_with_browser(website_ref, resolved_browser_path)
-        else:
-            resolved_url, resolved_browser_path = self.web_resolver.resolve(website_ref)
-        
-        if not resolved_browser_path:
-            return False, "Browser not found. Please install a supported browser to open websites."
-
-        if not resolved_url:
-            return False, f"Could not resolve destination '{website_ref}' to a valid URL."
+        resolved_url, resolved_browser_path, problem = self._resolve_destination()
+        if problem or not resolved_url or not resolved_browser_path:
+            return False, problem or "Could not resolve the destination."
 
         # Strict URL parsing and destination validation
         parsed = urllib.parse.urlparse(resolved_url)
@@ -864,14 +844,9 @@ class WebOpenAction(Action):
         if self.executor is None:
             return False, "Missing execution dependency: Executor is required.", {}
         if not isinstance(self.parameters, dict):
-            return False, "Invalid WebOpen parameters: expected dict.", {}
-        if (
-            self.parameters.get("website_ref") != self._constructed_website_ref
-            or self.parameters.get("browser_name") != self._constructed_browser_name
-        ):
-            return False, "Website open destination or browser was modified after construction.", {}
-        website_ref = self._constructed_website_ref if isinstance(self._constructed_website_ref, str) else ""
-        browser_name = self._constructed_browser_name or "default browser"
+            return False, f"Invalid {self.name} parameters: expected dict.", {}
+        if not self.parameters_unchanged():
+            return False, self.CHANGED_MESSAGE, {}
         
         if not self._constructed_url or not self._constructed_browser_path:
             if self.url is not None or self.browser_path is not None:
@@ -881,13 +856,13 @@ class WebOpenAction(Action):
                 return False, msg, {}
         else:
             if not _verify_validation_seal(self, self._seal_values()):
-                return False, "WebOpen validation integrity seal missing or invalid.", {}
+                return False, f"{self.name} validation integrity seal missing or invalid.", {}
             if self.url != self._constructed_url or self.browser_path != self._constructed_browser_path:
                 return False, "Resolved URL or browser path was modified after validation.", {}
         
         success, message = self.executor.execute_website(self._constructed_url, self._constructed_browser_path)
         if success:
-            return True, f"Opening {website_ref} in {browser_name}...", {"url": self._constructed_url, "browser_path": self._constructed_browser_path}
+            return True, self._opening_message(), {"url": self._constructed_url, "browser_path": self._constructed_browser_path}
         return False, f"Error opening website: {message}", {}
 
     def get_expected_state(self) -> ExpectedState:
@@ -928,6 +903,89 @@ class WebOpenAction(Action):
 
     def rollback(self) -> Tuple[bool, str]:
         return False, "Rollback is not supported for web navigation in Milestone 1B."
+
+
+class WebOpenAction(BaseWebAction):
+    """Action to open a website in a browser"""
+
+    CHANGED_MESSAGE = "Website open destination or browser was modified after construction."
+
+    def __init__(self, website_ref: str, browser_name: Optional[str] = None, web_resolver: Optional[WebResolver] = None, app_resolver: Optional[AppResolver] = None, executor: Optional[Executor] = None):
+        super().__init__("WebOpen", {"website_ref": website_ref, "browser_name": browser_name},
+                         web_resolver, app_resolver, executor)
+        self._constructed_website_ref: Any = website_ref
+        self._constructed_browser_name: Any = browser_name
+
+    def _resolve_destination(self) -> Tuple[Optional[str], Optional[str], str]:
+        def refuse(reason: str) -> Tuple[None, None, str]:
+            return None, None, reason
+
+        raw_site = self.parameters.get("website_ref")
+        browser_name = self.parameters.get("browser_name")
+        website_ref = raw_site.strip() if isinstance(raw_site, str) else ""
+
+        if not website_ref:
+            return refuse("Website reference cannot be empty.")
+
+        # Prevent browser CLI option switches and command flags
+        if website_ref.startswith("-") or website_ref.startswith("/"):
+            return refuse(f"Invalid website destination '{website_ref}': destination cannot start with '-' or '/'.")
+
+        # Check for forbidden protocol schemes upfront
+        ref_lower = website_ref.lower().strip()
+        if any(ref_lower.startswith(scheme) for scheme in FORBIDDEN_URL_SCHEMES):
+            return refuse(f"Invalid URL scheme in '{website_ref}'. Only HTTP and HTTPS destinations are permitted.")
+
+        # Reject control characters
+        if any(ord(c) < 32 or ord(c) == 127 for c in website_ref):
+            return refuse("Invalid website destination: contains control characters.")
+
+        # Validate browser name if explicitly specified (OPEN_IN_BROWSER)
+        if browser_name:
+            if not isinstance(browser_name, str) or not browser_name.strip():
+                return refuse("Browser name cannot be empty.")
+            if browser_name.strip().startswith("-") or browser_name.strip().startswith("/"):
+                return refuse(f"Invalid browser name '{browser_name}': cannot start with '-' or '/'.")
+            browser_path = self.app_resolver.resolve(browser_name.strip())
+            if not browser_path:
+                return refuse(f"Could not find specified browser '{browser_name}'.")
+            url, _ = self.web_resolver.resolve_with_browser(website_ref, browser_path)
+        else:
+            url, browser_path = self.web_resolver.resolve(website_ref)
+
+        if not browser_path:
+            return refuse(NO_BROWSER_MESSAGE)
+        if not url:
+            return refuse(f"Could not resolve destination '{website_ref}' to a valid URL.")
+        return url, browser_path, ""
+
+    def _opening_message(self) -> str:
+        website_ref = self._constructed_website_ref if isinstance(self._constructed_website_ref, str) else ""
+        return f"Opening {website_ref} in {self._constructed_browser_name or 'default browser'}..."
+
+
+class WebSearchAction(BaseWebAction):
+    """
+    Searches the web for the user's words (M12). The address is built by WebResolver.search_url from a fixed list
+    of search engines, so the words can only ever be the search text.
+    """
+
+    CHANGED_MESSAGE = "Search text or search engine was modified after construction."
+
+    def __init__(self, query: str, engine: Optional[str] = None, web_resolver: Optional[WebResolver] = None,
+                 app_resolver: Optional[AppResolver] = None, executor: Optional[Executor] = None):
+        super().__init__("WebSearch", {"query": query, "engine": engine}, web_resolver, app_resolver, executor)
+
+    def _resolve_destination(self) -> Tuple[Optional[str], Optional[str], str]:
+        try:
+            url = self.web_resolver.search_url(self.parameters.get("query"), self.parameters.get("engine"))
+        except SearchError as exc:
+            return None, None, str(exc)
+        browser_path = self.web_resolver.resolve_browser()
+        return (url, browser_path, "") if browser_path else (None, None, NO_BROWSER_MESSAGE)
+
+    def _opening_message(self) -> str:
+        return f"Searching the web for '{dict(self._constructed_params)['query']}' in default browser..."
 
 
 _BROWSER_TAB_QUALIFIERS = (

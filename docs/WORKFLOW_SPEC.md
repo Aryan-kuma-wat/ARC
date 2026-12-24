@@ -25,7 +25,7 @@ Free phrasing is M9's job.
 | 3 | "Focus Notepad and maximize it" | `WindowFocus(notepad)`, `WindowMaximize(bound HWND)` | Both VERIFIED by window state. An ambiguous match (2+ windows) is rejected before step 1. | Existing |
 | 4 | "Open my resume.pdf in Documents" | `FileOpen(<approved root>/resume.pdf)` | SUCCESS needs launch-delta **and** window evidence. A new viewer process alone gives PARTIAL. A bad extension is rejected today. Restricting files to approved roots is **planned (M11)** and not enforced today. | Existing |
 | 5 | "Open github.com" | `WebOpen(https://github.com)` | PARTIAL at best today: the observer never confirms the exact URL (`observer.py:566`). An already-running browser with no matching window gives NOT_VERIFIED (M6.2). SUCCESS needs URL-level evidence (open question for W8). | Existing |
-| 6 | "Search the web for Rust ownership" | `WebSearch(query)` that builds the URL from a fixed engine template | As #5 (PARTIAL at best today). The query is URL-encoded, and the LLM never writes the URL itself. | **Needs new action** (W8). [E] Could reuse WebOpen internally. |
+| 6 | "Search the web for Rust ownership" | `WebSearch(query)` that builds the URL from a fixed engine template | As #5 (PARTIAL at best today). The query is URL-encoded, and only the user's own words can become one: the model cannot propose a search. | Existing since M12 |
 | 7 | "Start my work setup: open VS Code, open github.com and the ARC folder" | `AppLaunch(vscode)`, `WebOpen(github.com)`, `FileOpen(<approved root>/ARC)` | Per-step results. A PARTIAL step lets the chain continue (the github step is PARTIAL at best, see #5). A NOT_VERIFIED step **stops** the chain. A bad step 3 rejects the whole chain before VS Code opens. | Existing (folder open is supported by `FileOpen`) |
 | 8 | "Create a folder called Reports in Documents" | `FolderCreate(<approved root>/Reports)` | SUCCESS only if the folder exists afterwards and did not exist before. An existing name, traversal or a link is rejected. | Existing since M11 |
 | 9 | "Move report.docx from Downloads to Documents/Reports" | `FileMove(src, dst)` | SUCCESS only if dst exists with the same identity and src is gone. An existing dst is refused (no overwrite). Both paths are revalidated just before the move. Acceptance test: src or dst outside the approved roots (including via link or `..`) is rejected with zero side effects. | Existing since M11 |
@@ -46,9 +46,9 @@ rejected today only because the phrase isn't understood, and it needs a real che
 
 ## Gaps this spec implies
 
-1. **New actions:** `WebSearch` (W8). `FolderCreate`, `FileMove`, `FileRename` and `FileCopy` exist since M11 ([design](FILE_ACTIONS_DESIGN.md)); they work from fixed phrasings only, not through the model.
+1. **New actions:** `WebSearch` exists since M12 ([design](BROWSER_ACTIONS_DESIGN.md)). `FolderCreate`, `FileMove`, `FileRename` and `FileCopy` exist since M11 ([design](FILE_ACTIONS_DESIGN.md)); both kinds work from fixed phrasings only, not through the model.
 2. **Approved roots:** done in M11 for file changes (`folders` command and a first-start question). Opening files is still not limited to them.
-3. **Verification ceilings today [F]:** web steps reach PARTIAL at best (no URL confirmation). FileOpen needs window evidence for SUCCESS. A NOT_VERIFIED step stops a chain. Decide in W8 whether PARTIAL is acceptable for web workflows at the W10 gate.
+3. **Verification ceilings today [F]:** web steps reach PARTIAL at best (no URL confirmation). FileOpen needs window evidence for SUCCESS. A NOT_VERIFIED step stops a chain. M12 did not change this. Decide whether PARTIAL is acceptable for web workflows at the W10 gate.
 4. **Planner coverage:** workflows 1-5 and 7 must also work through the deterministic fast path for exact phrasings. Free phrasings go through M9.
 
 ## Owner decisions needed

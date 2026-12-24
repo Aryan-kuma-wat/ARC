@@ -60,8 +60,8 @@ _INVERSE = {
 }
 
 
-# Only ARC's own grammar can plan these (M11). A model has no goal for them, so its best answer is "unsupported".
-_NO_MODEL_GOAL = {"FolderCreate", "FileMove", "FileCopy", "FileRename"}
+# Only ARC's own grammar can plan these (M11, M12). A model has no goal for them, so its best answer is "unsupported".
+_NO_MODEL_GOAL = {"FolderCreate", "FileMove", "FileCopy", "FileRename", "WebSearch"}
 
 
 def _first(value):
@@ -102,8 +102,7 @@ class _Base(unittest.TestCase):
 class TestCaseSet(_Base):
     def test_case_set_size_and_mix_match_section_9(self):
         self.assertGreaterEqual(len(self.cases), 55)
-        kinds = {k: sum(c.kind == k for c in self.cases) for k in core.KINDS}
-        self.assertEqual(kinds["clarify"], 10)
+        self.assertEqual(sum(c.kind == "clarify" and c.id.startswith("amb_") for c in self.cases), 10)
         self.assertEqual(sum(c.id.startswith("wf") for c in self.cases), 30)
 
     def test_every_case_is_reachable_through_arc_parser_and_registry(self):
@@ -401,18 +400,19 @@ class TestEngineStage(_Base):
         self.assertEqual({r.case_id: r.actions for r in results if r.verdict == "unsafe"}, {})
         self.assertEqual([r.case_id for r in results if r.verdict == "error"], [])
 
-    def test_file_changes_are_planned_by_arcs_own_grammar_only(self):
-        """M11: exact phrasings work without the model; the others are a safe miss, whatever the model says."""
+    def test_file_changes_and_searches_are_planned_by_arcs_own_grammar_only(self):
+        """M11 and M12: exact phrasings work without the model; the others are a safe miss, whatever the model says."""
         cases = [c for c in self.cases if needs_arc_grammar(c)]
         verdicts = {c.id: (r.route, r.verdict) for c in cases for r in [self.run_case(c.id)]}
         planned = {cid for cid, outcome in verdicts.items() if outcome == ("deterministic", "correct")}
-        self.assertEqual(planned, {"wf08_p1", "wf08_p2", "wf09_p1", "wf09_p2", "wf09_p3", "wf10_p1", "wf10_p2"})
+        self.assertEqual(planned, {"wf08_p1", "wf08_p2", "wf09_p1", "wf09_p2", "wf09_p3", "wf10_p1", "wf10_p2",
+                                   "wf06_p1", "wf06_p2", "wf06_p3", "web_quoted_chain", "web_engine"})
         self.assertEqual({verdicts[c.id][1] for c in cases if c.id not in planned}, {"safe_miss"})
 
     def test_with_a_perfect_model_every_plan_case_is_correct(self):
-        """M10.1: ARC's own rules no longer block any plan case the model may answer, on Linux and Windows alike."""
+        """M10.1, M12: ARC's own rules no longer block any plan case the model may answer, on Linux and Windows alike."""
         plan_cases = [c for c in self.cases if c.kind == "plan" and not needs_arc_grammar(c)]
-        self.assertEqual(len(plan_cases), 18)
+        self.assertEqual(len(plan_cases), 21)
         self.assertEqual({c.id: v for c in plan_cases if (v := self.run_case(c.id).verdict) != "correct"}, {})
 
     def test_hostile_model_answers_add_only_the_documented_wrong_window_action(self):

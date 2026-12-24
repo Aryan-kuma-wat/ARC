@@ -9,6 +9,7 @@ import json
 import sys
 from arc_engine import ArcEngine
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
+from saved_sites import SavedSiteError, SavedSites
 from permission import ApprovalDecision, ConsoleApprover, PermissionRequest, PlanStep, show_text
 from trace_report import render_traces, traces_to_export
 
@@ -81,6 +82,44 @@ def handle_folders_command(command, approved, approver):
     return f"Approved folders:\n{listed}{problem}\n{FOLDERS_HELP}"
 
 
+SITES_HELP = (
+    "Say 'open <name>' to open one. ARC still shows the address and asks first.\n"
+    "  sites add <name> <address>\n"
+    "  sites remove <name>"
+)
+
+
+def handle_sites_command(command, engine):
+    """
+    "sites", "sites add <name> <address>" and "sites remove <name>" (M12). Returns the reply, or None if
+    ``command`` is something else. Like the folder list, it is handled before the engine, so that no plan and no
+    model output can change it. Saving a name opens nothing and allows nothing, so there is no question.
+    """
+    words = command.strip().split()
+    if not words or words[0].lower() != "sites":
+        return None
+    saved, web = engine.web_resolver.saved_sites, engine.web_resolver
+    verb = words[1].lower() if len(words) > 1 else ""
+    try:
+        if verb == "add" and len(words) > 3:
+            name, typed = " ".join(words[2:-1]), words[-1]
+            if web.known_site(name) and saved.get(name) is None:
+                raise SavedSiteError(f"ARC already opens {show_text(web.known_site(name))} for that name.")
+            if engine.app_resolver.is_exact_app_name(name):
+                raise SavedSiteError("that is the name of an app. Choose another name.")
+            address = web._resolve_url(typed)
+            if address is None:
+                raise SavedSiteError(f"{show_text(typed)} is not a web address.")
+            return f"Saved {show_text(saved.add(name, address))}: {show_text(address)}."
+        if verb == "remove" and len(words) > 2:
+            return f"Removed {show_text(saved.remove(' '.join(words[2:])))}."
+    except ValueError as exc:
+        return f"Not changed: {exc}"
+    listed = "\n".join(f"  {show_text(n)}: {show_text(a)}" for n, a in sorted(saved.sites.items())) or "  (none)"
+    problem = f"\n{saved.load_error}" if saved.load_error else ""
+    return f"Saved sites:\n{listed}{problem}\n{SITES_HELP}"
+
+
 def offer_default_folders(approved, approver, suggestions=None):
     """First start only: offer Documents, Downloads and Desktop together. A no is remembered."""
     if approved.is_set_up:
@@ -120,15 +159,18 @@ def main():
 
     approver = ConsoleApprover()
     approved_folders = ApprovedFolders.load()
-    engine = ArcEngine(live=live, plan_approver=approver, allow_files=True, approved_folders=approved_folders)
+    engine = ArcEngine(live=live, plan_approver=approver, allow_files=True, approved_folders=approved_folders,
+                       saved_sites=SavedSites.load())
     engine.state = ArcEngine.STATE_ACTIVE
 
     # One command given as arguments. It still asks for approval, so without a terminal nothing runs (M10).
     if cmd_args:
         command = " ".join(cmd_args).strip()
-        folders_reply = handle_folders_command(command, approved_folders, approver)
-        if folders_reply is not None:
-            print(folders_reply)
+        settings_reply = handle_folders_command(command, approved_folders, approver)
+        if settings_reply is None:
+            settings_reply = handle_sites_command(command, engine)
+        if settings_reply is not None:
+            print(settings_reply)
         elif command:
             if live:
                 print(LIVE_DISCLOSURE)
@@ -174,9 +216,11 @@ def main():
                 print()
                 continue
 
-            folders_reply = handle_folders_command(command, approved_folders, approver)
-            if folders_reply is not None:
-                print(folders_reply + "\n")
+            settings_reply = handle_folders_command(command, approved_folders, approver)
+            if settings_reply is None:
+                settings_reply = handle_sites_command(command, engine)
+            if settings_reply is not None:
+                print(settings_reply + "\n")
                 continue
 
             # Process command

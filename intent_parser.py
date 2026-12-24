@@ -7,6 +7,8 @@ import re
 from typing import Dict, Tuple, Optional
 from models import Intent
 from file_command_parser import parse_file_command
+from web_command_parser import parse_search_command
+from web_resolver import ends_with_web_address
 from actions import (
     is_positional_or_relational_window_target,
     is_raw_numeric_window_target,
@@ -57,6 +59,9 @@ class IntentParser:
     INTENT_COPY_FILE = "COPY_FILE"
     INTENT_RENAME_FILE = "RENAME_FILE"
 
+    # M12 web search intent (grammar in web_command_parser)
+    INTENT_WEB_SEARCH = "WEB_SEARCH"
+
     # Direct browser specification (e.g., "open youtube in edge")
     INTENT_OPEN_IN_BROWSER = "OPEN_IN_BROWSER"
     
@@ -88,6 +93,7 @@ class IntentParser:
         INTENT_MOVE_FILE,
         INTENT_COPY_FILE,
         INTENT_RENAME_FILE,
+        INTENT_WEB_SEARCH,
         INTENT_NEW_TAB,
         INTENT_SAVE_FILE,
         INTENT_MINIMIZE,
@@ -104,6 +110,12 @@ class IntentParser:
     def get_all_intent_goals(cls) -> Tuple[str, ...]:
         """Return every intent goal constant emitted by IntentParser."""
         return cls.ALL_RECOGNIZED_INTENTS
+
+    # Site names this parser reads as a website by itself
+    SITE_NAMES = (
+        "youtube", "google", "facebook", "twitter", "instagram", "github",
+        "reddit", "amazon", "netflix", "spotify", "linkedin", "wikipedia",
+    )
 
     def __init__(self):
         # Unsupported negation detection pattern (direct and indirect)
@@ -239,7 +251,7 @@ class IntentParser:
             return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
 
         # Reject malformed trailing delimiters, operators, or punctuation
-        if re.search(r'[^a-zA-Z0-9.\?!\"\'\s]$', s):
+        if re.search(r'[^a-zA-Z0-9.\?!\"\'\s]$', s) and not ends_with_web_address(s):
             return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
         if re.search(r'(\.\.\.+|\?\?+|!!+)$', s):
             return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
@@ -260,6 +272,11 @@ class IntentParser:
         file_intent = parse_file_command(raw_cmd)
         if file_intent is not None:
             return file_intent
+
+        # M12: web search. Before the site keywords below, which would read "google rust" as a site name.
+        search_intent = parse_search_command(raw_cmd)
+        if search_intent is not None:
+            return search_intent
 
         # Check if command starts with an action keyword ("open", "launch", etc.)
         starts_with_action = any(normalized.startswith(action + " ") for action in self.action_keywords)
@@ -481,6 +498,7 @@ class IntentParser:
                     
                     # SEMANTIC PARSER FIX: Check if right_part is a known browser
                     if right_part in self.known_browsers:
+                        left_part = self._address_as_typed(left_part, raw_cmd)
                         return Intent(
                             goal=self.INTENT_OPEN_IN_BROWSER,
                             entities={
@@ -938,6 +956,7 @@ class IntentParser:
     def _classify_target_intent(self, target: str, raw_cmd: str) -> Intent:
         """Classify target string into a structured Intent object"""
         if self._is_website(target):
+            target = self._address_as_typed(target, raw_cmd)
             return Intent(
                 goal=self.INTENT_OPEN_WEBSITE,
                 entities={"target": target, "website": target},
@@ -964,17 +983,26 @@ class IntentParser:
             raw_command=raw_cmd
         )
 
+    @staticmethod
+    def _address_as_typed(target: str, raw_cmd: str) -> str:
+        """
+        The parser works on lower-cased text, but upper and lower case differ after the host of an address
+        (https://youtu.be/dQw4w9WgXcQ). Take such an address from the command as it was typed.
+        """
+        if not re.search(r"[/?#]", target):
+            return target
+        start = raw_cmd.lower().find(target)
+        typed = raw_cmd[start:start + len(target)] if start >= 0 else ""
+        return typed if typed.lower() == target else target
+
     def _is_website(self, target: str) -> bool:
         """Check if target looks like a website or URL"""
+        if target in self.known_browsers:
+            return False  # "google chrome" is a browser, although it contains the name of a site
         if self.url_pattern.search(target):
             return True
         
-        website_keywords = [
-            "youtube", "google", "facebook", "twitter", "instagram", "github",
-            "reddit", "amazon", "netflix", "spotify", "linkedin", "wikipedia"
-        ]
-        
-        for keyword in website_keywords:
+        for keyword in self.SITE_NAMES:
             if keyword in target and "." not in target:
                 return True
         return False

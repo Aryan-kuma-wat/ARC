@@ -22,6 +22,8 @@ from typing import Callable, List, Optional
 from app_resolver import AppResolver
 from chain_parser import ChainParser
 from file_resolver import FileResolver
+from intent_parser import IntentParser
+from web_command_parser import parse_search_command
 from web_resolver import WebResolver
 
 MAX_COMMAND_CHARS = 500
@@ -72,7 +74,7 @@ _WINDOW_VERB = _rx(r"^(?:focus(?:\s+on)?|switch\s+to|minimize|maximize)\s+.+$") 
 _CLOSE_IT_AGAIN = _rx(r"^(close\s+it)\s+again$")
 
 _ARTICLE = _rx(r"^(?:the|my)\s+")
-_SITE_NOUN = _rx(r"\s+(?:website|web\s+site|site|web\s?page|home\s?page)$")
+_SITE_NOUN = _rx(r"\s+(?:website|web\s+site|site|web\s?page|home\s?page|bookmark)$")
 _APP_NOUN = _rx(r"\s+(?:app|application|program)$")
 _FOLDER_NOUN = _rx(r"\s+(?:folder|directory)$")
 _FILE_NOUN = _rx(r"\s+file$")
@@ -82,7 +84,7 @@ _COMMA_ITS_IN = _rx(rf",\s+{_ITS_IN}")
 # Pronouns and placeholders name nothing. ARC's own context handling deals with them.
 _NOT_A_NAME = _rx(
     r"^(?:(?:it|this|that|them|these|those|something|anything|everything|all|one|another)\b.*|"
-    r"(?:file|folder|document|app|application|window|website|site|page|editor|browser|directory))$"
+    r"(?:file|folder|document|app|application|window|website|site|page|bookmarks?|editor|browser|directory))$"
 )
 
 
@@ -112,7 +114,9 @@ class PhraseNormalizer:
         typed = re.sub(r"[.!?]$", "", command.strip())
         text = _POLITE_START.sub("", typed, count=1)
         polite_start = text != typed
-        typed, text = text, _POLITE_END.sub("", text)
+        # "now" or "for me" at the end of a web search may be part of the search text: its own grammar decides.
+        ends_in_search = any(map(parse_search_command, ChainParser.parse_chain(text)[-1:]))
+        typed, text = text, text if ends_in_search else _POLITE_END.sub("", text)
         polite_end = text != typed
         typed, text = text, _LABEL.sub("", text, count=1)
         labelled = text != typed
@@ -169,6 +173,8 @@ class PhraseNormalizer:
 
     def _rewrite_step(self, step: str, after_open: bool) -> Optional[str]:
         """The ARC command for one step, or None when it is not fully understood."""
+        if parse_search_command(step):
+            return step
         step = _POLITE_START.sub("", step, count=1)
         if _WINDOW_VERB.match(step):
             return step
@@ -211,12 +217,12 @@ class PhraseNormalizer:
 
         site, _, browser = name.rpartition(" in ")
         if browser.lower() in self._apps.BROWSER_NAMES and self._is_site(site):
-            return f"open {name}"
+            return f"open {self._readable_site(site)} in {browser}"
         app = _APP_NOUN.sub("", name)
         if self._apps.is_exact_app_name(app):
             return f"open {app}"
         if self._is_site(name):
-            return f"open {name}"
+            return f"open {self._readable_site(name)}"
         if exact_app or app != name or _BARE_SITE.match(name):
             return None
         if name.lower() in self._files.common_dirs:
@@ -228,10 +234,14 @@ class PhraseNormalizer:
         return f"open {name}" if self._apps.resolve(name) else None
 
     def _is_site(self, name: str) -> bool:
-        """A known site or a full address. "logo.ai" is neither when a file of that name exists."""
-        if name.lower() in self._web.website_map:
+        """A known or saved site, or a full address. "logo.ai" is neither when a file of that name exists."""
+        if self._web.known_site(name):
             return True
         return bool(_BARE_SITE.match(name)) and not self._files.resolve(name)
+
+    def _readable_site(self, name: str) -> str:
+        """The name itself when the parser knows it is a site, otherwise its address ("gmail", saved sites)."""
+        return name if name.lower() in IntentParser.SITE_NAMES else self._web.known_site(name) or name
 
     def _child(self, phrase: str, folder: Optional[str]) -> Optional[str]:
         """
