@@ -122,7 +122,6 @@ class ArcWindow:
     """The Tk side. Create it and call it only on the main thread."""
 
     def __init__(self, root, make_session, mode_text):
-        import tkinter as tk
         from tkinter import ttk
 
         self.root = root
@@ -130,6 +129,7 @@ class ArcWindow:
         self._worker = Worker(make_session, lambda kind, value: self._events.put((kind, value)))
         self._question, self._asked_at, self._seen = None, 0.0, False
         self._closing = self._ended = False
+        self._next_poll = None
         self._typed, self._recalled = [], 0
 
         root.title("ARC")
@@ -173,7 +173,6 @@ class ArcWindow:
 
         self.talk = self._text(root, height=10, wrap="word")
         self.talk.tag_configure("typed", font="TkHeadingFont", spacing1=8)
-        self._tk_error = tk.TclError
 
         self.say(mode_text)
         self._set_busy(True, "Starting...")
@@ -287,17 +286,22 @@ class ArcWindow:
             elif kind == "ended":
                 self._ended = True
                 if self._closing or self._typed:  # after "exit"; a failed start stays readable
-                    self.root.destroy()
+                    self._destroy()
                     return
                 self.status.configure(text="ARC is not running. Close this window.")
         if self._question is not None:
             self._update_question()
-        self.root.after(_POLL_MS, self._poll)
+        self._next_poll = self.root.after(_POLL_MS, self._poll)
+
+    def _destroy(self):
+        if self._next_poll is not None:  # else it would look at widgets that are gone
+            self.root.after_cancel(self._next_poll)
+        self.root.destroy()
 
     def close(self):
         """The close button. Waits for a step that is running, unless it is pressed again."""
         if self._closing or self._ended:
-            self.root.destroy()
+            self._destroy()
             return
         self._closing = True
         self.reply(False)

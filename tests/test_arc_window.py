@@ -140,20 +140,39 @@ class TestWorker(unittest.TestCase):
         self.assertEqual(self.run_worker(broken), [("say", "ARC could not start: no settings"), ("ended", None)])
 
 
-def tk_root():
+_tk = None
+
+
+def new_window():
+    """
+    A window for one test. All of them share one Tk, because starting Tk reads dozens of files from Python's folder,
+    and on the CI machines one of those reads fails now and then ("couldn't read file .../icons.tcl").
+    """
+    global _tk
     try:
         import tkinter
-        return tkinter.Tk()
-    except Exception as exc:  # ImportError, or TclError without a screen
+    except ImportError as exc:
         if os.name == "nt":
             raise
-        raise unittest.SkipTest(f"no Tk window here: {exc}")
+        raise unittest.SkipTest(f"no Tk here: {exc}")
+    for attempts_left in (2, 1, 0) if _tk is None else ():
+        try:
+            _tk = tkinter.Tk()
+            _tk.withdraw()
+            break
+        except tkinter.TclError as exc:
+            if os.name != "nt":
+                raise unittest.SkipTest(f"no screen here: {exc}")
+            if not attempts_left or "couldn't read file" not in str(exc):
+                raise
+            time.sleep(1)
+    return tkinter.Toplevel(_tk)
 
 
 class WindowCase(unittest.TestCase):
 
     def open(self, *plans, make=None, start=None):
-        self.root = tk_root()
+        self.root = new_window()
         self.addCleanup(self._destroy)
         sessions = self.sessions = []
 
@@ -168,7 +187,7 @@ class WindowCase(unittest.TestCase):
         if self.alive():
             self.window._worker.approver.close()
             self.window._worker.send(None)
-            self.root.destroy()
+            self.window._destroy()
 
     def alive(self):
         try:
