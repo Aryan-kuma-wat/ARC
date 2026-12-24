@@ -189,3 +189,10 @@ def legacy_mock_test_adapter(request, monkeypatch):
     monkeypatch.setattr(ExecutionEngine, "is_action_authorized", _adapted_is_action_authorized)
     monkeypatch.setattr(WindowCloseAction, "execute", _adapted_win_close_execute)
     monkeypatch.setattr(ExecutionEngine, "execute_plan", _adapted_execute_plan)
+
+
+@pytest.fixture(autouse=True)
+def _own_history_file(tmp_path_factory, monkeypatch):
+    """arc.main() in a test must never read or write the history of the person who runs the tests."""
+    folder = tmp_path_factory.getbasetemp() / "arc_history"
+    monkeypatch.setattr("execution_memory.settings_dir", lambda: str(folder))
