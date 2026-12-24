@@ -47,6 +47,8 @@ WORKFLOWS = {
     "Rename notes.txt to notes-2026.txt": (
         (), False, [("FileRename", "Documents/notes.txt -> Documents/notes-2026.txt")]),
 }
+# One exact app or website opens without a question (owner decision, 2026-12-24).
+NOT_ASKED = {"Open github.com"}
 # goal -> open windows. Window controls are off, as they are until the user turns them on.
 REFUSED = {
     "Open Notepad then delete report.docx": (),
@@ -120,22 +122,38 @@ class TestWorkflowsThroughArcPy(unittest.TestCase):
         ran = [(a["name"], a["params"]["resolved"]) for a in worlds[0].dispatched]
         return ran, len(asked), out.getvalue()
 
-    def test_each_goal_is_asked_once_and_runs_as_shown(self):
+    def test_each_goal_is_asked_at_most_once_and_runs_as_shown(self):
         for goal, (windows, controls, expected) in WORKFLOWS.items():
             with self.subTest(goal=goal):
                 ran, asked, out = self.session(goal, "y", windows, controls)
                 self.assertEqual(ran, expected, out)
-                self.assertEqual((asked, self.model.calls), (1, 0))
+                self.assertEqual((asked, self.model.calls), (0 if goal in NOT_ASKED else 1, 0))
+                if goal in NOT_ASKED:
+                    continue
                 self.assertIn(f"  {len(expected)}. ", out)
                 self.assertNotIn(f"  {len(expected) + 1}. ", out)
 
     def test_answering_no_runs_nothing(self):
         for goal, (windows, controls, _expected) in WORKFLOWS.items():
+            if goal in NOT_ASKED:
+                continue
             for answer in ("", "n"):
                 with self.subTest(goal=goal, answer=answer):
                     ran, asked, out = self.session(goal, answer, windows, controls)
                     self.assertEqual((ran, asked), ([], 1))
                     self.assertIn("you did not approve the plan", out)
+
+    def test_an_exact_open_says_what_it_opens(self):
+        for goal, dispatched, said in (
+            ("open notepad", ("AppLaunch", "notepad.exe"), 'Open app: "notepad", '),
+            ("Open github.com", ("WebOpen", "https://github.com"),
+             'Open website: "github.com", "https://github.com", '),
+        ):
+            with self.subTest(goal=goal):
+                ran, asked, out = self.session(goal, "n")
+                self.assertEqual((ran, asked), ([dispatched], 0), out)
+                self.assertIn(said, out)
+                self.assertIn(dispatched[1], out)
 
     def test_refused_goals_are_never_offered(self):
         for goal, windows in REFUSED.items():

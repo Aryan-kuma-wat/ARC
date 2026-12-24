@@ -744,6 +744,38 @@ class AppResolver:
             for index in (self._get_app_index(), self._get_uwp_index()) for key in index
         )
 
+    def resolves_exactly(self, app_name: str) -> bool:
+        """
+        True only when resolve() finds the very app that ``app_name`` names, so opening it needs no question
+        (permission.is_exact_open). It judges what resolve() returned, because resolve() can also return the only
+        app whose name contains the words ("slack" for "Slack Helper"). "browser" is refused: ARC picks which one.
+
+        Only apps whose program is known are accepted: the ones ARC has a program name for (AppLaunchAction checks
+        that program) and Store packages. A Start Menu or install-folder entry can be anything ("Uninstall",
+        "Readme"), so it is refused even when its name is exact.
+        """
+        name = " ".join(app_name.lower().split())
+        if name == "browser" or name in self.GENERIC_AMBIGUOUS_TERMS:
+            return False
+        resolved = self.resolve(app_name)
+        if not resolved:
+            return False
+        canonical = self.CANONICAL_APP_ALIASES.get(name, name)
+        if resolved.lower().startswith("uwp:"):
+            # Without "!" the id is not a Store package: Windows lists every Start Menu shortcut that way too.
+            return "!" in resolved and any(
+                key.lower().strip() in (name, canonical) and f"uwp:{app_id}".lower() == resolved.lower()
+                for key, app_id in self._get_uwp_index().items()
+            )
+        if canonical not in AppCloser.DEFAULT_PROCESS_NAME_MAP:
+            return False
+        # A program, or its Start Menu shortcut, whose file name is the app's name.
+        programs = [self._BUILTIN_APP_EXECUTABLES.get(name), AppCloser.DEFAULT_PROCESS_NAME_MAP[canonical]]
+        expected = {name, canonical} | {os.path.splitext(p)[0].lower() for p in programs if p}
+        if "calc" in expected:
+            expected.add("win32calc")  # the classic Calculator, see _resolve_builtin
+        return os.path.splitext(resolved.replace("\\", "/").rsplit("/", 1)[-1])[0].lower() in expected
+
     def is_known_app_or_browser(self, app_name: str) -> bool:
         """
         Check if target is a known application or browser

@@ -176,7 +176,7 @@ class TestSession(SettingCase):
                 mock.patch("window_setting.settings_dir", lambda: os.path.dirname(self.path)), \
                 mock.patch("arc.ApprovedFolders.load", lambda: folders), mock.patch("arc.offer_default_folders"), \
                 mock.patch("arc.SavedSites.load", SavedSites), \
-                mock.patch("arc.ConsoleApprover", lambda: Answers(*answers)), \
+                mock.patch("arc.ConsoleApprover", lambda **_options: Answers(*answers)), \
                 mock.patch("builtins.input", lambda _prompt: next(lines)), \
                 mock.patch.object(sys, "argv", ["arc.py"]), \
                 mock.patch.dict(os.environ), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
