@@ -21,7 +21,7 @@ What I did:
 Many assistants report success as soon as a command is sent. ARC is built around four rules:
 
 - **Check the whole plan first.** Every step is validated and authorized before the first one runs. One bad step rejects the chain with nothing changed.
-- **Ask before acting.** ARC shows the exact plan, with real paths, addresses and windows, and runs it only if you type `y`. If there is no terminal to ask in, nothing runs.
+- **Ask before acting.** ARC shows the exact plan, with real paths, addresses and windows, and runs it only if you say yes. If there is no terminal or window to ask in, nothing runs.
 - **Check the target again.** Just before acting on a window, ARC confirms that it is still the same window and process. If it can't tell, it refuses.
 - **Report what was confirmed.** Results are kept distinct: success, partial, not verified, failed or rejected. A command that was sent is not counted as a result.
 
@@ -89,7 +89,7 @@ To use a window instead of the terminal:
 python arc.py --window
 ```
 
-It takes the same commands and shows the same plans. Click **Yes, do this** to run a plan; Enter and Escape mean no. It needs Tk, which the Python installer for Windows includes. The installed `ARC.exe` doesn't have the window yet.
+It takes the same commands and shows the same plans. Click **Yes, do this** to run a plan; Enter and Escape mean no. It needs Tk, which the Python installer for Windows includes. The installer adds it to the Start menu as **ARC Window**.
 
 Type `help` inside ARC for examples. Run one command and print its trace:
 

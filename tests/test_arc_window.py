@@ -385,11 +385,45 @@ class TestWindow(WindowCase):
         self.assertEqual(seen, ["two", "one", "one", "two", ""])
 
     def test_programs_that_arc_opens_do_not_inherit_tk_settings(self):
-        """The reason ARC.spec leaves Tk out (docs/INSTALLER.md): its variables would break other Tk programs."""
+        """They would break other Tk programs. The installed ARC: test_installer.py, and the test below."""
         self.open()
         self.ready()
         code = "import os; print([n for n in os.environ if n in ('TCL_LIBRARY', 'TK_LIBRARY')])"
         self.assertEqual(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.strip(), "[]")
+
+
+class TestStartTk(unittest.TestCase):
+    """What the installed program does. Tk itself is replaced, because only a build has a copy of its files."""
+
+    def start(self, packed, effect=None):
+        seen = []
+
+        def tk():
+            seen.append({n: os.environ.get(n) for n in ("TCL_LIBRARY", "TK_LIBRARY")})
+            if effect:
+                raise effect
+
+        with mock.patch.dict(sys.modules, tkinter=mock.Mock(Tk=tk)), \
+                mock.patch.object(sys, "_MEIPASS", packed, create=True):
+            try:
+                arc_window.start_tk()
+            except ValueError:
+                pass
+        return seen[0]
+
+    def test_the_folders_are_set_only_while_tk_starts(self):
+        for effect in (None, ValueError("no screen")):
+            with self.subTest(effect=effect), mock.patch.dict(os.environ, TK_LIBRARY="mine"):
+                os.environ.pop("TCL_LIBRARY", None)
+                self.assertEqual(self.start("inside", effect), {"TCL_LIBRARY": os.path.join("inside", "_tcl_data"),
+                                                                "TK_LIBRARY": os.path.join("inside", "_tk_data")})
+                self.assertNotIn("TCL_LIBRARY", os.environ)
+                self.assertEqual(os.environ["TK_LIBRARY"], "mine")
+
+    def test_from_source_nothing_is_set(self):
+        with mock.patch.dict(os.environ, TK_LIBRARY="mine"):
+            os.environ.pop("TCL_LIBRARY", None)
+            self.assertEqual(self.start(None), {"TCL_LIBRARY": None, "TK_LIBRARY": "mine"})
 
 
 class TestRealSession(WindowCase):
@@ -459,6 +493,26 @@ class TestFlag(unittest.TestCase):
                 out, window = self.start(*flags)
                 window.assert_not_called()
                 self.assertIn("--live or --local", out)
+
+    def test_without_a_terminal_the_window_opens(self):
+        """pythonw.exe and ARC-Window.exe have no stdin. A command given as arguments still can't ask, so it can't run."""
+        with mock.patch("sys.stdin", None), mock.patch("sys.argv", ["arc.py"]), \
+                mock.patch("arc_window.show_window") as window:
+            arc.main()
+        window.assert_called_once()
+        with mock.patch("sys.stdin", None), mock.patch("sys.argv", ["arc.py", "windows", "on"]), \
+                mock.patch("arc.WindowSetting.load", WindowSetting), \
+                mock.patch("arc_window.show_window") as window, contextlib.redirect_stdout(io.StringIO()) as out:
+            arc.main()
+        window.assert_not_called()
+        self.assertIn("stay off", out.getvalue())
+
+    def test_without_a_terminal_a_problem_is_shown_in_a_box(self):
+        box = mock.Mock()
+        with mock.patch("sys.stdout", None), mock.patch("sys.platform", "win32"), \
+                mock.patch("ctypes.windll", box, create=True):
+            arc.say_why_not("Use --window alone")
+        self.assertEqual(box.user32.MessageBoxW.call_args.args[1], "Use --window alone")
 
     def test_no_screen_or_no_tk(self):
         for error in (RuntimeError("no display name"), ImportError("No module named 'tkinter'")):

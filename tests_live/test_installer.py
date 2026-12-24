@@ -28,6 +28,7 @@ LOCAL = Path(os.environ.get("LOCALAPPDATA", ""))
 APP = LOCAL / "Programs" / "ARC"
 SETTINGS = LOCAL / "ARC"
 SHORTCUT = Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs/ARC.lnk"
+WINDOW_SHORTCUT = SHORTCUT.with_name("ARC Window.lnk")
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B0C0A-5C1B-4F0B-9B53-0D2C3C0A7A41}_is1"
 QUIET = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
 
@@ -67,10 +68,10 @@ def same_code(built, source):
                else type(a) is type(b) and a == b for a, b in zip(built.co_consts, source.co_consts))
 
 
-def packed():
-    """{module name: code} of everything inside the installed ARC.exe, and arc.py itself."""
+def packed(program="ARC.exe"):
+    """{module name: code} of everything inside an installed program, and arc.py itself."""
     from PyInstaller.archive.readers import CArchiveReader
-    exe = CArchiveReader(str(APP / "ARC.exe"))
+    exe = CArchiveReader(str(APP / program))
     modules = exe.open_embedded_archive("PYZ.pyz")
     return {name: modules.extract(name) for name in modules.toc}, marshal.loads(exe.extract("arc"))
 
@@ -99,16 +100,22 @@ class TestInstaller(unittest.TestCase):
 
     def test_installed_for_this_user_only(self):
         names = {p.name for p in APP.iterdir()} - {"LICENSE.txt"}
-        self.assertEqual(names, {"ARC.exe", "_internal", "unins000.exe", "unins000.dat"})
+        self.assertEqual(names, {"ARC.exe", "ARC-Window.exe", "_internal", "unins000.exe", "unins000.dat"})
         self.assertIn("ARC", registered("HKEY_CURRENT_USER"))
         self.assertIsNone(registered("HKEY_LOCAL_MACHINE"))
 
-    def test_start_menu_shortcut(self):
-        read = (f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{SHORTCUT}'); "
+    def shortcut(self, path):
+        """(program, keys, folder, arguments) of a Start menu shortcut."""
+        read = (f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{path}'); "
                 "$s.TargetPath; $s.Hotkey; $s.WorkingDirectory; '[' + $s.Arguments + ']'")
         out = subprocess.run(["powershell", "-NoProfile", "-Command", read], capture_output=True, text=True,
                              check=True, timeout=60).stdout.split("\n")
-        target, keys, folder, arguments = (line.strip() for line in out[:4])
+        return [line.strip() for line in out[:4]]
+
+    def test_start_menu_shortcuts(self):
+        target, keys, folder, arguments = self.shortcut(WINDOW_SHORTCUT)
+        self.assertEqual((target.lower(), keys, arguments), (str(APP / "ARC-Window.exe").lower(), "", "[]"))
+        target, keys, folder, arguments = self.shortcut(SHORTCUT)
         self.assertEqual(target.lower(), str(APP / "ARC.exe").lower())
         self.assertEqual({k.lower() for k in keys.split("+")}, {"ctrl", "alt", "k"})
         self.assertEqual(folder.lower(), str(Path.home()).lower())
@@ -116,7 +123,12 @@ class TestInstaller(unittest.TestCase):
 
     def test_the_program_is_this_checkout(self):
         """Every ARC module inside the program is the source file here, with the permission prompt among them."""
-        modules, main = packed()
+        for program in ("ARC-Window.exe", "ARC.exe"):
+            with self.subTest(program=program):
+                self.check_program(program)
+
+    def check_program(self, program):
+        modules, main = packed(program)
         self.assertTrue(same_code(main, compile((ROOT / "arc.py").read_bytes(), "arc.py", "exec", dont_inherit=True)))
         ours = {p.stem for p in ROOT.glob("*.py")} & set(modules)
         self.assertIn("permission", needed_modules())
@@ -129,7 +141,7 @@ class TestInstaller(unittest.TestCase):
 
     def test_nothing_unwanted_is_packed(self):
         modules, _main = packed()
-        unwanted = {"mouseinfo", "tkinter", "fuzzywuzzy", "Levenshtein", "numpy", "cv2", "pytest", "PyInstaller"}
+        unwanted = {"mouseinfo", "fuzzywuzzy", "Levenshtein", "numpy", "cv2", "pytest", "PyInstaller"}
         self.assertEqual({name.split(".")[0] for name in modules} & unwanted, set())
 
     def test_no_api_key_is_packed(self):
@@ -196,6 +208,15 @@ class TestInstaller(unittest.TestCase):
             self.assertTrue(registered("HKEY_CURRENT_USER"))
             self.assertIn("Approved folders:", arc.command("folders").report)
 
+    def test_an_open_window_is_never_replaced_or_removed(self):
+        arc = subprocess.Popen([str(APP / "ARC-Window.exe")], env=installed_program_env(), cwd=Path.home())
+        self.addCleanup(arc.wait, 10)
+        self.addCleanup(arc.kill)
+        self.assertNotEqual(install(), 0)
+        self.assertNotEqual(uninstall(), 0)
+        self.assertIsNone(arc.poll())
+        self.assertTrue((APP / "ARC-Window.exe").is_file())
+
     def test_installing_again_leaves_no_old_module(self):
         old = APP / "_internal" / "old_module.pyd"
         old.write_bytes(b"old")
@@ -211,32 +232,41 @@ class TestInstaller(unittest.TestCase):
         self.addCleanup(lambda: self.assertEqual(install(), 0))  # the other tests need it
         self.assertEqual(uninstall(), 0)
         self.assertTrue(_wait_until(lambda: not APP.exists(), 30), "the program folder is still there")
-        self.assertFalse(SHORTCUT.exists())
+        self.assertFalse(SHORTCUT.exists() or WINDOW_SHORTCUT.exists())
         self.assertIsNone(registered("HKEY_CURRENT_USER"))
         self.assertTrue(kept.exists())
 
-    def test_programs_opened_by_the_build_do_not_get_its_dll_folder(self):
+    def test_programs_opened_by_the_build_do_not_get_its_folders(self):
         """
-        Builds a small program with ARC.spec's own settings. It imports what app_closer.py needs, and starts a Python
-        that prints the DLL folder it inherited.
+        Builds a small program with ARC.spec's own settings. It imports what app_closer.py needs, opens a Tk window as
+        ARC does, and starts a Python that prints the DLL folder and the Tk folders it inherited. Before the window
+        and after it, because the terminal ARC.exe never opens one.
         """
-        child = ("import ctypes; b = ctypes.create_unicode_buffer(999); "
-                 "ctypes.windll.kernel32.GetDllDirectoryW(999, b); print('dll folder [' + b.value + ']')")
-        probe = ("import os, subprocess, win32gui, win32process, pyautogui\n"
+        child = ("import ctypes, os; b = ctypes.create_unicode_buffer(999); "
+                 "ctypes.windll.kernel32.GetDllDirectoryW(999, b); "
+                 "print('dll folder [' + b.value + ']', [n for n in ('TCL_LIBRARY', 'TK_LIBRARY') if n in os.environ])")
+        probe = ("import subprocess, win32gui, win32process, pyautogui, arc_window\n"
                  "pyautogui.hotkey\n"
-                 "print('tcl', 'TCL_LIBRARY' in os.environ, flush=True)\n"
-                 f"subprocess.run([{sys.executable!r}, '-c', {child!r}])\n")
+                 f"look = [{sys.executable!r}, '-c', {child!r}]\n"
+                 "subprocess.run(look)\n"
+                 "root = arc_window.start_tk()\n"
+                 "print('tk', root.tk.eval('set tk_library').endswith('_tk_data'), flush=True)\n"
+                 "subprocess.run(look)\n")
         spec = (ROOT / "ARC.spec").read_text()
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "probe.py"
             script.write_text(probe)
             changed = spec.replace("'arc.py'", repr(str(script))).replace("name='ARC'", "name='probe'")
+            changed = changed.replace("program('ARC',", "program('probe',")
+            changed = changed.replace("pathex=[]", f"pathex=[{str(ROOT)!r}]")
+            for old in (repr(str(script)), "name='probe'", "program('probe',", str(ROOT).replace("\\", "\\\\")):
+                self.assertIn(old, changed)
             changed = changed.replace("'installer/", repr(str(ROOT / "installer"))[:-1] + "/")
             (Path(tmp) / "probe.spec").write_text(changed)
             subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--log-level=WARN", "probe.spec"],
                            cwd=tmp, check=True, timeout=300)
             out = subprocess.run([str(Path(tmp) / "dist/probe/probe.exe")], capture_output=True, text=True, timeout=60)
-        self.assertEqual(out.stdout.split("\n")[:2], ["tcl False", "dll folder []"], out.stdout + out.stderr)
+        self.assertEqual(out.stdout.splitlines(), ["dll folder [] []", "tk True", "dll folder [] []"], out.stderr)
 
 
 if __name__ == "__main__":
