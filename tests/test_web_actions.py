@@ -439,6 +439,20 @@ class TestSavedSites(WebTestCase):
         self.assert_nothing_runs("open portfolio", sites=sites, user=ScriptedUser(NO))
         self.assert_nothing_runs("open portfolio")
 
+    def test_exact_name_or_address_is_known_for_certain(self):
+        """What may open without a question (permission.is_exact_open)."""
+        web = self.world(sites=self.sites(portfolio=self.ADDRESS)).engine.web_resolver
+        for typed, address in (
+            ("portfolio", self.ADDRESS), ("GitHub", "https://github.com"), ("claude.ai", "https://claude.ai"),
+            ("amazon.in", "https://amazon.in"), ("www.rust-lang.org", "https://www.rust-lang.org"), ("www.evil", None), ("www.rust-lang.shop", None),
+            ("https://a.museum/X?y=Z", "https://a.museum/X?y=Z"),
+            ("my portfolio", self.ADDRESS), ("my github", None), ("app.config", None), ("script.py", None), ("notes.md", None),
+            ("https://localhost/", None), ("http://127.0.0.1/", None), ("https://[::1]/", None),
+            ("xn--ggle-55da.com", None), ("https://github.com@evil.example/", None), ("javascript:alert(1)", None),
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(web.exact_address(typed), address)
+
     def test_add_list_remove_and_reload(self):
         sites = self.sites()
         self.assertIn("Saved", self.cli(f"sites add my work blog {self.ADDRESS}", sites))

@@ -23,6 +23,9 @@ _DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 # An http(s) address with a path may end in one of these characters, which otherwise mark a cut-off command.
 _ADDRESS_AT_END_RE = re.compile(r"(?:^|\s)https?://[^\s/?#]+[/?#]\S*(?<=[/\-_=])$", re.IGNORECASE)
 
+# A name with one of these endings and no "https://" is taken for a website without asking (exact_address).
+_WEBSITE_ENDINGS = frozenset({"com", "org", "net", "edu", "gov", "io", "co", "ai", "dev", "in", "uk"})
+
 # The only places a web search can go. The search text is added to the end, percent-encoded.
 SEARCH_ENGINES: Mapping[str, Tuple[str, str]] = MappingProxyType({
     "duckduckgo": ("DuckDuckGo", "https://duckduckgo.com/?q="),
@@ -271,6 +274,25 @@ class WebResolver:
             return None
         address = self.website_map.get(name.strip().lower()) or self.saved_sites.get(name)
         return address if address and self._is_valid_http_url(address) else None
+
+    def exact_address(self, typed: str) -> Optional[str]:
+        """
+        The address of ``typed`` if it can only mean one website: a built-in or saved name, or an address with a
+        domain name. None if it is unclear (permission.is_exact_open then asks): "app.config" may be a file, and an
+        IP address, a name without a dot or an "xn--" name does not show which site it is.
+        """
+        known = self.known_site(typed)
+        if known:
+            return known
+        url = self._resolve_url(typed)
+        if url is None:
+            return None
+        authority = urllib.parse.urlparse(url).netloc.lower()
+        labels = authority.split(":")[0].split(".")
+        if not self._is_valid_multi_label_domain(authority) or any(label.startswith("xn--") for label in labels):
+            return None
+        clear = "://" in typed or labels[-1] in _WEBSITE_ENDINGS
+        return url if clear else None
 
     @staticmethod
     def search_engine(engine: Optional[str] = None) -> Tuple[str, str]:

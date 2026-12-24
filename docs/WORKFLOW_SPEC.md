@@ -11,6 +11,10 @@ and in the live CI lane where Windows-only. Labels: **[F]** checked in the repo,
 - **Reject = zero side effects.** If any step fails validation or authorization, nothing runs.
 - **Honest results.** `SUCCESS` only with verifier evidence. Otherwise `NOT_VERIFIED`, `PARTIAL`, `FAILED` or rejected.
 - Native capabilities stay opt-in (`allow_*`). The M10 permission prompt shows the full plan before Phase 2.
+- One app or website that the user names exactly ("open notepad", "open github.com") opens without a question (owner
+  decision, 2026-12-24). It passes the same checks, and ARC prints what it opens. The app must be one whose program
+  ARC knows or a Store app: other Start Menu entries ("Uninstall", "Readme") ask. Files, folders, searches, windows,
+  closes, chains, a model's plan, looser wording and anything ARC is unsure about still ask.
 - File writes (M11) are allowed only inside user-approved roots. No delete, no overwrite.
 
 ## Workflows
@@ -48,7 +52,7 @@ rejected today only because the phrase isn't understood, and it needs a real che
 
 | Where | What is real | What it proves |
 |---|---|---|
-| `tests/test_phase1_workflows.py` | `arc.main()`, parsing, validation, the approval question | Each goal gives exactly the plan shown, needs no model, and runs nothing after a no or a refusal |
+| `tests/test_phase1_workflows.py` | `arc.main()`, parsing, validation, the approval question | Each goal gives exactly the plan shown, needs no model, and runs nothing after a no or a refusal. Only #5 opens without a question |
 | `tests_live/test_live_workflows.py` (CI only) | `python arc.py` in a Windows console, apps, browser, files, windows | The thing really happened, checked without ARC's own observer, and the report matches it |
 
 Both type the example goals above, without `--live`. They say nothing about free phrasing through Gemini.

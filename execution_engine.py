@@ -56,12 +56,16 @@ from permission import (
     DENIED_MESSAGE, NO_USER_MESSAGE, PROMPT_FAILED_MESSAGE,
     ApprovalDecision, ApprovedStep, ChainApproval, PermissionRequest, PlanApprover, PlanStep,
     default_plan_approver, describe_action, describe_ask_again_step, describe_bound_step,
+    is_exact_open,
 )
 
 # (engine, ChainApproval, step number, identity of the window an earlier step opened) while a chain step runs.
 _APPROVAL_SCOPE: ContextVar[Optional[Tuple[Any, ChainApproval, int, Optional[Dict[str, Any]]]]] = ContextVar(
     "arc_approval_scope", default=None
 )
+
+# (engine, the line the user typed) while the plan ARC's own parser made from that whole line runs.
+_TYPED_LINE: ContextVar[Optional[Tuple[Any, str]]] = ContextVar("arc_typed_line", default=None)
 
 # (ok, status, category, message), the shape every Phase 1 policy check returns.
 _CheckResult = Tuple[bool, ExecutionStatus, FailureCategory, str]
@@ -1032,14 +1036,14 @@ class ExecutionEngine:
 
     # ---- M10: permission prompt --------------------------------------------------------------------------
 
-    def _ask_permission(self, command: str, steps: Sequence[PlanStep]) -> _CheckResult:
+    def _ask_permission(self, command: str, steps: Sequence[PlanStep], exact_open: bool = False) -> _CheckResult:
         """Show the plan and wait for the answer. Anything but an explicit APPROVED denies."""
         def denied(message: str) -> _CheckResult:
             return False, ExecutionStatus.BLOCKED, FailureCategory.PERMISSION_DENIED, message
 
         try:
             approver = self._plan_approver or default_plan_approver()
-            decision = approver.decide(PermissionRequest(command=command, steps=tuple(steps)))
+            decision = approver.decide(PermissionRequest(command, tuple(steps), exact_open))
         except Exception as exc:
             return denied(PROMPT_FAILED_MESSAGE.format(reason=f"{type(exc).__name__}: {exc}"))
         if decision is ApprovalDecision.APPROVED:
@@ -1092,8 +1096,30 @@ class ExecutionEngine:
             return False, ExecutionStatus.BLOCKED, FailureCategory.PERMISSION_DENIED, (
                 PROMPT_FAILED_MESSAGE.format(reason=f"{type(exc).__name__}: {exc}")
             )
-        answer = self._ask_permission(command, steps)
+        answer = self._ask_permission(command, steps, self._names_exactly(actions))
         return self._recheck_after_answer(actions, snapshots) if answer[0] else answer
+
+    def _names_exactly(self, actions: Tuple[Any, ...]) -> bool:
+        """Did the user type exactly this one app or website? Never true in a chain, or when it cannot be told."""
+        typed = _TYPED_LINE.get()
+        if typed is None or typed[0] is not self or _APPROVAL_SCOPE.get() is not None:
+            return False
+        try:
+            return is_exact_open(typed[1], actions)
+        except Exception:  # not sure, so ask
+            return False
+
+    @contextlib.contextmanager
+    def typed_line_scope(self, typed: Optional[str]):
+        """
+        Run a plan that ARC's own parser made from the whole line ``typed``. The approver is then told when the line
+        names exactly what opens. Pass None for anything else, such as a model's plan.
+        """
+        token = _TYPED_LINE.set((self, typed) if typed is not None else None)
+        try:
+            yield
+        finally:
+            _TYPED_LINE.reset(token)
 
     def request_chain_approval(self, prepared_steps: Sequence[Tuple[str, Optional[Plan], Sequence[Intent]]],
                                bindings: Mapping[int, int]) -> Tuple[Optional[ChainApproval], _CheckResult]:
