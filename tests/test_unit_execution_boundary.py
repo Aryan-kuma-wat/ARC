@@ -557,6 +557,28 @@ class TestWindowsToolsFullPath(unittest.TestCase):
                 self.assertNotIsInstance(command.elts[0], (ast.Constant, ast.JoinedStr), f"{name}:{call.lineno}")
         self.assertGreaterEqual(checked, 9)
 
+    def test_no_library_is_loaded_by_name_unless_windows_protects_the_name(self):
+        """Windows takes these four only from its own folder (KnownDLLs)."""
+        seen = set()
+        for name, tree in self.sources():
+            for node in ast.walk(tree):
+                library = ast.unparse(node.value) if isinstance(node, ast.Attribute) else ""
+                if library in ("ctypes.windll", "ctypes.cdll", "ctypes.oledll"):
+                    seen.add(node.attr)
+                if isinstance(node, ast.Call) and ast.unparse(node.func) in ("ctypes.WinDLL", "ctypes.CDLL"):
+                    if isinstance(node.args[0], ast.Constant) and node.args[0].value:  # None is ARC itself, on Linux
+                        seen.add(node.args[0].value)
+        self.assertEqual(seen, {"kernel32", "user32", "shell32", "ole32"})
+
+    @patch("executor.subprocess.Popen")
+    def test_a_program_found_without_a_folder_is_refused(self, popen):
+        """shutil.which can answer with a bare name if PATH has an empty entry. That means the current folder."""
+        with patch("executor.shutil.which", return_value="notepad.exe"):
+            ok, message = Executor().execute_app("notepad")
+        self.assertFalse(ok)
+        self.assertIn("Relative application path rejected", message)
+        popen.assert_not_called()
+
     def test_a_name_that_where_would_take_as_a_pattern_is_not_looked_up(self):
         with patch("app_resolver.subprocess.run") as run:
             for name in ("note*", "n?tepad", "$path:notepad"):
