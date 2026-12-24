@@ -1293,3 +1293,49 @@ class TestM91RuleR6ModeC2NonDestructive(unittest.TestCase):
         self.assertIn(self.R6_MSG, response)
         mock_launch.assert_not_called()
         mock_close.assert_not_called()
+
+
+class TestM922RuleR9AppWideClose(unittest.TestCase):
+    """
+    A live Gemini run (2026-12-24) answered "close it" with CLOSE_APP, which closes EVERY window of the app.
+    ARC parses the usual close wordings itself, but "shut ..." reaches the model.
+    """
+
+    def setUp(self):
+        self.engine = ArcEngine()
+
+    def reconcile(self, command, *intents):
+        return self.engine._reconcile_target_integrity(command, ReasoningProposal(
+            status=ProposalStatus.PROPOSED, proposed_intents=[Intent(goal=g, entities=e) for g, e in intents],
+        ))
+
+    def test_wording_that_could_mean_one_window_is_not_widened_to_all(self):
+        for command in (
+            "shut the notepad you opened", "shut the notepad window", "shut this notepad window",
+            "shut only that notepad", "shut the second notepad", "shut one notepad", "shut my notepad",
+            "shut notepad again", "shut notepad after opening it", "shut Notepad but keep the other",
+        ):
+            with self.subTest(command=command):
+                ok, message = self.reconcile(command, ("CLOSE_APP", {"target_app": "notepad"}))
+                self.assertFalse(ok)
+                self.assertIn("every window", message)
+
+    def test_naming_just_the_app_is_still_allowed(self):
+        for command in ("shut notepad", "Shut Notepad.", "shut notepad gracefully", "shut notepad app"):
+            with self.subTest(command=command):
+                ok, message = self.reconcile(command, ("CLOSE_APP", {"target_app": "Notepad"}))
+                self.assertTrue(ok, message)
+
+    def test_a_category_never_lets_the_model_choose_what_to_close(self):
+        for command, app in (("shut my browser", "chrome"), ("shut the browser window you opened", "chrome"),
+                             ("shut my text editor", "notepad"), ("shut the web browser", "msedge")):
+            for goal, key in (("CLOSE_APP", "target_app"), ("CLOSE_WINDOW", "target")):
+                with self.subTest(command=command, goal=goal):
+                    self.assertFalse(self.reconcile(command, (goal, {key: app}))[0])
+        self.assertTrue(self.reconcile("open my browser", ("OPEN_APP", {"target_app": "chrome"}))[0])
+
+    def test_the_close_is_found_among_other_intents(self):
+        self.assertFalse(self.reconcile(
+            "shut the notepad you opened",
+            ("CLOSE_WINDOW", {"target": "notepad"}), ("CLOSE_APP", {"target_app": "notepad"}),
+        )[0])
