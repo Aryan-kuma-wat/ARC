@@ -449,7 +449,7 @@ class TestM62WebOpenVerification(unittest.TestCase):
                 mock_exec = MagicMock(spec=Executor, last_browser_process=process)
                 mock_exec.execute_website.return_value = (True, "Opened in browser")
                 observer = Observer(timeout_seconds=timeout, poll_interval=0.01)
-                action = self._build_web_action("http://127.0.0.1/x", r"C:\Edge\msedge.exe", mock_exec)
+                action = self._build_web_action("http://127.0.0.1/x", "C:/Edge/msedge.exe", mock_exec)
                 with patch.object(observer, "is_process_running", return_value=True), \
                      patch.object(observer, "_get_running_processes", return_value=[(3100, "msedge.exe")]):
                     result = ExecutionEngine(observer=observer, verifier=Verifier()).execute_plan(
