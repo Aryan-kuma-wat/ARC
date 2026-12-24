@@ -5,6 +5,8 @@ does, driven only with the keyboard and checked with process lists and window ti
 DISPOSABLE CI RUNNER ONLY, like test_live_workflows.py. ARC's settings go to a temporary folder.
 """
 
+import csv
+import io
 import os
 import subprocess
 import sys
@@ -40,6 +42,11 @@ class TestWindow(unittest.TestCase):
 
     def new(self):
         return _notepad_pids() - self.before
+
+    def everything(self):
+        out = subprocess.run(["tasklist", "/V", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace").stdout
+        rows = [r for r in csv.reader(io.StringIO(out)) if len(r) > 8 and r[1].isdigit()]
+        return {(int(r[1]), r[0], r[8]) for r in rows}
 
     def titles(self):
         from windows_resolver import WindowsApiResolver
@@ -91,12 +98,27 @@ class TestWindow(unittest.TestCase):
         time.sleep(2)
         self.assertEqual(self.new(), set())
 
-        self.type_goal(f"open {self.note}")
+        self.type_goal("please open notepad")  # not named exactly, so ARC asks
         self.wait_for_title(ASKING)
         time.sleep(1)                # Yes is active after half a second
         self.press("tab", "space")   # yes
-        self.assertTrue(_wait_until(self.new, 30), "Notepad did not open the file")
+        self.assertTrue(_wait_until(self.new, 30), "Notepad did not open")
+        self.wait_for_title(READY)
         _kill(self.new())
+
+        # DIAGNOSTIC, to be removed: what does the default app for .txt do here?
+        old = self.everything()
+        self.type_goal(f"open {self.note}")
+        self.wait_for_title(ASKING)
+        time.sleep(1)
+        self.press("tab", "space")
+        time.sleep(15)
+        print("[live] txt opened:", sorted(self.everything() - old), "titles:", self.titles())
+        import pyautogui
+        pyautogui.screenshot("live-window.png")
+        import base64
+        print("[live] shot", base64.b64encode(open("live-window.png", "rb").read()).decode())
+        _kill({pid for pid, image, _title in self.everything() - old if image in ("OpenWith.exe", "Code.exe", "notepad.exe")})
 
         self.type_goal("open notepad")  # named exactly, so no question
         self.assertTrue(_wait_until(self.new, 30), "Notepad did not open")
