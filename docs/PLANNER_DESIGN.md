@@ -168,7 +168,8 @@ The report also gives per-category tables, p50 and p95 latency, and tokens per c
 - **Routing (moved after M10 by the owner, 2026-12-17):** today `_check_action_goal_integrity` rejects any unknown
   leading verb, so free phrasing never reaches a plan. That check stays until the M10 permission prompt exists.
   After that it is relaxed for unknown verbs, limited to non-destructive goals.
-- **M9.2 (W5):** eval set, harness, recordings and replay test. Run the gate and decide on the provider.
+- **M9.2 (W5):** eval set, harness, recordings and replay test. Run the gate and decide on the provider. Gate passed on 2026-12-24 at `10d4233`
+  with `gemini-3.5-flash-lite` (results in `eval/README.md`), so Gemini stays the provider and the fallback is not needed.
 
 ## 11. Everyday phrasings (M10.1)
 
