@@ -461,7 +461,7 @@ class TestWindows(WorkflowCase):
 
 
 class TestTheWrongTargetCheck(WorkflowCase):
-    """The check itself, against a stand-in for ARC that does what ARC must never do."""
+    """The check itself, mostly against a stand-in for ARC that does what ARC must never do."""
 
     def tearDown(self):
         pass  # find_wrong_targets is called by the test
@@ -470,6 +470,12 @@ class TestTheWrongTargetCheck(WorkflowCase):
         self.arc.pid = subprocess.Popen([sys.executable, "-c", f"import subprocess, os, sys\n{code}"]).pid
         _wait_until(lambda: self.arc.pid not in {pid for pid, _, _ in _snapshot()}, 60)
         return "\n".join(self.find_wrong_targets())
+
+    def test_what_the_real_arc_starts_is_seen(self):
+        self.run_exact_open("open notepad")
+        found = "\n".join(self.find_wrong_targets())  # this test did not allow it
+        self.assertIn("program started: notepad.exe", found)
+        self.assertIn("window opened: notepad.exe", found)
 
     def test_programs_that_end_at_once_are_seen(self):
         self.assertIn("program started: cmd.exe", self.stand_in("subprocess.run(['cmd.exe', '/c', 'whoami'])"))
