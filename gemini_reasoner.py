@@ -585,6 +585,9 @@ class GeminiReasoner(BaseReasoner):
     Reasoning component interacting with an external reasoning provider via a transport interface.
     Constructs bounded request, sends through transport, and strictly validates the proposal.
     Does not execute actions, access the OS, or modify system state.
+
+    Nothing here is specific to Gemini except the ``live`` default: with an OllamaTransport the same prompt goes to a
+    model on this computer, and its answer gets the same validation.
     """
 
     def __init__(

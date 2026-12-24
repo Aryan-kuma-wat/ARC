@@ -19,7 +19,7 @@ approval prompt, Phase 2 per-action revalidation + dispatch) -> `actions.*Action
 Security-critical files (treat every change as an audit target): `execution_engine.py`,
 `actions.py`, `executor.py`, `close_authorization.py`, `app_resolver.py`,
 `windows_resolver.py`, `permission.py`, `arc_engine.py`, `intent_parser.py`, `context_resolver.py`, `models.py`,
-`file_access.py`, `file_actions.py` (docs/FILE_ACTIONS_DESIGN.md), `web_resolver.py`, `web_command_parser.py`,
+`reasoning_transport.py`, `file_access.py`, `file_actions.py` (docs/FILE_ACTIONS_DESIGN.md), `web_resolver.py`, `web_command_parser.py`,
 `saved_sites.py` (docs/BROWSER_ACTIONS_DESIGN.md), `execution_memory.py`, `recovery.py`.
 
 ## Non-negotiable engineering principles

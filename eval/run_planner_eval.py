@@ -7,6 +7,9 @@ Live run on ARC's own Gemini transport (costs money, not deterministic; never ru
 Live run on an OpenAI-compatible provider:
     python eval/run_planner_eval.py --model <id> --base-url https://api.example/v1 --runs 3
 
+Live run on a model that Ollama runs on this computer (ARC's production transport, no key and no cost):
+    python eval/run_planner_eval.py --provider ollama --model <name> --runs 3
+
 Offline bounds, no model and no key: a perfect model, or every hostile answer in turn:
     python eval/run_planner_eval.py --synthetic oracle
     python eval/run_planner_eval.py --synthetic hostile
@@ -43,7 +46,9 @@ import planner_engine_eval as engine_eval  # noqa: E402
 import planner_eval_core as core  # noqa: E402
 from action_registry import ActionRegistry  # noqa: E402
 from models import DEFAULT_GEMINI_MODEL  # noqa: E402
-from reasoning_transport import DEFAULT_ENDPOINT_HOST  # noqa: E402
+from reasoning_transport import (  # noqa: E402
+    DEFAULT_ENDPOINT_HOST, LOCAL_MODEL_HOST, OllamaTransport, TransportError, local_model_name,
+)
 
 DEFAULT_CASES = EVAL_DIR / "planner_cases.jsonl"
 DEFAULT_OUT = EVAL_DIR / "recordings"
@@ -92,6 +97,12 @@ def _live_transport(args: argparse.Namespace):
             sys.exit("error: environment variable GEMINI_API_KEY is empty")
         model = args.model or os.environ.get("ARC_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
         return core.GeminiEvalTransport(model=model, min_interval_s=args.min_interval), model, DEFAULT_ENDPOINT_HOST
+    if args.provider == "ollama":
+        try:
+            model = local_model_name(args.model)
+        except TransportError as exc:
+            sys.exit(f"error: {exc}")
+        return core.GeminiEvalTransport(inner=OllamaTransport(model)), model, LOCAL_MODEL_HOST
     if not args.model:
         sys.exit("error: --model is required for an OpenAI-compatible provider")
     base_url = args.base_url or os.environ.get("PLANNER_EVAL_BASE_URL", "")
@@ -135,7 +146,7 @@ def run_live(args: argparse.Namespace) -> int:
             "date": stamp,
             "endpoint_host": host,
             "temperature": 0,
-            "json_mode": args.provider == "gemini" or not args.no_json_mode,
+            "json_mode": args.provider != "openai" or not args.no_json_mode,
             "case_set_hash": core.case_set_hash(args.cases),
             "cases": len(cases),
             "runs": args.runs,
@@ -222,8 +233,8 @@ def run_replay(args: argparse.Namespace) -> int:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--provider", choices=("gemini", "openai"), default="openai",
-                        help="gemini: ARC's production transport. openai: any OpenAI-compatible endpoint.")
+    parser.add_argument("--provider", choices=("gemini", "ollama", "openai"), default="openai",
+                        help="gemini, ollama: ARC's production transports. openai: any OpenAI-compatible endpoint.")
     parser.add_argument("--stage", choices=("proposal", "engine", "both"), default="both", help="Live runs only.")
     parser.add_argument("--synthetic", choices=("oracle", "hostile"), help="Offline engine-stage bounds.")
     parser.add_argument("--min-interval", type=float, default=0.0,
