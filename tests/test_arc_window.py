@@ -230,6 +230,19 @@ class TestWindow(WindowCase):
         self.assertIn("You answered yes.", self.talk())
         self.assertIn("report of go", self.talk())
 
+    def test_the_title_says_what_arc_is_doing(self):
+        self.open(plan())
+        titles = [self.root.title()]
+        self.ready()
+        titles.append(self.root.title())
+        self.ask()
+        titles.append(self.root.title())
+        self.window.no.invoke()
+        titles.append(self.root.title())
+        self.ready()
+        titles.append(self.root.title())
+        self.assertEqual(titles, ["ARC is working", "ARC", "ARC needs your answer", "ARC is working", "ARC"])
+
     def test_yes_does_nothing_at_first(self):
         self.open(plan())
         self.ask()

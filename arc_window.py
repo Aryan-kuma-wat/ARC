@@ -25,6 +25,8 @@ from permission import ApprovalDecision, PermissionRequest, PlanApprover, announ
 
 YES_DELAY = 0.5  # seconds
 _POLL_MS = 40
+# In the taskbar too, so that you can see from another app what ARC is doing.
+_TITLE_READY, _TITLE_WORKING, _TITLE_ASKING = "ARC", "ARC is working", "ARC needs your answer"
 _EXIT_COMMANDS = ("exit", "quit", "close")
 _BUTTONS = ("Help", "Continue", "Routines", "History", "Folders", "Sites", "Windows", "Trace")
 
@@ -132,7 +134,6 @@ class ArcWindow:
         self._next_poll = None
         self._typed, self._recalled = [], 0
 
-        root.title("ARC")
         root.geometry("860x620")
         root.minsize(720, 420)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -225,6 +226,7 @@ class ArcWindow:
 
     def _set_busy(self, busy, status):
         self._busy = busy
+        self.root.title(_TITLE_WORKING if busy else _TITLE_READY)
         for widget in (self.entry, self.run_button, *self.shortcuts):
             widget.state(["disabled" if busy else "!disabled"])
         self.status.configure(text=status)
@@ -242,7 +244,7 @@ class ArcWindow:
         self.plan.yview_moveto(0)
         self.yes.state(["disabled"])
         self.panel.pack(side="bottom", fill="x", padx=8, pady=4, before=self.talk.master)
-        self.root.title("ARC needs your answer")
+        self.root.title(_TITLE_ASKING)
         self.status.configure(text="Waiting for your answer. Nothing in this plan has run.")
         self.root.update_idletasks()
         self.talk.see("end")
@@ -263,7 +265,7 @@ class ArcWindow:
             return "break"
         self._question = None
         self.panel.pack_forget()
-        self.root.title("ARC")
+        self.root.title(_TITLE_WORKING)
         self.say(question.text + ("\nYou answered yes." if yes else "\nYou answered no."))
         self.status.configure(text="Working...")
         question.answer(yes)
@@ -289,6 +291,7 @@ class ArcWindow:
                     self._destroy()
                     return
                 self.status.configure(text="ARC is not running. Close this window.")
+                self.root.title("ARC is not running")
         if self._question is not None:
             self._update_question()
         self._next_poll = self.root.after(_POLL_MS, self._poll)

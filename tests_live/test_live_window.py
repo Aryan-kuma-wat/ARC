@@ -88,7 +88,6 @@ class TestWindow(unittest.TestCase):
         time.sleep(1)
         self.press("enter")          # no
         self.wait_for_title(READY)
-        time.sleep(2)
         self.assertEqual(self.new(), set())
 
         self.type_goal("please open notepad")  # not named exactly, so ARC asks. The CI machine has no app for .txt
