@@ -3,7 +3,7 @@ ARC Gate 5D Milestone M5D.27 Security Boundary Hardening Tests
 Direct Close Execution Boundary & Destructive Action Classification.
 
 100% Mock / Offline Tests. ZERO Live Desktop Mutations.
-All subprocess, keyboard (pyautogui), Win32 (win32gui/win32process/User32),
+All subprocess, keyboard (pyautogui), Win32 (User32),
 and window resolver boundaries are mocked or in-memory.
 
 Covers Section 5 Requirements (20 tests):
@@ -82,6 +82,7 @@ def _make_window(
         is_visible=is_visible,
         is_responsive=True,
         display_state=display_state,
+        process_name="notepad.exe",
         is_foreground=is_foreground,
         x=100,
         y=100,
@@ -199,39 +200,32 @@ class TestDirectCloseExecutionBoundary(BaseGate5D27TestCase):
 
     def test_02_direct_app_closer_close_app_denied_without_auth(self):
         """2. Direct AppCloser.close_app() without authorization fails closed."""
-        closer = AppCloser()
+        closer = AppCloser(window_resolver=self.mock_resolver)
         mock_win32 = MagicMock()
         mock_pyauto = MagicMock()
         with patch.dict(os.environ, _make_clean_env(), clear=True), \
              patch.dict("sys.modules", {"win32gui": mock_win32, "win32process": MagicMock(), "pyautogui": mock_pyauto}), \
              patch("subprocess.run") as spied_subp, \
-             patch.object(closer, "_close_app_window_safe", wraps=closer._close_app_window_safe) as spied_safe, \
+             patch.object(closer, "_close_windows", wraps=closer._close_windows) as spied_windows, \
              patch.object(closer, "_close_app_taskkill", wraps=closer._close_app_taskkill) as spied_kill:
             succ, msg = closer.close_app("notepad")
             self.assertFalse(succ)
             self.assertIn("authorization", msg.lower())
-            spied_safe.assert_not_called()
+            spied_windows.assert_not_called()
             spied_kill.assert_not_called()
             mock_pyauto.hotkey.assert_not_called()
             spied_subp.assert_not_called()
 
-    def test_03_direct_alt_f4_helper_cannot_bypass_authorization(self):
-        """3. Direct AppCloser._close_app_window_safe() cannot bypass engine authorization."""
-        closer = AppCloser()
-        mock_win32 = MagicMock()
-        mock_win32process = MagicMock()
-        mock_pyauto = MagicMock()
+    def test_03_direct_window_helper_cannot_bypass_authorization(self):
+        """3. Direct AppCloser._close_windows() cannot bypass engine authorization."""
+        closer = AppCloser(window_resolver=self.mock_resolver)
         with patch.dict(os.environ, _make_clean_env(), clear=True), \
-             patch.dict("sys.modules", {"win32gui": mock_win32, "win32process": mock_win32process, "pyautogui": mock_pyauto}), \
              patch("subprocess.run") as spied_subp, \
-             patch.object(closer, "is_process_running", return_value=True) as spied_running:
-            succ, msg = closer._close_app_window_safe("notepad")
+             patch.object(self.mock_resolver, "close_window") as spied_close:
+            succ, msg = closer._close_windows("notepad", "notepad.exe")
             self.assertFalse(succ)
             self.assertIn("authorization", msg.lower())
-            spied_running.assert_not_called()
-            mock_win32.EnumWindows.assert_not_called()
-            mock_win32.SetForegroundWindow.assert_not_called()
-            mock_pyauto.hotkey.assert_not_called()
+            spied_close.assert_not_called()
             spied_subp.assert_not_called()
 
     def test_04_direct_taskkill_helper_cannot_bypass_authorization(self):
@@ -248,16 +242,7 @@ class TestDirectCloseExecutionBoundary(BaseGate5D27TestCase):
 
     def test_05_explicit_engine_authorization_permits_only_intended_path(self):
         """5. Explicit engine allow_close=True permits the intended close target and revokes grant immediately after."""
-        closer = AppCloser()
-        mock_win32 = MagicMock()
-        mock_win32.IsWindowVisible.return_value = 1
-        mock_win32.GetWindowText.return_value = "Untitled - Notepad"
-        mock_win32.GetForegroundWindow.return_value = 777
-        mock_win32.EnumWindows.side_effect = lambda cb, arg: cb(777, arg) or True
-
-        mock_win32process = MagicMock()
-        mock_win32process.GetWindowThreadProcessId.return_value = (1, 9999)
-        mock_pyauto = MagicMock()
+        closer = AppCloser(window_resolver=self.mock_resolver)
 
         captured_grants = []
         orig_close_app = closer.close_app
@@ -270,27 +255,19 @@ class TestDirectCloseExecutionBoundary(BaseGate5D27TestCase):
             self.assertIn("target mismatch", mismatch_msg.lower())
             return orig_close_app(app_name)
 
-        def _fake_subp(cmd, **kwargs):
-            if cmd and cmd[0] == "tasklist":
-                return MagicMock(returncode=0, stdout='"notepad.exe","9999","Console","1","10,000 K"')
-            return MagicMock(returncode=0, stdout="")
-
         with patch.dict(os.environ, _make_clean_env(), clear=True), \
-             patch.dict("sys.modules", {"win32gui": mock_win32, "win32process": mock_win32process, "pyautogui": mock_pyauto}), \
-             patch("subprocess.run", side_effect=_fake_subp), \
-             patch("time.sleep"), \
-             patch.object(closer, "is_process_running", side_effect=[True, False]):
+             patch("subprocess.run") as spied_subp:
             engine = self._make_exec_engine(allow_close=True)
             with patch.object(closer, "close_app", side_effect=_spy_and_check_other_target):
                 act = AppCloseAction(app_name="notepad", app_closer=closer)
                 res = engine.execute_plan(_make_plan("CLOSE_APP", act))
                 self.assertEqual(res.status, ExecutionStatus.SUCCESS)
-                mock_pyauto.hotkey.assert_called_once_with("alt", "f4")
+                self.assertIsNone(self.mock_resolver.get_window_by_hwnd(1001))
+                spied_subp.assert_not_called()
 
-            # Also verify taskkill fallback path works ONLY when explicitly authorized via ExecutionEngine
+            # Without a window resolver, taskkill works ONLY when explicitly authorized via ExecutionEngine
             closer_tk = AppCloser()
-            with patch.dict("sys.modules", {"win32gui": None}), \
-                 patch.object(closer_tk, "is_process_running", side_effect=[True, False]), \
+            with patch.object(closer_tk, "is_process_running", side_effect=[True, False]), \
                  patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="")) as spied_tk, \
                  patch("time.sleep"):
                 res_tk = engine.execute_plan(
@@ -362,7 +339,7 @@ class TestDirectCloseExecutionBoundary(BaseGate5D27TestCase):
 
     def test_07_development_freeze_blocks_all_direct_close_paths(self):
         """7. Development freeze (ANTIGRAVITY_AGENT=1) blocks all direct AppClose and WindowClose paths."""
-        closer = AppCloser()
+        closer = AppCloser(window_resolver=self.mock_resolver)
         mock_win32 = MagicMock()
         mock_pyauto = MagicMock()
         user32, kernel32 = _make_native_mocks()
@@ -378,8 +355,8 @@ class TestDirectCloseExecutionBoundary(BaseGate5D27TestCase):
             self.assertIn("development", msg_a.lower())
 
             # AppCloser public & internal helpers
-            for fn in (closer.close_app, closer._close_app_window_safe, closer._close_app_taskkill):
-                succ, msg = fn("notepad")
+            for succ, msg in (closer.close_app("notepad"), closer._close_windows("notepad", "notepad.exe"),
+                              closer._close_app_taskkill("notepad")):
                 self.assertFalse(succ)
                 self.assertIn("development", msg.lower())
 
@@ -734,7 +711,7 @@ class TestIntegrityAndZeroUnauthorizedMutation(BaseGate5D27TestCase):
 
     def test_20_no_unauthorized_alt_f4_taskkill_or_native_close_dispatch(self):
         """20. Zero Alt+F4, taskkill, or PostMessageW occurs across all unauthorized/direct/bypass/misleading attempts."""
-        closer = AppCloser()
+        closer = AppCloser(window_resolver=self.mock_resolver)
         mock_win32 = MagicMock()
         mock_pyauto = MagicMock()
         user32, kernel32 = _make_native_mocks()
@@ -745,7 +722,7 @@ class TestIntegrityAndZeroUnauthorizedMutation(BaseGate5D27TestCase):
             with patch.dict(os.environ, _make_clean_env(), clear=True):
                 # Direct AppCloser & helpers
                 closer.close_app("notepad")
-                closer._close_app_window_safe("notepad")
+                closer._close_windows("notepad", "notepad.exe")
                 closer._close_app_taskkill("notepad")
                 # Direct actions
                 AppCloseAction(app_name="notepad", app_closer=closer).execute()

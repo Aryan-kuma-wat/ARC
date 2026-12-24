@@ -13,7 +13,7 @@ import subprocess
 from typing import Dict, Any, Optional, List, Tuple
 from file_access import FileAccessError, identity
 from models import ExpectedState, ExpectedWindowState, WindowDisplayState, WindowInfo
-from window_resolver import STORE_FRAME_HOST, IWindowResolver, WindowResolverError, is_store_frame
+from window_resolver import STORE_FRAME_HOST, IWindowResolver, WindowResolverError, is_store_frame, shows_app
 
 
 # tasklist can take several seconds while an app is starting. Giving up early loses the evidence, and a step that
@@ -974,29 +974,29 @@ class Observer:
             "elapsed_seconds": round(elapsed, 4) if should_poll else None,
         }
 
-    def _observe_store_app_close(self, close: Optional[Dict[str, Any]], timeout_s: float = 5.0) -> Dict[str, Any]:
+    def _observe_app_close(self, close: Optional[Dict[str, Any]], timeout_s: float = 5.0) -> Dict[str, Any]:
         """
-        Which windows of a Store app are left after a close request: ``open`` on the screen, and ``hidden`` ones that
-        still show the app, such as a window on another virtual desktop. Hidden alone is not closed: the user may have
-        switched desktop while the app asks about unsaved work.
+        Which windows of an app are left after a close request: ``open`` on the screen, and ``hidden`` ones that were
+        asked or are a Store app's frame. Hidden alone is not closed: the app may have gone to the tray, or the user
+        may have switched desktop while the app asks about unsaved work. Other hidden windows are the app's helpers.
         """
         seen: Dict[str, Any] = {"telemetry_available": False, "open": [], "hidden": []}
         if not close or self.window_resolver is None:
             return seen
-        process, asked = close["process"].lower(), close["windows"]
+        asked = close["windows"]
         deadline = time.monotonic() + timeout_s
         while True:
             try:
                 windows = self.window_resolver.enumerate_windows()
-                names = {w.hwnd: (self.window_resolver.get_process_name(w) or STORE_FRAME_HOST).lower()
-                         for w in windows if is_store_frame(w)}
+                names = {w.hwnd: self.window_resolver.get_process_name(w) or "" for w in windows}
             except Exception as exc:
                 return dict(seen, telemetry_available=False, error=f"{type(exc).__name__}: {exc}")
             if not windows:  # a desktop always has windows, so this is a failed read, not an empty desktop
                 return dict(seen, telemetry_available=False, error="No window could be read.")
             # A window that was asked still counts while it is on the screen and its app cannot be identified.
-            left = [w for w in windows if w.hwnd in names and (names[w.hwnd] == process or (
-                w.is_visible and w.hwnd in asked and names[w.hwnd] == STORE_FRAME_HOST))]
+            left = [w for w in windows if (
+                shows_app(w, names[w.hwnd], close["process"]) and (w.is_visible or w.hwnd in asked or is_store_frame(w))
+            ) or (w.hwnd in asked and w.is_visible and names[w.hwnd].lower() in ("", STORE_FRAME_HOST))]
             seen = {"telemetry_available": True, "open": [w.hwnd for w in left if w.is_visible],
                     "hidden": [w.hwnd for w in left if not w.is_visible]}
             if not (seen["open"] or seen["hidden"]) or time.monotonic() >= deadline:
@@ -1099,10 +1099,10 @@ class Observer:
             file_change_outcome = self._observe_file_change(expected_state.file_change)
             telemetry_available = telemetry_available and file_change_outcome["telemetry_available"]
 
-        store_app_close_outcome = None
-        if action_kind == "store_app_close":
-            store_app_close_outcome = self._observe_store_app_close(expected_state.store_app_close)
-            telemetry_available = telemetry_available and store_app_close_outcome["telemetry_available"]
+        app_close_outcome = None
+        if action_kind == "app_close":
+            app_close_outcome = self._observe_app_close(expected_state.app_close)
+            telemetry_available = telemetry_available and app_close_outcome["telemetry_available"]
 
         app_launch_outcome = None
         if (
@@ -1125,6 +1125,6 @@ class Observer:
             'web_outcome': web_outcome,
             'app_launch_outcome': app_launch_outcome,
             'file_change': file_change_outcome,
-            'store_app_close': store_app_close_outcome,
+            'app_close': app_close_outcome,
             'timestamp': time.time()
         }

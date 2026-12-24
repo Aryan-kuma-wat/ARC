@@ -67,6 +67,22 @@ def is_store_frame(window: Any) -> bool:
     return getattr(window, "class_name", None) == STORE_FRAME_CLASS
 
 
+EXPLORER = "explorer.exe"
+_EXPLORER_FOLDER_CLASSES = frozenset({"CabinetWClass", "ExploreWClass"})
+
+
+def shows_app(window: Any, window_process: Optional[str], process: str) -> bool:
+    """
+    True if ``window`` is one of the windows of the app whose program is ``process``. ``window_process`` is what
+    get_process_name says about the window; for a Store app's frame that is the app inside it.
+    """
+    if not window_process or window_process.lower() != process.lower():
+        return False
+    if process.lower() == EXPLORER:  # the taskbar and the desktop belong to the same process
+        return window.class_name in _EXPLORER_FOLDER_CLASSES
+    return window.class_name != STORE_CORE_CLASS  # the inner part of a Store app, which its frame stands for
+
+
 def require_window_resolver(
     resolver: Optional[IWindowResolver], component_name: str = "Component"
 ) -> IWindowResolver:

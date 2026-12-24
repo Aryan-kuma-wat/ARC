@@ -88,6 +88,7 @@ def _make_window(hwnd: int = 1001, pid: int = 2001, title: str = "Untitled - Not
         y=100,
         width=800,
         height=600,
+        process_name=f"{title.split()[-1].lower()}.exe",
     )
 
 
@@ -798,7 +799,7 @@ class TestDirectEntryPointCounterAudit(BaseM5D28TestCase):
 
     def test_16_zero_side_effects_across_all_denied_direct_and_forged_paths(self):
         """All unauthorized, direct, forged, replayed, invalid-meta & frozen calls yield 0 side effects."""
-        closer = AppCloser()
+        closer = AppCloser(window_resolver=self.mock_resolver)
         mock_win32 = MagicMock()
         mock_pyauto = MagicMock()
         user32, kernel32 = _make_native_mocks()
@@ -812,7 +813,7 @@ class TestDirectEntryPointCounterAudit(BaseM5D28TestCase):
                 # Direct calls without grant
                 self.assertFalse(AppCloseAction("notepad", app_closer=closer).execute()[0])
                 self.assertFalse(closer.close_app("notepad")[0])
-                self.assertFalse(closer._close_app_window_safe("notepad")[0])
+                self.assertFalse(closer._close_windows("notepad", "notepad.exe")[0])
                 self.assertFalse(closer._close_app_taskkill("notepad")[0])
                 self.assertFalse(WindowCloseAction("Untitled - Notepad", match_mode="title", window_resolver=native_res).execute()[0])
                 self.assertFalse(WindowCloseAction("Notepad", window_resolver=self.mock_resolver).execute()[0])
