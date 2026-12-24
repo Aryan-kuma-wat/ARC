@@ -31,8 +31,8 @@ WizardStyle=modern
 Name: hotkey; Description: "Open ARC with Ctrl+Alt+K"
 
 [InstallDelete]
-; An update must not leave a module of the old version behind.
-Type: filesandordirs; Name: "{app}\_internal"
+; An update must not leave a module of the old version behind. Only next to an ARC.exe: /DIR= can name any folder.
+Type: filesandordirs; Name: "{app}\_internal"; Check: FileExists(ExpandConstant('{app}\ARC.exe'))
 
 [Files]
 Source: "..\dist\ARC\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion

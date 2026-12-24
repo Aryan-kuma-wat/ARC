@@ -7,14 +7,14 @@ The installed program is `arc.py` and its modules, packed with PyInstaller. It a
 | | |
 |---|---|
 | Program | `%LOCALAPPDATA%\Programs\ARC` |
-| Settings (approved folders, saved sites, window controls) | `%LOCALAPPDATA%\ARC` |
+| Settings (approved folders, saved sites, window controls), and the history and routines in `history.db` | `%LOCALAPPDATA%\ARC` |
 | Shortcut | "ARC" in the Start menu, with **Ctrl+Alt+K** unless you clear that box |
 
 The shortcut replaces the one that `ARC-Hotkey.ps1` makes. Run that script again to go back to it.
 
 **Update:** run the new installer. Close ARC first, because the installer stops if ARC is open.
 
-**Uninstall:** Windows Settings > Apps > ARC. Your settings stay, so a later install starts with the same approved folders. Delete `%LOCALAPPDATA%\ARC` to remove them too.
+**Uninstall:** Windows Settings > Apps > ARC. Your settings, history and routines stay, so a later install starts with the same approved folders. Delete `%LOCALAPPDATA%\ARC` to remove all of them. To delete only the history, type `history clear` in ARC first.
 
 ## Not signed yet
 
@@ -35,7 +35,7 @@ Windows stores that variable as plain text in your account, so any program you r
 Needs 64-bit Windows, Python 3.12 and Inno Setup 6.7.1. In the ARC folder, in a new virtual environment:
 
 ```powershell
-pip install -r installer\requirements.txt
+pip install --require-hashes -r installer\requirements.txt
 python -m PyInstaller --noconfirm ARC.spec
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\ARC.iss
 ```

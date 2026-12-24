@@ -6,6 +6,7 @@ DISPOSABLE CI RUNNER ONLY, like the rest of tests_live/. Needs the built install
 builds it with a marker in GEMINI_API_KEY and in a .env file (ARC_KEY_MARKER), to prove that neither is packed.
 """
 
+import ast
 import marshal
 import os
 import re
@@ -74,6 +75,19 @@ def packed():
     return {name: modules.extract(name) for name in modules.toc}, marshal.loads(exe.extract("arc"))
 
 
+def needed_modules():
+    """Every ARC module that arc.py imports, directly or through another one, also inside a function."""
+    found, todo = set(), ["arc"]
+    while todo:
+        for node in ast.walk(ast.parse((ROOT / f"{todo.pop()}.py").read_bytes())):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                [node.module] if isinstance(node, ast.ImportFrom) else []
+            new = {n for n in names if n and (ROOT / f"{n}.py").is_file()} - found
+            found |= new
+            todo += new
+    return found
+
+
 @unittest.skipUnless(LIVE_ENABLED and INSTALLER, "needs Windows, ARC_LIVE_DESKTOP_TESTS=1 and ARC_INSTALLER")
 class TestInstaller(unittest.TestCase):
     @classmethod
@@ -105,9 +119,8 @@ class TestInstaller(unittest.TestCase):
         modules, main = packed()
         self.assertTrue(same_code(main, compile((ROOT / "arc.py").read_bytes(), "arc.py", "exec", dont_inherit=True)))
         ours = {p.stem for p in ROOT.glob("*.py")} & set(modules)
-        for needed in ("permission", "execution_engine", "actions", "executor", "app_closer", "close_authorization",
-                       "file_access", "file_actions", "windows_resolver", "gemini_reasoner", "plan_validator"):
-            self.assertIn(needed, ours)
+        self.assertIn("permission", needed_modules())
+        self.assertEqual(needed_modules() - ours, set(), "ARC modules missing from the program")
         for name in sorted(ours):
             with self.subTest(module=name):
                 source = compile((ROOT / f"{name}.py").read_bytes(), name, "exec", dont_inherit=True)
@@ -122,10 +135,10 @@ class TestInstaller(unittest.TestCase):
     def test_no_api_key_is_packed(self):
         marker = os.environ["ARC_KEY_MARKER"].encode()
         modules, main = packed()
+        # The setup file and the modules in ARC.exe are compressed, so search what comes out of them instead.
         inside = {name: marshal.dumps(code) for name, code in modules.items() if code is not None}
         inside["arc"] = marshal.dumps(main)
         inside.update({str(p): p.read_bytes() for p in APP.rglob("*") if p.is_file()})
-        inside["installer"] = Path(INSTALLER).read_bytes()
         for name, data in inside.items():
             self.assertNotIn(marker, data, name)
             self.assertIsNone(re.search(rb"AIza[0-9A-Za-z_\-]{35}", data), name)
@@ -133,7 +146,8 @@ class TestInstaller(unittest.TestCase):
 
     def test_same_answers_as_arc_py(self):
         before = _notepad_pids()
-        for args in (["help"], ["folders"], ["sites"], ["windows"], ["open", "notepad"], ["--trace", "delete", "x.txt"],
+        for args in (["help"], ["folders"], ["sites"], ["windows"], ["history"], ["routines"],
+                     ["open", "notepad"], ["--trace", "delete", "x.txt"],
                      ["--live", "--trace", "please", "get", "my", "stuff", "ready"]):
             with self.subTest(args=args):
                 built = run([str(APP / "ARC.exe")], *args)
@@ -161,6 +175,8 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(len(arc.command(goal, answer="y").plans), 1)
             self.assertTrue(folder.is_dir())
 
+            # The history is a SQLite file, so this also shows that SQLite works in the installed program.
+            self.assertIn("The history is on.", arc.command("history on").report)
             before = _notepad_pids()
             self.addCleanup(lambda: [subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
                                      for pid in _notepad_pids() - before])
@@ -168,6 +184,8 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(opened.plans, [])
             self.assertIn('Open app: "notepad"', opened.report)
             self.assertTrue(_wait_until(lambda: _notepad_pids() - before, 15))
+            self.assertIn("open notepad: done", arc.command("history").report)
+            self.assertIn("The history is off.", arc.command("history off").report)
 
     def test_an_open_arc_is_never_replaced_or_removed(self):
         with ArcTerminal(program=str(APP / "ARC.exe")) as arc:
