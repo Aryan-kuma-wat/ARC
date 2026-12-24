@@ -12,6 +12,7 @@ from activity_report import ApprovalMemory, plain_line, what_i_did
 from arc_engine import ArcEngine
 from execution_memory import KEEP_DAYS, ExecutionMemory, MemoryStoreError, make_record
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
+from recovery import steps_left
 from saved_sites import SavedSiteError, SavedSites, normal_name
 from permission import ApprovalDecision, ConsoleApprover, PermissionRequest, PlanStep, show_text
 from trace_report import render_traces, traces_to_export
@@ -44,6 +45,7 @@ One well-known app, Store app or website that you name exactly opens at once. Fo
 exact plan first, and nothing runs unless you answer y.
 
 Other commands:
+  continue     do the steps that are left after a command stopped partway
   trace        technical details of the last command ('trace json' to export them)
   folders      the folders ARC may change files in
   sites        the website names you saved
@@ -298,6 +300,13 @@ def routine_named(command, history):
         return None
 
 
+def offer_to_continue(left):
+    """The line that says what "continue" would do."""
+    steps = "1 step is" if left.count == 1 else f"{left.count} steps are"
+    skipped = f" Step {left.stopped_at} may have done something, so it is not included: check it first." if left.left_out else ""
+    return f"\n{steps} left: {plain_line(left.command)}.{skipped}\nType 'continue' to see the plan. ARC asks before it runs."
+
+
 HISTORY_HELP = (
     f"With the history on, ARC keeps each command that did something, its steps and how they ended, for {KEEP_DAYS} days.\n"
     "That includes file names, window titles and what you searched for. Of a web address it keeps only the site.\n"
@@ -433,11 +442,24 @@ def main():
             reply = handle_routines_command(command, history, engine)
         return handle_sites_command(command, engine) if reply is None else reply
 
-    def run(command):
-        routine = routine_named(command, history)
-        memory.always_ask = routine is not None  # the user typed a name, not what it opens
-        report, traces = run_command(engine, memory, routine or command, history)
-        return explain_windows_off(report, traces, window_setting), traces
+    left = None  # what "continue" means: only ever about the command before it
+
+    def run(command, can_continue=False):
+        nonlocal left
+        before, left = left, None
+        if can_continue and command.lower() == "continue":
+            if before is None:
+                return "There is nothing to continue.", []
+            behind = before.command
+        else:
+            behind = routine_named(command, history)
+        memory.always_ask = behind is not None  # the user did not type what it opens
+        report, traces = run_command(engine, memory, behind or command, history)
+        try:
+            left = steps_left(traces, engine.intent_parser) if can_continue else None
+        except Exception:  # only an offer is lost, and the report must still reach the user
+            left = None
+        return explain_windows_off(report, traces, window_setting) + (offer_to_continue(left) if left else ""), traces
 
     # One command given as arguments. It still asks for approval, so without a terminal nothing runs (M10).
     if cmd_args:
@@ -498,7 +520,7 @@ def main():
 
             # Process command
             # Audit J3: run_command returns the traces even if the command raised, so 'trace' is never stale.
-            report, last_traces = run(command)
+            report, last_traces = run(command, can_continue=True)
             print(report)
             print()
             
