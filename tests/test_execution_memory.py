@@ -396,7 +396,7 @@ class TestThroughArc(StoreCase):
                 mock.patch("arc.ExecutionMemory", lambda: self.store), \
                 mock.patch("builtins.input", lambda _prompt: next(typed)):
             arc.main()
-        self.assertEqual([c.args[0] for c in process.call_args_list], ["exit"])
+        process.assert_not_called()
         self.assertIn("The history is on. Newest last:", sys.stdout.getvalue())
         self.assertFalse(self.store.on)
 

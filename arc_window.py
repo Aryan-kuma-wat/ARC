@@ -113,14 +113,12 @@ class Worker(threading.Thread):
         while True:
             self._post("ready", None)
             command = self._commands.get()
-            if command is None:
+            if command is None or command.lower() in _EXIT_COMMANDS:
                 break
             try:
                 self._post("say", session.answer(command))
             except Exception as exc:
                 self._post("say", f"Error: {plain_line(exc)}")
-            if command.lower() in _EXIT_COMMANDS:
-                break
         self._post("ended", None)
 
 

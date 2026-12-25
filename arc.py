@@ -22,6 +22,7 @@ from window_setting import WindowSetting, WindowSettingError
 
 TRACE_COMMANDS = ("trace", "trace json")
 EXIT_COMMANDS = ("exit", "quit", "close")
+GOODBYE = "Shutting down. Goodbye."
 
 LIVE_DISCLOSURE = (
     "[Online / Live Reasoning Mode]\n"
@@ -458,6 +459,8 @@ class Session:
         if _is_help(command):
             return HELP
         was_on = self.window_setting.on
+        for setting in (self.folders, self.saved_sites, self.window_setting):
+            setting.refresh()  # another ARC window may have changed it
         reply = handle_windows_command(command, self.window_setting, self.approver)
         if self.window_setting.on != was_on:
             self._build_engine()
@@ -576,13 +579,13 @@ def main():
             if not command:
                 continue
 
+            if command.lower() in EXIT_COMMANDS:  # before the engine, which reads "close" as closing something
+                print(GOODBYE)
+                break
+
             print(session.answer(command))
             print()
 
-            # Check for exit
-            if command.lower() in EXIT_COMMANDS:
-                break
-                
         except (KeyboardInterrupt, EOFError):
             print("\n\nExiting ARC...")
             break

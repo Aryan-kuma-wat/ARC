@@ -165,15 +165,49 @@ class TestGeminiReasonerGate3Integration(unittest.TestCase):
         self.assertEqual(payload_vscode["verified_context"], {})
 
     def test_13_context_included_when_relevant_file_reference(self):
-        """Commands referencing a file transmit only the verified file path, excluding browser/website."""
+        """Commands referencing a file transmit only the name of the verified file, excluding browser/website."""
         ctx = self.sample_context
         req = ReasoningRequest(raw_command="open the file I mentioned earlier", context=ctx)
         payload = build_reasoning_prompt(req, self.registry.get_capability_descriptors())
 
         v_ctx = payload["verified_context"]
-        self.assertEqual(v_ctx, {"last_referenced_file": "C:\\docs\\notes.txt"})
+        self.assertEqual(v_ctx, {"last_referenced_file": "notes.txt"})
         self.assertNotIn("last_referenced_website", v_ctx)
         self.assertNotIn("last_opened_browser", v_ctx)
+
+    def test_13b_folders_pages_and_tokens_are_never_sent(self):
+        ctx = Context(active_app="notepad", last_opened_app="chrome", last_opened_browser="chrome",
+                      last_referenced_file="C:\\Users\\jane doe\\Divorce\\salary 2026.xlsx",
+                      last_referenced_website="https://jane:pw@example.com/reset/T0KEN?token=SECRET#x")
+        file, site = {"last_referenced_file": "salary 2026.xlsx"}, {"last_referenced_website": "https://example.com"}
+        apps = {"active_app": "notepad", "last_opened_app": "chrome"}
+        browser = {"last_opened_browser": "chrome"}
+        for command, expected in (("close it", {**apps, **browser}), ("minimize that", {**apps, **browser}),
+                                  ("do that again", {**file, **site, **apps, **browser}),
+                                  ("open the file again", file), ("open that site again", site),
+                                  ("prepare my setup", {}), ("organize the workspace", {})):
+            with self.subTest(command=command):
+                self.assertEqual(extract_verified_context(ctx, command), expected)
+        for address, sent in (("example.com/reset/T0KEN", "example.com"), ("example.com?t=1", "example.com"),
+                              ("https://a:b@c@h.com:81/x", "https://h.com:81"), ("a:b@h.com", "h.com")):
+            with self.subTest(address=address):
+                self.assertEqual(extract_verified_context(Context(last_referenced_website=address), "open that site"),
+                                 {"last_referenced_website": sent})
+
+    def test_13c_the_full_target_is_put_back_on_this_computer(self):
+        path, address = "C:\\docs\\notes.txt", "https://example.com/a?b=1"
+        ctx = Context(last_referenced_file=path, last_referenced_website=address)
+        for command, goal, key, answer, expected in (
+            ("open the file again", "OPEN_FILE", "path_ref", "notes.txt", path),
+            ("open that site again", "OPEN_WEBSITE", "website", "https://example.com", address),
+            ("open the file again", "OPEN_FILE", "path_ref", "other.txt", "other.txt"),
+            ("open that notes.txt again", "OPEN_FILE", "path_ref", "notes.txt", "notes.txt"),  # the user's own words
+        ):
+            with self.subTest(command=command, answer=answer):
+                transport = MockTransport(default_response=json.dumps(
+                    {"status": "PROPOSED", "intents": [{"goal": goal, "entities": {key: answer}}]}))
+                proposal = GeminiReasoner(transport=transport).propose(ReasoningRequest(command, ctx))
+                self.assertEqual(proposal.proposed_intents[0].entities[key], expected)
 
     def test_14_context_included_when_relevant_website_reference(self):
         """Commands referencing a website transmit only the verified URL, excluding files/browsers."""

@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ import arc
 import file_access
 import file_actions
 from action_registry import ActionRegistry
+from actions import FileOpenAction
 from arc_engine import ArcEngine
 from execution_engine import ExecutionEngine
 from file_access import ApprovedFolders, FileAccessError
@@ -381,7 +383,7 @@ class TestNothingIsReplaced(FileTestCase):
             self.assert_refused("copy report.docx from Downloads to Documents", "free space")
 
     def test_modules_contain_no_call_that_deletes_or_replaces(self):
-        """Only the settings file is replaced, in ApprovedFolders._save."""
+        """Only settings files are replaced, in write_settings, which the file actions never use."""
         banned = {"remove", "unlink", "rmdir", "rmtree", "removedirs", "replace", "move", "truncate", "DeleteFileW",
                   "write_text", "write_bytes"}
         root = Path(file_access.__file__).parent
@@ -391,7 +393,8 @@ class TestNothingIsReplaced(FileTestCase):
                              if isinstance(n, ast.FunctionDef)):
                 found += [(function.name, n.attr) for n in ast.walk(function)
                           if isinstance(n, ast.Attribute) and n.attr in banned]
-        self.assertEqual(found, [("_save", "replace")])
+        self.assertEqual(found, [("write_settings", "replace")])
+        self.assertNotIn("write_settings", (root / "file_actions.py").read_text(encoding="utf-8"))
 
 
 class TestSwapsAfterTheCheck(FileTestCase):
@@ -712,6 +715,40 @@ class TestEverydayPhrasings(FileTestCase):
                 self.assert_refused(text, "not clear what to do with 'Downloads'")
 
 
+class TestStepsThatDependOnEachOther(FileTestCase):
+    """Each step is checked against the disk before the chain, so an earlier step must not change what a later one finds."""
+
+    def test_refused_before_the_first_step_and_without_a_question(self):
+        for chain, why in (
+            ("move report.docx from Downloads to Documents then rename report.docx to final.docx", "step 1 moves"),
+            ("copy report.docx from Downloads to Documents then copy report.docx from Downloads to Documents",
+             "already uses"),
+            ("rename notes.txt to report.docx then copy report.docx from Downloads to Documents", "already uses"),
+            ("create a folder called A in Documents then create a folder called A in Documents", "already uses"),
+            ("copy report.docx from Downloads to Documents then move report.docx to Documents/Reports", "could also mean"),
+            ("rename the folder Reports in Documents to Old then copy report.docx from Downloads to Documents/Reports",
+             "step 1 moves"),
+        ):
+            with self.subTest(chain):
+                self.setUp()
+                self.assert_refused(chain, "Nothing was run", why)
+
+    def test_a_file_that_is_moved_away_is_not_opened_afterwards(self):
+        move, opening = FileMoveAction(str(self.report), str(self.docs), self.folders()), FileOpenAction(str(self.report))
+        self.assertEqual(move.validate()[0], True)
+        opening.resolved_path = str(self.report)
+        file_actions.check_steps_fit_together([(1, opening), (2, move)])
+        with self.assertRaisesRegex(FileAccessError, "step 2 uses .* step 1 moves"):
+            file_actions.check_steps_fit_together([(1, move), (2, opening)])
+
+    def test_steps_that_do_not_clash_still_run(self):
+        chain = ("copy report.docx from Downloads to Documents then rename notes.txt to old.txt "
+                 "then create a folder called A in Documents")
+        result = self.run_command(chain)
+        self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+        self.assertEqual(sorted(os.listdir(self.docs)), ["A", "Reports", "old.txt", "report.docx"])
+
+
 class TestApprovedFolderList(FileTestCase):
     def setUp(self):
         super().setUp()
@@ -728,7 +765,52 @@ class TestApprovedFolderList(FileTestCase):
         approved.remove(str(self.docs))
         again = self.load()
         self.assertEqual((again.folders, again.is_set_up, again.load_error), ((str(self.down),), True, None))
-        self.assertEqual(os.listdir(self.store.parent), [self.store.name])
+        self.assertEqual(sorted(os.listdir(self.store.parent)), [self.store.name, "settings.lock"])
+
+    def test_two_windows_never_undo_each_others_changes(self):
+        first, second = self.load(), self.load()
+        first.add(str(self.docs))
+        second.add(str(self.down))
+        self.assertEqual(self.load().folders, (str(self.docs), str(self.down)))
+        first.remove(str(self.docs))
+        second.add(str(self.outside))
+        self.assertEqual(self.load().folders, (str(self.down), str(self.outside)), "Documents must not come back")
+        first.save()  # what a "no" to the question at the first start does
+        self.assertEqual(self.load().folders, (str(self.down), str(self.outside)))
+
+    def test_many_changes_at_once_are_all_kept(self):
+        folders = [self.base / f"many{n}" for n in range(12)]
+        for folder in folders:
+            folder.mkdir()
+        problems = []
+
+        def add(folder):
+            try:
+                self.load().add(str(folder))
+            except Exception as exc:
+                problems.append(exc)
+        threads = [threading.Thread(target=add, args=(folder,)) for folder in folders]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        self.assertEqual(problems, [])
+        self.assertEqual(set(self.load().folders), {str(f) for f in folders})
+
+    def test_a_folder_removed_in_another_window_stops_an_open_plan(self):
+        mine = self.load()
+        mine.add(str(self.docs))
+        mine.add(str(self.down))
+        command = "copy report.docx from Downloads to Documents"
+        self.user.while_reading = lambda: self.load().remove(str(self.docs))
+        result = self.run_command(command, approved=mine)
+        self.assertIn("no longer an approved folder", result.message)
+        self.assertEqual((result.status, len(self.user.shown)), (ExecutionStatus.FAILED, 1))
+        self.user = User(while_reading=lambda: self.store.write_text("{"))
+        mine = self.load()
+        mine.add(str(self.docs))
+        self.assertIn("could not be used", self.run_command(command, approved=mine).message)
+        self.assertEqual(sorted(os.listdir(self.docs)), ["Reports", "notes.txt"])
 
     def test_folders_that_cannot_be_approved(self):
         (self.guarded / "inside").mkdir()

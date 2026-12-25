@@ -9,13 +9,13 @@ A saved site gives no extra permission. Opening it goes through the same checks 
 address, and the prompt shows the real address, not only the name. Every entry is checked again when it is loaded.
 """
 
+import contextlib
 import json
 import os
 import re
-import tempfile
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
-from file_access import settings_dir
+from file_access import settings_dir, settings_lock, write_settings
 
 MAX_SITES = 200
 
@@ -67,17 +67,24 @@ class SavedSites:
     def load(cls, store_path: Optional[str] = None) -> "SavedSites":
         """Read the list. A damaged file means no saved sites, and it is reported and not overwritten."""
         sites = cls(store_path or os.path.join(settings_dir(), "saved_sites.json"))
-        if not os.path.lexists(sites.store_path):
-            return sites
+        sites.refresh()
+        return sites
+
+    def refresh(self) -> None:
+        """Read the saved list again, because another ARC window may have changed it (see ApprovedFolders.refresh)."""
+        if self.store_path is None:
+            return
+        self._sites, self.load_error = {}, None
+        if not os.path.lexists(self.store_path):
+            return
         try:
-            with open(sites.store_path, encoding="utf-8") as fh:
+            with open(self.store_path, encoding="utf-8") as fh:
                 saved = json.load(fh)["saved_sites"]
             if not isinstance(saved, dict) or len(saved) > MAX_SITES:
                 raise ValueError("the list has the wrong format")
-            sites._sites = {check_entry(name, address): address for name, address in saved.items()}
+            self._sites = {check_entry(name, address): address for name, address in saved.items()}
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
-            sites.load_error = f"No saved site can be used, because {sites.store_path} could not be read: {exc}"
-        return sites
+            self.load_error = f"No saved site can be used, because {self.store_path} could not be read: {exc}"
 
     @property
     def sites(self) -> Dict[str, str]:
@@ -88,33 +95,37 @@ class SavedSites:
 
     def add(self, name: str, address: str) -> str:
         clean = check_entry(name, address)
-        if clean in self._sites:
-            raise SavedSiteError(f"'{clean}' is already saved. Remove it first.")
-        if len(self._sites) >= MAX_SITES:
-            raise SavedSiteError(f"the list is full ({MAX_SITES} sites).")
-        self._save({**self._sites, clean: address})
+        with self._changing():
+            if clean in self._sites:
+                raise SavedSiteError(f"'{clean}' is already saved. Remove it first.")
+            if len(self._sites) >= MAX_SITES:
+                raise SavedSiteError(f"the list is full ({MAX_SITES} sites).")
+            self._save({**self._sites, clean: address})
         return clean
 
     def remove(self, name: str) -> str:
         clean = normal_name(name)
-        if clean not in self._sites:
-            raise SavedSiteError(f"'{clean}' is not a saved site.")
-        self._save({n: a for n, a in self._sites.items() if n != clean})
+        with self._changing():
+            if clean not in self._sites:
+                raise SavedSiteError(f"'{clean}' is not a saved site.")
+            self._save({n: a for n, a in self._sites.items() if n != clean})
         return clean
 
-    def _save(self, sites: Dict[str, str]) -> None:
-        """Write the list, then use it: a list that could not be saved is not used either."""
+    @contextlib.contextmanager
+    def _changing(self) -> Iterator[None]:
+        """Each change starts from the saved list, so that it does not undo what another ARC window saved."""
         if self.store_path is None:
             raise SavedSiteError("this list of sites is not saved anywhere, so it cannot be changed.")
-        if self.load_error:
-            raise SavedSiteError(f"{self.load_error}. Repair or delete that file first.")
-        parent = os.path.dirname(self.store_path)
         try:
-            os.makedirs(parent, exist_ok=True)
-            fd, temporary = tempfile.mkstemp(prefix="saved_sites.", suffix=".tmp", dir=parent)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({"saved_sites": sites}, fh, indent=2)
-            os.replace(temporary, self.store_path)  # ARC's own settings file, never a user file
+            with settings_lock(self.store_path):
+                self.refresh()
+                if self.load_error:
+                    raise SavedSiteError(f"{self.load_error}. Repair or delete that file first.")
+                yield
         except OSError as exc:
             raise SavedSiteError(f"the list of sites could not be saved ({exc}).") from exc
+
+    def _save(self, sites: Dict[str, str]) -> None:
+        """Write the list, then use it: a list that could not be saved is not used either. Only within _changing."""
+        write_settings(self.store_path, {"saved_sites": sites})
         self._sites = sites

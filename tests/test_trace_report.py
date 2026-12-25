@@ -311,7 +311,7 @@ class TestCliTraceCommand(unittest.TestCase):
              patch("sys.argv", ["arc.py"]):
             arc.main()
         sent = [c.args[0] for c in engine.process_command.call_args_list]
-        self.assertEqual(sent, ["open notepad", "open calc", "exit"])
+        self.assertEqual(sent, ["open notepad", "open calc"])
         out = "\n".join(printed)
         self.assertIn(NO_TRACE_MESSAGE, out)
         text_report = next(p for p in printed if p.startswith("Trace "))

@@ -369,7 +369,7 @@ class TestM6313ExecutionAtomicityAndIdentityAuthenticity(unittest.TestCase):
              patch("sys.stdout", new_callable=StringIO) as out_io, \
              patch("app_closer.AppCloser.close_app") as mock_close:
             arc.main()
-            self.assertIn("missing close target", out_io.getvalue().lower())
+            self.assertTrue(out_io.getvalue().endswith("Shutting down. Goodbye.\n"))
             mock_close.assert_not_called()
 
     # ------------------------------------------------------------------

@@ -130,8 +130,10 @@ class TestWorker(unittest.TestCase):
         self.assertEqual(said, ["Error: bad\\u202evalue", "report of next"])
 
     def test_exit_ends_it(self):
-        posted = self.run_worker(FakeSession, "Exit", "never")
-        self.assertEqual(posted[-2:], [("say", "report of Exit"), ("ended", None)])
+        for word in ("Exit", "close", "quit"):
+            with self.subTest(word=word):
+                posted = self.run_worker(FakeSession, word, "never")
+                self.assertEqual(posted[-2:], [("ready", None), ("ended", None)], "the session must not get it")
 
     def test_a_failed_start_is_said(self):
         def broken(_approver):

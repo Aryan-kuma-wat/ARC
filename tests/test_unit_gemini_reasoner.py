@@ -333,11 +333,11 @@ class TestUnitGeminiReasoner(unittest.TestCase):
         reasoner = GeminiReasoner(transport=transport, action_registry=self.registry)
 
         ctx = Context(active_app="notepad")
-        reasoner.propose(ReasoningRequest(raw_command="organize my workspace", context=ctx))
+        reasoner.propose(ReasoningRequest(raw_command="organize that window", context=ctx))
 
         self.assertEqual(len(transport.recorded_payloads), 1)
         sent_payload = transport.recorded_payloads[0]
-        self.assertEqual(sent_payload["user_goal"], "organize my workspace")
+        self.assertEqual(sent_payload["user_goal"], "organize that window")
         self.assertEqual(sent_payload["verified_context"], {"active_app": "notepad"})
         self.assertEqual(len(sent_payload["supported_capabilities"]), 13)
 
