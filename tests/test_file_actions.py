@@ -15,6 +15,8 @@ import io
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -795,6 +797,28 @@ class TestApprovedFolderList(FileTestCase):
         for thread in threads:
             thread.join(30)
         self.assertEqual(problems, [])
+        self.assertEqual(set(self.load().folders), {str(f) for f in folders})
+
+    def test_changes_by_several_programs_at_once_are_all_kept(self):
+        """The terminal and the window are separate programs, so the lock must work between programs too."""
+        script = ("import sys\nfrom file_access import ApprovedFolders\nprint('ready', flush=True)\nsys.stdin.readline()\n"
+                  "for folder in sys.argv[2:]:\n    ApprovedFolders.load(sys.argv[1], protected=[]).add(folder)\n")
+        folders = [self.base / f"many{n}" for n in range(16)]
+        for folder in folders:
+            folder.mkdir()
+        programs = [subprocess.Popen([sys.executable, "-c", script, str(self.store), *map(str, folders[n::4])],
+                                     cwd=Path(file_access.__file__).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, text=True) for n in range(4)]
+        for program in programs:
+            self.addCleanup(program.kill)
+        for program in programs:
+            self.assertEqual(program.stdout.readline().strip(), "ready")
+        for program in programs:
+            program.stdin.write("go\n")
+            program.stdin.flush()
+        for program in programs:
+            _out, problem = program.communicate(timeout=60)
+            self.assertEqual((program.returncode, problem), (0, ""))
         self.assertEqual(set(self.load().folders), {str(f) for f in folders})
 
     def test_a_folder_removed_in_another_window_stops_an_open_plan(self):

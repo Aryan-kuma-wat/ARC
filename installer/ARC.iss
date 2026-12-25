@@ -1,6 +1,7 @@
 ; Inno Setup script for ARC. Build dist\ARC with PyInstaller first. See docs\INSTALLER.md.
 ; Installs for the current user only, so it never asks for administrator rights.
 
+; The same as VERSION in arc.py.
 #define AppVersion "0.9.0"
 
 [Setup]
