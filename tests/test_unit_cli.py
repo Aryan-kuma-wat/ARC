@@ -9,8 +9,10 @@ Verifies:
 6. Safety boundary preservation (CLI never bypasses validation or reasoning).
 """
 
+import re
 import sys
 import unittest
+from pathlib import Path
 from unittest.mock import patch, MagicMock
 from io import StringIO
 
@@ -55,6 +57,16 @@ class TestArcCLI(unittest.TestCase):
             with patch("sys.stdout", new_callable=StringIO) as mock_stdout:
                 arc.main()
                 self.assertIn("Error: Engine failure", mock_stdout.getvalue())
+
+    @patch("arc_engine.ArcEngine.process_command")
+    def test_version_is_shown_and_is_the_installers(self, mock_process):
+        for typed in ("version", "--version", "Version"):
+            with patch.object(sys, "argv", ["arc.py", typed]), patch("sys.stdout", new_callable=StringIO) as mock_stdout:
+                arc.main()
+            self.assertEqual(mock_stdout.getvalue().strip(), f"ARC {arc.VERSION}")
+        mock_process.assert_not_called()
+        script = Path(arc.__file__).with_name("installer") / "ARC.iss"
+        self.assertEqual(re.findall('#define AppVersion "(.*)"', script.read_text(encoding="utf-8")), [arc.VERSION])
 
     def test_cli_interactive_exit_commands(self):
         """Interactive loop terminates cleanly on exit commands"""

@@ -40,7 +40,7 @@ python -m PyInstaller --noconfirm ARC.spec
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\ARC.iss
 ```
 
-The installer appears in `dist\`, which git ignores. The version number is at the top of `installer\ARC.iss`.
+The installer appears in `dist\`, which git ignores. The version number is in `arc.py` and at the top of `installer\ARC.iss`, and a test checks that they match. Type `version` in ARC to see it.
 
 ## The window
 

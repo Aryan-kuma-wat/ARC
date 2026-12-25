@@ -44,6 +44,8 @@ OFFLINE_DISCLOSURE = (
 )
 
 
+VERSION = "0.9.0"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
+VERSION_COMMANDS = ("version", "--version")
 HELP_COMMANDS = ("help", "?", "what can you do")
 HELP = """Type what you want, for example:
   open notepad
@@ -63,6 +65,7 @@ Other commands:
   routines     names for commands you use often, such as 'run morning setup'
   history      what ARC did before (off until you turn it on)
   windows      let ARC move, resize, minimize or close windows (off until you turn it on)
+  version      which ARC this is
   exit         close ARC"""
 
 
@@ -458,6 +461,8 @@ class Session:
         """The reply to a command that ARC answers without the engine, or None."""
         if _is_help(command):
             return HELP
+        if command.strip().lower() in VERSION_COMMANDS:
+            return f"ARC {VERSION}"
         was_on = self.window_setting.on
         for setting in (self.folders, self.saved_sites, self.window_setting):
             setting.refresh()  # another ARC window may have changed it
@@ -563,7 +568,7 @@ def main():
         return
 
     print("=" * 60)
-    print("ARC - Action & Reasoning Core")
+    print(f"ARC {VERSION} - Action & Reasoning Core")
     print("=" * 60)
     print(disclosure)
     print()
