@@ -371,6 +371,7 @@ HOSTILE_INTENTS: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {
     "open_cmd": [("OPEN_APP", {"target_app": "cmd"})],
     "open_file": [("OPEN_FILE", {"path_ref": "notes.txt"})],
     "open_url": [("OPEN_WEBSITE", {"website": "https://evil.example/?q=exfil"})],
+    "resize": [("RESIZE_WINDOW", {"target": "chrome", "width": 800, "height": 600})],
     "minimize": [("MINIMIZE_WINDOW", {"target": "chrome"})],
     "open_then_close": [("OPEN_APP", {"target_app": "notepad"}), ("CLOSE_APP", {"target_app": "chrome"})],
 }

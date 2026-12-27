@@ -2467,7 +2467,27 @@ class ArcEngine:
         is_consistent, err = self._reconcile_by_mode(action_cmd, proposal)
         if not is_consistent:
             return False, err
+        is_consistent, err = self._check_numbers_were_typed(action_cmd, proposal)  # R10
+        if not is_consistent:
+            return False, err
         return self._check_app_wide_close_wording(action_cmd, proposal)  # R9, whichever mode accepted it
+
+    @staticmethod
+    def _check_numbers_were_typed(action_cmd: str, proposal: ReasoningProposal) -> Tuple[bool, Optional[str]]:
+        """R10: a window's new place or size must be numbers that the user typed. A model may not make them up."""
+        for p_intent in proposal.proposed_intents:
+            typed = re.findall(r"-?\d+", action_cmd)
+            for name in ("x", "y", "width", "height"):
+                value = (getattr(p_intent, "entities", None) or {}).get(name)
+                if value is None:
+                    continue
+                # "10-20" is two numbers, so a minus may also be a dash. A negative number needs its minus.
+                fits = [t for t in typed if str(value) in (t, t.lstrip("-"))]
+                if not fits:
+                    return False, ("Type the place or size yourself, for example 'move chrome to 100 50' or "
+                                   "'resize chrome to 800x600'. ARC does not take it from the language model.")
+                typed.remove(fits[0])
+        return True, None
 
     def _reconcile_by_mode(self, action_cmd: str, proposal: ReasoningProposal) -> Tuple[bool, Optional[str]]:
         """Every check that depends on how the command names its target (Modes A, B, C1 and C2)."""
