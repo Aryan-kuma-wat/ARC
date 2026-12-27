@@ -36,7 +36,7 @@ from models import (
     ExpectedWindowState, EphemeralForegroundIdentity, validate_foreground_identity_object,
     ExecutableIdentity, compute_executable_identity,
 )
-from window_resolver import IWindowResolver, WindowResolverError, require_window_resolver
+from window_resolver import IWindowResolver, WindowResolverError, is_starting_store_app, require_window_resolver
 
 _T_RES = TypeVar("_T_RES")
 from app_resolver import AppResolver
@@ -1400,6 +1400,10 @@ class CreateFilePrepareAction(Action):
 # Hidden windows that Windows itself adds to every app with a text field. They say nothing about the app.
 _HELPER_WINDOW_CLASSES = frozenset({"IME", "MSCTFIME UI"})
 
+# How long a window command waits for a Store app that is still starting: 50 looks, 0.1 seconds apart.
+STORE_APP_START_CHECKS = 50
+STORE_APP_START_INTERVAL = 0.1
+
 
 class BaseWindowAction(Action, ABC):
     """
@@ -1716,7 +1720,12 @@ class BaseWindowAction(Action, ABC):
             )
             return True, "Validation successful.", hwnd, target_info
 
-        success, msg, hwnd, _, _ = self._resolve_target(safe_target)
+        success, msg, hwnd, status, _ = self._resolve_target(safe_target)
+        for _ in range(STORE_APP_START_CHECKS):
+            if self.resolved_hwnd is not None or status != "WINDOW_NOT_FOUND" or not self._a_store_app_is_starting():
+                break
+            time.sleep(STORE_APP_START_INTERVAL)
+            success, msg, hwnd, status, _ = self._resolve_target(safe_target)
         if not success or hwnd is None:
             return False, msg, None, None
 
@@ -1817,6 +1826,15 @@ class BaseWindowAction(Action, ABC):
             }
 
         return True, "Revalidated target.", hwnd, target_info, None
+
+    def _a_store_app_is_starting(self) -> bool:
+        """A window is there whose app cannot be told yet, so it may be the one that was asked for."""
+        ok, windows, _, _ = self._safe_resolver_call("enumerate_windows", self.window_resolver.enumerate_windows)
+        return bool(ok) and any(is_starting_store_app(w) for w in windows or [])
+
+    def is_target_open(self) -> bool:
+        """At least one window fits the target now, or that cannot be told."""
+        return self._resolve_target(self._safe_target_value())[3] != "WINDOW_NOT_FOUND"
 
     def _resolve_target(self, target: str) -> Tuple[bool, str, Optional[int], Optional[str], List[int]]:
         """
@@ -2264,6 +2282,11 @@ class WindowRestoreAction(BaseWindowAction):
                 post_err.setdefault("hwnd", hwnd)
             return False, post_msg or "Resolver failure.", post_err or {"status": "RESOLVER_ERROR", "hwnd": hwnd, "target": target, "failure_stage": "unverified_observation"}
         final_ds = post_info.display_state.value if post_info else WindowDisplayState.NORMAL.value
+        # A minimized window may come back maximized, so the verifier accepts that. This one was maximized before.
+        if target_info.display_state == WindowDisplayState.MAXIMIZED and final_ds == WindowDisplayState.MAXIMIZED.value:
+            return False, "The window is still maximized.", {
+                "status": "ACTION_FAILED", "hwnd": hwnd, "display_state": final_ds, "target": target
+            }
 
         return True, f"Restored window HWND {hwnd}.", {
             "status": "SUCCESS", "hwnd": hwnd, "display_state": final_ds, "target": target
@@ -2531,6 +2554,11 @@ class WindowMoveAction(BaseWindowAction):
             return False, f"Cannot move hidden window (HWND {hwnd}).", {
                 "status": "WINDOW_HIDDEN", "hwnd": hwnd, "target": target
             }
+        # Not in validate(): an earlier step of the same chain may restore the window.
+        if target_info.display_state in (WindowDisplayState.MAXIMIZED, WindowDisplayState.MINIMIZED):
+            return False, f"The window is {target_info.display_state.value.lower()}. Restore it first, then move it.", {
+                "status": "WINDOW_NOT_RESTORED", "hwnd": hwnd, "target": target
+            }
 
         # Request window move through resolver abstraction
         ok_mv, moved, mv_msg, mv_err = self._safe_resolver_call(
@@ -2679,6 +2707,11 @@ class WindowResizeAction(BaseWindowAction):
         if not target_info.is_visible or target_info.display_state == WindowDisplayState.HIDDEN:
             return False, f"Cannot resize hidden window (HWND {hwnd}).", {
                 "status": "WINDOW_HIDDEN", "hwnd": hwnd, "target": target
+            }
+        # Not in validate(): an earlier step of the same chain may restore the window.
+        if target_info.display_state in (WindowDisplayState.MAXIMIZED, WindowDisplayState.MINIMIZED):
+            return False, f"The window is {target_info.display_state.value.lower()}. Restore it first, then resize it.", {
+                "status": "WINDOW_NOT_RESTORED", "hwnd": hwnd, "target": target
             }
 
         # Request window resize through resolver abstraction

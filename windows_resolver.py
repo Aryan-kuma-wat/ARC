@@ -28,6 +28,8 @@ from window_resolver import (
     STORE_FRAME_CLASS,
     STORE_FRAME_HOST,
     IWindowResolver,
+    is_starting_store_app,
+    is_store_frame,
     is_valid_hwnd,
 )
 
@@ -275,6 +277,17 @@ class WindowsApiResolver(IWindowResolver):
         else:
             self._user32.EnumChildWindows(parent, callback, 0)
         return pids
+
+    def get_store_app_id(self, window: Optional[WindowInfo]) -> Optional[str]:
+        """
+        Read-only. Only for a frame that the shared frame host owns and whose app is already identified, so that no
+        other program can pass its own window off as a Store app.
+        """
+        if not is_store_frame(window) or is_starting_store_app(window):
+            return None
+        if (self._process_image_name(window.pid) or "").lower() != STORE_FRAME_HOST:
+            return None
+        return self._frame_app_id(window.hwnd)
 
     def _store_app_process_name(self, hwnd: int, host_pid: int) -> Optional[str]:
         """
@@ -757,12 +770,12 @@ class WindowsApiResolver(IWindowResolver):
 
     def restore_window(self, hwnd: int) -> bool:
         """
-        Request the operating system restore window HWND from minimized state.
+        Request the operating system restore window HWND from minimized or maximized state.
 
         SECURITY & INTEGRITY BOUNDARIES (Milestone M5D.8):
         - Mutation must be explicitly authorized via allow_restore=True.
-        - Operates strictly on a validated, existing, visible, minimized window handle.
-        - Refuses invalid, stale, hidden, or non-minimized (normal) handles.
+        - Operates strictly on a validated, existing, visible, minimized or maximized window handle.
+        - Refuses invalid, stale, hidden, or normal handles.
         - Uses native ShowWindow(hwnd, SW_RESTORE) (SW_RESTORE=9).
         - If the API returns False or throws, fails closed and returns False.
         """
@@ -787,8 +800,8 @@ class WindowsApiResolver(IWindowResolver):
             return False
 
         try:
-            if not bool(self._user32.IsIconic(hwnd)):
-                # Window is not minimized; cannot restore
+            if not bool(self._user32.IsIconic(hwnd)) and not bool(self._user32.IsZoomed(hwnd)):
+                # Window is neither minimized nor maximized; there is nothing to restore
                 return False
         except Exception:
             return False

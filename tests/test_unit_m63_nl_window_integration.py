@@ -415,6 +415,7 @@ class TestM63ExecutionIntegrityControllerAndTargetValidation(unittest.TestCase):
                 "minimize Notepad",
                 "restore Notepad",
                 "maximize Notepad",
+                "restore Notepad",  # Windows does not move a maximized window
                 "move Notepad to 120 140",
                 "resize Notepad to 900x700",
                 "close window Notepad",
@@ -424,7 +425,7 @@ class TestM63ExecutionIntegrityControllerAndTargetValidation(unittest.TestCase):
 
         self.assertEqual(
             [c[0] for c in win_res.calls],
-            ["focus", "minimize", "restore", "maximize", "move", "resize", "close"],
+            ["focus", "minimize", "restore", "maximize", "restore", "move", "resize", "close"],
         )
 
     def test_12_pid_revalidation_and_stale_hwnd_rejection_preserved(self):

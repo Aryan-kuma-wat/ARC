@@ -21,6 +21,7 @@ import os
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -37,7 +38,7 @@ from activity_report import ApprovalMemory
 from app_resolver import AppResolver
 from arc_engine import ArcEngine
 from execution_engine import ExecutionEngine
-from models import ExecutionStatus, FailureCategory
+from models import ExecutionStatus, FailureCategory, WindowDisplayState
 from permission import (
     ApprovalDecision, ApprovedStep, ChainApproval, ConsoleApprover, PermissionRequest, PlanApprover, PlanStep,
     render_request, show_text,
@@ -207,6 +208,95 @@ class TestShownPlanIsTheRealPlan(PermissionTestCase):
         self.run_command(self.world(user), "open notepad then move it to 10 20")
         self.assertIn("Move the window that step 1 opens or uses", user.shown[0])
         self.assertIn("10, 20", user.shown[0])
+
+    def test_a_window_step_can_name_the_app_that_the_step_before_opens(self):
+        for command, dispatched in (
+            ("open notepad then maximize notepad", ["launched notepad.exe"]),
+            ("open notepad and move the Notepad window to 10 20", ['launched notepad.exe {"x": 10, "y": 20}']),
+            ("open notepad then maximize notepad then minimize notepad", ["launched notepad.exe"] * 2),
+            ("open notepad then maximize it then minimize notepad", ["launched notepad.exe"] * 2),
+        ):
+            with self.subTest(command):
+                user = ScriptedUser(YES)
+                world = self.world(user)
+                result = self.run_command(world, command)
+                self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+                self.assertIn("the window that step 1 opens or uses", user.shown[0])
+                self.assertEqual([d["params"]["resolved"] for d in world.dispatched[1:]], dispatched)
+
+    def test_only_when_the_name_can_mean_nothing_else(self):
+        for command in ("open notepad then maximize calculator",
+                        "open notepad then open calculator then maximize notepad", "open github.com then maximize chrome", "maximize notepad then open notepad"):
+            with self.subTest(command):
+                user = ScriptedUser(YES)
+                world = self.world(user)
+                self.assertFalse(self.run_command(world, command).success)
+                self.assertEqual((world.dispatched, user.shown), ([], []))
+
+    def test_an_open_window_of_that_app_is_shown_by_its_title(self):
+        user = ScriptedUser(NO)
+        self.run_command(self.world(user, windows=["notepad"]), "open notepad then maximize notepad")
+        self.assertNotIn("the window that step 1", user.shown[0])
+        self.assertIn("Notepad", user.shown[0])
+
+    def test_only_a_step_that_closes_nothing_may_use_a_window_that_was_open_before(self):
+        for command, closes in (("close it", True), ("maximize it", False), ("move it to 1 2", False)):
+            with self.subTest(command):
+                world = self.world(ScriptedUser(YES))
+                with mock.patch.object(world.engine, "_wait_for_opened_window",
+                                       wraps=world.engine._wait_for_opened_window) as wait:
+                    self.assertTrue(self.run_command(world, f"open notepad then {command}").success)
+                self.assertEqual([call.kwargs for call in wait.call_args_list], [{"closes": closes}])
+
+    def test_no_word_is_lost_and_an_unreadable_desktop_changes_nothing(self):
+        engine = self.world(ScriptedUser(YES)).engine
+        parse, chain = engine.intent_parser.parse, ["open notepad", "maximize notepad"]
+        self.assertEqual(engine._name_the_new_window(chain), ["open notepad", "maximize it"])
+
+        def with_more(text):
+            intent = parse(text)
+            return replace(intent, entities={**intent.entities, "screen": 2}) if text == chain[1] else intent
+
+        with mock.patch.object(engine.intent_parser, "parse", side_effect=with_more):
+            self.assertEqual(engine._name_the_new_window(chain), chain)
+        for part in ("arc_engine.WindowFocusAction.is_target_open", "window_resolver.MockWindowResolver.enumerate_windows"):
+            with self.subTest(part), mock.patch(part, side_effect=OSError("no desktop")):
+                self.assertEqual(engine._name_the_new_window(chain), chain)
+
+    def test_a_move_that_cannot_work_is_refused_before_anything_runs(self):
+        """Audit of M26, LOW-1. Windows does not move or resize a maximized or minimized window."""
+        big, small = WindowDisplayState.MAXIMIZED, WindowDisplayState.MINIMIZED
+        for state, command, refused in (
+            (big, "move notepad to 0 0", True),
+            (small, "resize notepad to 300x200", True),
+            (big, "close chrome then move notepad to 0 0", True),
+            (None, "maximize notepad then move notepad to 0 0", True),
+            (None, "open calculator then maximize it then move it to 0 0", True),
+            (small, "restore notepad then maximize notepad then move notepad to 0 0", True),
+            (big, "restore notepad then move notepad to 0 0", False),
+            (big, "restore notepad then resize it to 300x200", False),
+            # What an opened app does to other windows is unknown, so the check just before the move decides.
+            (big, "open calculator then move notepad to 0 0", False),
+            (None, "maximize notepad then restore it then move notepad to 0 0", False),
+            (big, "restore it then move notepad to 0 0", False),
+            (None, "move notepad to 0 0", False),
+        ):
+            # The terminal uses process_command, which plans a single command on its own path.
+            for run in (lambda w, c: self.run_command(w, c).message, lambda w, c: w.engine.process_command(c)):
+                with self.subTest(command, state=state):
+                    user = ScriptedUser(NO)
+                    world = self.world(user, windows=["*notepad", "chrome"])
+                    if state is not None:
+                        world.windows.add_window(replace(
+                            world.windows.remove_window(101), display_state=state, is_foreground=state is big))
+                    message = run(world, command)
+                    self.assertEqual((world.dispatched, len(user.shown)), ([], 0 if refused else 1), message)
+                    self.assertEqual("Restore it first" in message, refused, message)
+
+    def test_close_by_name_still_means_every_window(self):
+        user = ScriptedUser(NO)
+        self.run_command(self.world(user), "open notepad then close notepad")
+        self.assertIn("Close EVERY window", user.shown[0])
 
 
 class TestPlanCannotChangeAfterTheAnswer(PermissionTestCase):
