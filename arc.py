@@ -13,7 +13,7 @@ from arc_engine import ArcEngine
 from execution_memory import KEEP_DAYS, ExecutionMemory, MemoryStoreError, make_record
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
 from gemini_reasoner import GeminiReasoner
-from reasoning_transport import OllamaTransport, TransportError, local_model_name
+from reasoning_transport import OllamaTransport, TransportError, gemini_key_is_set, local_model_name
 from recovery import steps_left
 from saved_sites import SavedSiteError, SavedSites, normal_name
 from permission import ApprovalDecision, ConsoleApprover, PermissionRequest, PlanStep, show_text
@@ -29,6 +29,16 @@ LIVE_DISCLOSURE = (
     "Live Gemini reasoning is enabled.\n"
     "User commands and permitted context may be transmitted to an external provider.\n"
     "API usage may incur costs. Local validation and execution controls remain active."
+)
+
+NO_KEY_DISCLOSURE = (
+    "[Live Mode, but no Gemini key is set]\n"
+    "ARC can't ask Gemini, because the GEMINI_API_KEY environment variable is missing or empty. Nothing is sent to it.\n"
+    "What works without a key: the everyday commands that ARC's fixed rules know, such as opening and closing apps,\n"
+    "opening websites, searching the web, and creating, moving and copying files. Type 'help' for examples.\n"
+    "What doesn't: requests in your own words that those rules don't know.\n"
+    "To add a key, search the Windows Start menu for \"Edit environment variables for your account\", add\n"
+    "GEMINI_API_KEY there, and start ARC again from a new terminal."
 )
 
 LOCAL_DISCLOSURE = (
@@ -67,6 +77,23 @@ Other commands:
   windows      let ARC move, resize, minimize or close windows (off until you turn it on)
   version      which ARC this is
   exit         close ARC"""
+
+
+# Whole lines only, so that a greeting in front of a request never hides the request.
+GREETINGS = ("hello", "hi", "hey", "hello there", "hi there", "good morning", "good afternoon", "good evening")
+THANKS = ("thanks", "thank you", "thank you very much", "thanks a lot")
+GREETING_REPLY = (
+    "Hello. I'm ARC. I open and close apps, open websites, and work with your files on this computer.\n"
+    "Try 'open calculator', or type 'help' for more examples."
+)
+
+
+def small_talk(command):
+    """The reply to a line that is only a greeting or a thank you, or None. No model is asked, and nothing runs."""
+    said = " ".join(command.lower().replace(",", " ").rstrip(" .!").split()).removesuffix(" arc")
+    if said in GREETINGS:
+        return GREETING_REPLY
+    return "You're welcome." if said in THANKS else None
 
 
 def _trace_ids(engine):
@@ -463,6 +490,8 @@ class Session:
             return HELP
         if command.strip().lower() in VERSION_COMMANDS:
             return f"ARC {VERSION}"
+        if small_talk(command):
+            return small_talk(command)
         was_on = self.window_setting.on
         for setting in (self.folders, self.saved_sites, self.window_setting):
             setting.refresh()  # another ARC window may have changed it
@@ -523,7 +552,9 @@ def main():
     show_trace = "--trace" in raw_args
     trace_json = "--trace-json" in raw_args
     cmd_args = [arg for arg in raw_args if arg not in ("--live", "--local", "--window", "--trace", "--trace-json")]
-    local_model, disclosure = None, LIVE_DISCLOSURE if live else OFFLINE_DISCLOSURE
+    local_model, disclosure = None, OFFLINE_DISCLOSURE
+    if live:
+        disclosure = LIVE_DISCLOSURE if gemini_key_is_set() else NO_KEY_DISCLOSURE
     if "--local" in raw_args:
         if live:
             say_why_not("Use --live or --local, not both.")
