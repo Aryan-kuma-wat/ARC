@@ -485,9 +485,11 @@ class TestFlag(unittest.TestCase):
         return out.getvalue(), window
 
     def test_the_flag_opens_the_window(self):
-        for flags, mode in (((), arc.OFFLINE_DISCLOSURE), (("--live",), arc.LIVE_DISCLOSURE)):
-            _out, window = self.start(*flags)
-            self.assertEqual(window.call_args.args[1], mode)
+        for flags, key, mode in (((), "", arc.OFFLINE_DISCLOSURE), (("--live",), "not-a-real-key", arc.LIVE_DISCLOSURE),
+                                 (("--live",), "", arc.NO_KEY_DISCLOSURE)):
+            with self.subTest(flags=flags, key=key), mock.patch.dict("os.environ", {"GEMINI_API_KEY": key}):
+                _out, window = self.start(*flags)
+                self.assertEqual(window.call_args.args[1], mode)
 
     def test_it_does_not_take_a_command(self):
         for flags in (("open", "notepad"), ("--trace",), ("--trace-json",), ("--live", "--local")):
