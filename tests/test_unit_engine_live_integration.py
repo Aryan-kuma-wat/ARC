@@ -144,6 +144,51 @@ class TestEngineModeSelection(unittest.TestCase):
 class TestCLILiveIntegration(unittest.TestCase):
     """Verifies CLI argument handling, live flag parsing, and startup disclosure banners."""
 
+    def setUp(self):
+        key = patch.dict(os.environ, {"GEMINI_API_KEY": "not-a-real-key"})
+        key.start()
+        self.addCleanup(key.stop)
+
+    def run_live(self, *typed, key=None):
+        """The output of an interactive --live session. Any network use fails the test."""
+        with patch.dict(os.environ), patch.object(sys, "argv", ["arc.py", "--live"]), \
+                patch("builtins.input", side_effect=[*typed, "exit"]), \
+                patch("http.client.HTTPSConnection", side_effect=AssertionError("network used")), \
+                patch("sys.stdout", new_callable=StringIO) as out:
+            os.environ.pop("GEMINI_API_KEY")
+            if key is not None:
+                os.environ["GEMINI_API_KEY"] = key
+            arc.main()
+            return out.getvalue()
+
+    def test_live_without_a_key_says_so_and_what_still_works(self):
+        for key in (None, "", "   "):
+            with self.subTest(key=key):
+                output = self.run_live(key=key)
+                self.assertIn("no Gemini key is set", output)
+                self.assertIn("What works without a key", output)
+                self.assertNotIn("Live Gemini reasoning is enabled", output)
+
+    def test_live_without_a_key_never_answers_with_a_canned_plan(self):
+        """The offline mock has a canned plan for this request. Missing-key live mode must not use it."""
+        output = self.run_live("setup workspace")
+        self.assertIn("GEMINI_API_KEY is missing or empty", output)
+        self.assertIn("Nothing was changed.", output)
+        self.assertNotIn("transport failure", output)
+        self.assertNotIn("ARC will do this", output)
+
+    def test_a_greeting_gets_a_reply_and_asks_no_model(self):
+        for key in (None, "not-a-real-key"):
+            for typed in ("hello", "Hi, ARC!", "good  morning.", "hey arc"):
+                with self.subTest(key=key, typed=typed), patch.object(arc.ArcEngine, "process_command") as engine:
+                    self.assertIn(arc.GREETING_REPLY, self.run_live(typed, key=key))
+                    engine.assert_not_called()
+
+    def test_a_greeting_in_front_of_a_request_does_not_swallow_it(self):
+        for typed in ("hello open notepad", "hi then close calculator", "open hello", "thanks now delete it", "arc", ""):
+            with self.subTest(typed=typed):
+                self.assertIsNone(arc.small_talk(typed))
+
     def test_07_cli_without_live_flag_runs_offline_interactive(self):
         """Running arc.py without flags starts in offline mode with correct disclosure."""
         test_args = ["arc.py"]
