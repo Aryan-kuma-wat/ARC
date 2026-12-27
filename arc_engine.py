@@ -2656,19 +2656,22 @@ class ArcEngine:
 
     @staticmethod
     def _check_numbers_were_typed(action_cmd: str, proposal: ReasoningProposal) -> Tuple[bool, Optional[str]]:
-        """R10: a window's new place or size must be numbers that the user typed. A model may not make them up."""
+        """
+        R10: a window's new place or size must be numbers that the user typed, each used once. A model may not make them
+        up or take them from a name such as "site2.com". What each number means is still the model's choice; the user
+        sees the result in the question.
+        """
+        sizes_split = re.sub(r"(?<=\d)\s*[x\u00d7*]\s*(?=\d)", " ", action_cmd, flags=re.IGNORECASE)  # 800x600
+        typed = re.findall(r"(?<![\w.])-?\d+(?=(?:px)?(?!\w|\.\w))", sizes_split, flags=re.IGNORECASE)
         for p_intent in proposal.proposed_intents:
-            typed = re.findall(r"-?\d+", action_cmd)
             for name in ("x", "y", "width", "height"):
                 value = (getattr(p_intent, "entities", None) or {}).get(name)
                 if value is None:
                     continue
-                # "10-20" is two numbers, so a minus may also be a dash. A negative number needs its minus.
-                fits = [t for t in typed if str(value) in (t, t.lstrip("-"))]
-                if not fits:
+                if str(value) not in typed:
                     return False, ("Type the place or size yourself, for example 'move chrome to 100 50' or "
                                    "'resize chrome to 800x600'. ARC does not take it from the language model.")
-                typed.remove(fits[0])
+                typed.remove(str(value))
         return True, None
 
     def _reconcile_by_mode(self, action_cmd: str, proposal: ReasoningProposal) -> Tuple[bool, Optional[str]]:

@@ -180,11 +180,26 @@ class TestNothingRunsWhenAWordIsUnexplained(EngineTestCase):
             ("move chrome to 100, 50", {"x": -100, "y": 50}, False),
             ("move chrome to 10-20", {"x": 10, "y": 20}, True),
             ("move chrome to the corner", {"x": 0, "y": 0}, False),
+            ("resize chrome to 800 X 600px", {"width": 800, "height": 600}, True),
+            ("move chrome to 100, 50.", {"x": 100, "y": 50}, True),
+            # Audit of M27, LOW-1: a digit that belongs to a name is not a place or size.
+            ("move site2.com to 50", {"x": 2, "y": 50}, False),
+            ("move v2.5 to 50", {"x": 5, "y": 50}, False),
+            ("move app_2 to 50", {"x": 2, "y": 50}, False),
+            ("move 3dviewer to 50", {"x": 3, "y": 50}, False),
             ("maximize chrome", {}, True),
         ):
             with self.subTest(command, numbers=numbers):
                 proposal = SimpleNamespace(proposed_intents=[SimpleNamespace(entities={"target": "chrome", **numbers})])
                 self.assertEqual(ArcEngine._check_numbers_were_typed(command, proposal)[0], ok)
+
+    def test_a_typed_number_counts_once_in_the_whole_answer(self):
+        """Audit of M27, LOW-1: a second step took the numbers that the first one had used."""
+        def answer(*steps):
+            return SimpleNamespace(proposed_intents=[SimpleNamespace(entities=dict(zip("xy", s))) for s in steps])
+        command = "put chrome at 100 50 and notepad"
+        self.assertFalse(ArcEngine._check_numbers_were_typed(command, answer((100, 50), (100, 50)))[0])
+        self.assertTrue(ArcEngine._check_numbers_were_typed(command + " at 0 0", answer((100, 50), (0, 0)))[0])
 
 
 class TestFilesInsideFolders(EngineTestCase):
