@@ -1943,6 +1943,7 @@ class ArcEngine:
             return None
 
     _NEW_WINDOW_CHECKS, _NEW_WINDOW_INTERVAL = 50, 0.1
+    _SETTLED_AFTER = 10  # looks in a row at which a new Store window has the same size, place and state
 
     def _wait_for_opened_window(self, identity: Optional[Dict[str, Any]],
                                 closes: bool = True) -> Optional[Dict[str, Any]]:
@@ -1954,14 +1955,19 @@ class ArcEngine:
         window is accepted if it is in front, Windows says that it shows the app that ARC opened, and it is new. A
         window that was open before is accepted only at the end of the wait, if it is still the app's only one: until
         then a new one may be on its way. A step that ``closes`` something never gets such a window.
+
+        A Store app that is still starting puts its window back to the size it had before, which undoes a step that ran
+        too early (seen with Settings on Windows). So any other step waits until the new window stays as it is for
+        about a second. That makes this unlikely, not impossible.
         """
         if not identity or identity.get("hwnds"):
             return identity
         pids, app_id = identity.get("pids") or [], identity.get("store_app_id")
         before = identity.get("windows_before")
         shown_again = None  # an old window that is in front and the app's only one, at the last look
+        new, last_look, unchanged = None, None, 0
         for _ in range(self._NEW_WINDOW_CHECKS):
-            shown_again = None
+            shown_again = new = None
             try:
                 front = self.window_resolver.get_foreground_window()
                 if front is not None and front.pid in pids:
@@ -1970,12 +1976,19 @@ class ArcEngine:
                     shown = [w.hwnd for w in self.window_resolver.enumerate_windows()
                              if (self.window_resolver.get_store_app_id(w) or "").lower() == app_id.lower()]
                     if front.hwnd in shown and front.hwnd not in before:
-                        return {"pids": [], "hwnds": [front.hwnd]}
+                        new = {"pids": [], "hwnds": [front.hwnd]}
+                        look = (front.hwnd, front.display_state, front.x, front.y, front.width, front.height)
+                        unchanged = unchanged + 1 if look == last_look else 0
+                        last_look = look
+                        if closes or unchanged >= self._SETTLED_AFTER:
+                            return new
                     if shown == [front.hwnd]:
                         shown_again = front.hwnd
             except Exception:
                 return identity
             time.sleep(self._NEW_WINDOW_INTERVAL)
+        if new is not None:
+            return new
         if shown_again is not None and not closes:
             return {"pids": [], "hwnds": [shown_again]}
         return identity

@@ -502,6 +502,8 @@ class TestWindows(WorkflowCase):
                 lines = self.run_goal(goal, "Open app", f"{step} the window that step 1 opens or uses")
                 self.assert_ends(lines, DONE, DONE)
                 self.assertTrue(happened(self.store_window("Settings")), goal)
+                time.sleep(1.5)
+                self.assertTrue(happened(self.store_window("Settings")), f"{goal}: Settings undid it while it started")
                 # Settings opens again as large as it was closed.
                 self.assert_ends(self.run_goal("Restore Settings", "Restore window"), DONE)
                 self.assertFalse(user32.IsZoomed(self.store_window("Settings")), "a normal size again")

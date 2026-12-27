@@ -428,6 +428,35 @@ class TestTheWindowOfAStoreAppThatACommandOpened(StoreAppCase):
                 got = self.wait([calc], CALC, {CALC}, [replace(calc, hwnd=11)], closes)
                 self.assertEqual(got, {"pids": [], "hwnds": [11]})
 
+    def test_a_new_window_must_settle_before_a_step_changes_it(self):
+        """Settings went back to its old size right after ARC had maximized it, because it was still starting."""
+        calc = frame(CALC, "CalculatorApp.exe", "Calculator")
+        settled = ArcEngine._SETTLED_AFTER
+        for name, closes, changes_until, looks in (("it stays as it is", False, 0, settled + 1),
+                                                   ("it changes size for a while", False, 7, settled + 8),
+                                                   ("it never stops", False, 999, ArcEngine._NEW_WINDOW_CHECKS + 1),
+                                                   ("a step that closes", True, 7, 1)):
+            with self.subTest(name):
+                desktop = StoreDesktop(calc)
+                desktop.set_foreground_hwnd(CALC)
+                slept = []
+
+                def sleep(_seconds):
+                    slept.append(1)
+                    if len(slept) <= changes_until:
+                        desktop.add_window(replace(desktop.remove_window(CALC), width=300 + len(slept)))
+                        desktop.set_foreground_hwnd(CALC)
+
+                with mock.patch("arc_engine.time.sleep", side_effect=sleep):
+                    got = ArcEngine(window_resolver=desktop)._wait_for_opened_window(
+                        {**self.OPENED, "windows_before": frozenset()}, closes=closes)
+                self.assertEqual((got["hwnds"], len(slept) + 1), ([CALC], looks))
+
+    def test_a_new_window_that_leaves_the_front_while_it_settles_is_not_taken(self):
+        calc = frame(CALC, "CalculatorApp.exe", "Calculator")
+        settings = frame(SETTINGS, "SystemSettings.exe", "Settings")
+        self.assertEqual(self.wait([calc], CALC, after=[settings])["hwnds"], [])
+
     def test_a_step_that_closes_never_gets_a_window_that_was_already_open(self):
         calc = frame(CALC, "CalculatorApp.exe", "Calculator")
         self.assertEqual(self.wait([calc], CALC, {CALC}, closes=True)["hwnds"], [])
