@@ -55,3 +55,7 @@ coll = COLLECT(
     upx=False,
     name='ARC',
 )
+
+# The licences of what is packed besides ARC. Stops the build if a library has none that is known.
+import runpy
+runpy.run_path('installer/third_party_notices.py')['write'](coll.name, [entry[0] for entry in a.binaries])

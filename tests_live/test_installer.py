@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from installer import third_party_notices
 from tests_live.arc_terminal import ArcTerminal, installed_program_env
 from tests_live.test_live_windows_launch import LIVE_ENABLED, _notepad_pids, _wait_until
 
@@ -100,10 +101,19 @@ class TestInstaller(unittest.TestCase):
         cls.addClassCleanup(lambda: APP.exists() and uninstall())
 
     def test_installed_for_this_user_only(self):
-        names = {p.name for p in APP.iterdir()} - {"LICENSE.txt"}
+        names = {p.name for p in APP.iterdir()} - {"LICENSE.txt", "THIRD-PARTY-LICENSES.txt"}
         self.assertEqual(names, {"ARC.exe", "ARC-Window.exe", "_internal", "unins000.exe", "unins000.dat"})
         self.assertIn("ARC", registered("HKEY_CURRENT_USER"))
         self.assertIsNone(registered("HKEY_LOCAL_MACHINE"))
+
+    def test_every_packed_library_has_its_licence(self):
+        """third_party_notices.py also stops the build, but it sees only what PyInstaller lists."""
+        files = [p.name for p in APP.rglob("*") if p.is_file()]
+        self.assertGreater(len([n for n in files if third_party_notices.LIBRARY.search(n)]), 20)
+        self.assertEqual(third_party_notices.unknown_libraries(files), ["ARC-Window.exe", "ARC.exe", "unins000.exe"])
+        text = (APP / "THIRD-PARTY-LICENSES.txt").read_text(encoding="utf-8")
+        for name in (*third_party_notices.IN_PYTHONS_LICENCE, "Expat maintainers", "Stefan Krah", "Mark Adler"):
+            self.assertIn(name, text)
 
     def shortcut(self, path):
         """(program, keys, folder, arguments) of a Start menu shortcut."""

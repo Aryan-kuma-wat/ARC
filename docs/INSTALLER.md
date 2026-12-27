@@ -30,6 +30,10 @@ The installer contains no API key and doesn't ask for one. ARC reads `GEMINI_API
 
 Windows stores that variable as plain text in your account, so any program you run can read it.
 
+## Other people's software in it
+
+The installer packs Python, its standard library and the libraries that Python needs. Their licences are in `THIRD-PARTY-LICENSES.txt` in the program folder. `installer/third_party_notices.py` writes that file during the build, and stops the build if a packed library has no known licence.
+
 ## Build it
 
 Needs 64-bit Windows, Python 3.12 and Inno Setup 6.7.1. In the ARC folder, in a new virtual environment:
@@ -49,6 +53,8 @@ The installer appears in `dist\`, which git ignores. The version number is in `a
 PyInstaller normally sets `TCL_LIBRARY` and `TK_LIBRARY` for good in a program that uses Tk. Every program that ARC opens would inherit them, and other Tk programs would break. `ARC.spec` leaves that step out, and `arc_window.start_tk` sets them only while Tk starts. A test builds a small program with `ARC.spec` and checks what a program that it opens gets.
 
 ## What CI checks
+
+Every GitHub action is pinned to one commit, every Python build tool to a hash, and Inno Setup is compared with a known hash before it builds anything.
 
 The `installer-windows` job builds the installer, installs it on a new GitHub Windows machine, runs `tests_live/test_installer.py`, then runs the target workflows of [`WORKFLOW_SPEC.md`](WORKFLOW_SPEC.md) in the installed program, and uses the installed window with the keyboard. The tested file is attached to the run for 14 days.
 
