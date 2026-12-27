@@ -34,8 +34,9 @@ LIVE_DISCLOSURE = (
 NO_KEY_DISCLOSURE = (
     "[Live Mode, but no Gemini key is set]\n"
     "ARC can't ask Gemini, because the GEMINI_API_KEY environment variable is missing or empty. Nothing is sent to it.\n"
-    "What works without a key: the everyday commands that ARC's fixed rules know, such as opening and closing apps,\n"
-    "opening websites, searching the web, and creating, moving and copying files. Type 'help' for examples.\n"
+    "What works without a key: the everyday commands that ARC's fixed rules know, such as opening apps and\n"
+    "websites, searching the web, and creating, moving and copying files. Closing apps and moving windows also works,\n"
+    "after you type 'windows on'. Type 'help' for examples.\n"
     "What doesn't: requests in your own words that those rules don't know.\n"
     "To add a key, search the Windows Start menu for \"Edit environment variables for your account\", add\n"
     "GEMINI_API_KEY there, and start ARC again from a new terminal."

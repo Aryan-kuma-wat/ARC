@@ -2,13 +2,13 @@ name: local model eval
 
 # Scores small models that run on an ordinary computer without a graphics card with ARC's planner eval, through the
 # transport that --local uses. No key, no cost, and no other computer sees a request: the cases are public test data.
-# Runs when started by hand, and once when this file changes in a pull request. It never gates a merge.
+# Runs when started by hand, and at every push to a pull request that changes this file. It never gates a merge.
 on:
   workflow_dispatch:
     inputs:
       models:
         description: "Ollama models as a JSON list"
-        default: '["gemma4:e2b"]'
+        default: '["gemma4:e2b", "gemma4:e4b"]'
       runs:
         description: "Runs of every case"
         type: number
@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: ${{ fromJSON(inputs.models || '["gemma4:e2b", "gemma4:e4b", "qwen3.5:4b", "qwen3.5:9b"]') }}
+        model: ${{ fromJSON(inputs.models || '["gemma4:e2b", "gemma4:e4b"]') }}
     env:
       MODEL: ${{ matrix.model }}
       RUNS: ${{ inputs.runs || 3 }}

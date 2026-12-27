@@ -43,7 +43,8 @@ must sit behind it. **[D]** One provider in production; multi-LLM stays out of s
 that Ollama runs on this computer (`--local`, `OllamaTransport`). It is an addition: Gemini stays the default of
 `--live`, there is no fallback between the two, and one session uses one provider. Both share `HttpTransport` (deadlines,
 size cap, typed errors, telemetry), the prompt and the parser. The class docstring explains how ARC avoids Ollama's cloud
-models. No local model has passed the gate in section 9, and ARC names no default one for that reason.
+models. `gemma4:e2b` and `gemma4:e4b` pass the gate in section 9 (M27, `eval/README.md`). ARC still has no default local
+model: the user chooses one and downloads it.
 
 ## 4. Proposal schema
 

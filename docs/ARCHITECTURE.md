@@ -140,7 +140,8 @@ These are known and accepted. The prompt is the last defence for most of them.
   windows.
 - **The installer is not signed.** Windows can't tell who made it.
 - **What the tests don't show.** The Windows CI runner is a clean Windows Server. The Store versions of Notepad and
-  Calculator, other browsers and unusual setups are seen only in daily use. No local model has been scored yet.
+  Calculator and unusual setups are seen only in daily use. Models are scored on 67 cases written for ARC
+  (`eval/README.md`), which is not a measure of everyday wording.
 
 ## 7. Adding a capability
 
