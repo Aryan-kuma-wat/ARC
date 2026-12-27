@@ -9,7 +9,9 @@ the small start program that it adds is
     Based on previous work under copyright (c) 2002 McMillan Enterprises, Inc.
 
 The parts named here have their licence in this first section. The licences of Python itself, bzip2, OpenSSL, libffi,
-Tcl/Tk and Microsoft's runtime files follow after it.
+Tcl/Tk and Microsoft's runtime files follow after it. Two of them stand there without a name: the Apache License 2.0 is
+that of OpenSSL (Copyright (c) 1998-2025 The OpenSSL Project Authors), and the texts that begin "This software is
+copyrighted by the Regents of the University of California" are those of Tcl and Tk.
 
 SQLite, and liblzma from XZ Utils, are in the public domain.
 

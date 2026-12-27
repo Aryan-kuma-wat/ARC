@@ -11,7 +11,7 @@ from pathlib import Path
 from installer import third_party_notices
 
 ROOT = Path(__file__).resolve().parent.parent
-LICENCE = "\n".join(third_party_notices.IN_PYTHONS_LICENCE)
+LICENCE = "\n".join(third_party_notices.IN_PYTHONS_LICENCE.values())
 
 
 class TestNotices(unittest.TestCase):
@@ -29,9 +29,9 @@ class TestNotices(unittest.TestCase):
             self.assertIn(part, text)
 
     def test_a_licence_that_is_missing_stops_the_build(self):
-        for name in third_party_notices.IN_PYTHONS_LICENCE:
+        for name, words in third_party_notices.IN_PYTHONS_LICENCE.items():
             with self.subTest(name), self.assertRaisesRegex(SystemExit, name):
-                third_party_notices.notices(LICENCE.replace(name, ""))
+                third_party_notices.notices(LICENCE.replace(words, ""))
         with self.assertRaisesRegex(SystemExit, "evil.dll"):
             third_party_notices.write("no such folder", ["evil.dll"])
 

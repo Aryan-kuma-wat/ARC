@@ -21,9 +21,13 @@ LIBRARIES = (
     (r"sqlite3\.dll", SQLITE),
     (r"tcl86t\.dll|tk86t\.dll|zlib1\.dll", "Tcl/Tk"),
 )
-# What must be in Python's LICENSE.txt, because this installer packs it.
-IN_PYTHONS_LICENCE = ("PYTHON SOFTWARE FOUNDATION LICENSE", "Microsoft Distributable Code", "bzip2", "OpenSSL",
-                      "libffi", "Tcl")
+# Words that Python's LICENSE.txt must have for each part that this installer packs. The licences of OpenSSL and Tcl/Tk
+# stand there without their names, so third_party_notices.txt says which ones they are.
+IN_PYTHONS_LICENCE = {
+    "Python": "PYTHON SOFTWARE FOUNDATION LICENSE", "Microsoft's runtime": "Microsoft Distributable Code",
+    "bzip2": "libbzip2", "OpenSSL": "Apache License", "libffi": "libffi - Copyright",
+    "Tcl/Tk": "Regents of the University of",
+}
 OWN_TEXT = Path(__file__).with_name("third_party_notices.txt")
 
 
@@ -36,9 +40,9 @@ def unknown_libraries(names):
 
 def notices(python_licence):
     """The whole file. ``python_licence`` is the text of LICENSE.txt of the Python that is packed."""
-    missing = [name for name in IN_PYTHONS_LICENCE if name not in python_licence]
+    missing = [name for name, words in IN_PYTHONS_LICENCE.items() if words not in python_licence]
     if missing:
-        raise SystemExit(f"Python's LICENSE.txt no longer mentions {', '.join(missing)}. Find those licences first.")
+        raise SystemExit(f"Python's LICENSE.txt does not have the licence of {', '.join(missing)}. Find it first.")
     return (OWN_TEXT.read_text(encoding="utf-8") + "\n" + "=" * 78 + "\nPython, and the libraries that come with it\n"
             + "=" * 78 + "\n\n" + python_licence)
 
