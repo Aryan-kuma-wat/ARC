@@ -156,6 +156,19 @@ class TestMockRestoreAction(BaseRestoreActionTestSetup):
         self.assertTrue(updated.is_visible)
         self.assertNotEqual(updated.display_state, WindowDisplayState.MINIMIZED)
 
+    def test_a_window_that_stays_maximized_was_not_restored(self):
+        self.resolver.set_window_display_state(401, WindowDisplayState.MAXIMIZED)
+        for works in (False, True):
+            with self.subTest(works=works):
+                action = WindowRestoreAction(target="Running Dashboard", window_resolver=self.resolver, match_mode="title")
+                self.assertTrue(action.validate()[0])
+                if works:
+                    ok, message, _data = action.execute()
+                else:
+                    with patch.object(self.resolver, "restore_window", return_value=True):
+                        ok, message, _data = action.execute()
+                self.assertEqual(ok, works, message)
+
     def test_target_already_in_non_minimized_state_refused(self):
         """Target already in normal/non-minimized state is refused for restore."""
         action = WindowRestoreAction(target="Running Dashboard", window_resolver=self.resolver, match_mode="title")
@@ -375,6 +388,13 @@ class TestWindowsApiResolverNativeRestoreBoundary(unittest.TestCase):
         res = resolver.restore_window(100)
         self.assertFalse(res)
         self.mock_user32.ShowWindow.assert_not_called()
+
+    def test_native_restore_of_a_maximized_window(self):
+        resolver = WindowsApiResolver(user32=self.mock_user32, kernel32=self.mock_kernel32, allow_restore=True)
+        self.mock_user32.IsIconic.return_value = 0
+        self.mock_user32.IsZoomed.return_value = 1
+        self.assertTrue(resolver.restore_window(100))
+        self.mock_user32.ShowWindow.assert_called_once_with(100, 9)
 
     def test_native_restore_api_failure_returns_false(self):
         """Native ShowWindow returning 0 reports failure."""

@@ -2282,6 +2282,11 @@ class WindowRestoreAction(BaseWindowAction):
                 post_err.setdefault("hwnd", hwnd)
             return False, post_msg or "Resolver failure.", post_err or {"status": "RESOLVER_ERROR", "hwnd": hwnd, "target": target, "failure_stage": "unverified_observation"}
         final_ds = post_info.display_state.value if post_info else WindowDisplayState.NORMAL.value
+        # A minimized window may come back maximized, so the verifier accepts that. This one was maximized before.
+        if target_info.display_state == WindowDisplayState.MAXIMIZED and final_ds == WindowDisplayState.MAXIMIZED.value:
+            return False, "The window is still maximized.", {
+                "status": "ACTION_FAILED", "hwnd": hwnd, "display_state": final_ds, "target": target
+            }
 
         return True, f"Restored window HWND {hwnd}.", {
             "status": "SUCCESS", "hwnd": hwnd, "display_state": final_ds, "target": target

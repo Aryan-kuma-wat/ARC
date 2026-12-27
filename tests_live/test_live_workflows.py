@@ -509,6 +509,10 @@ class TestWindows(WorkflowCase):
         self.allow("notepad.exe")
         self.assert_ends(self.run_goal("Open Notepad then maximize Notepad", "Open app",
                                        "Maximize the window that step 1 opens or uses"), DONE, DONE)
+        lines = self.run_goal("Move Notepad to 40 50", "Move window")
+        self.assertIn("The window is maximized. Restore it first, then move it.", self.report, lines)
+        self.assert_ends(self.run_goal("Restore Notepad then move Notepad to 40 50", "Restore window", "Move window"),
+                         DONE, DONE)
 
     def test_negative_close_of_another_app_needs_permission(self):
         """The spec's negative case is about a close that is not authorized: window controls off."""

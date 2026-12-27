@@ -770,12 +770,12 @@ class WindowsApiResolver(IWindowResolver):
 
     def restore_window(self, hwnd: int) -> bool:
         """
-        Request the operating system restore window HWND from minimized state.
+        Request the operating system restore window HWND from minimized or maximized state.
 
         SECURITY & INTEGRITY BOUNDARIES (Milestone M5D.8):
         - Mutation must be explicitly authorized via allow_restore=True.
-        - Operates strictly on a validated, existing, visible, minimized window handle.
-        - Refuses invalid, stale, hidden, or non-minimized (normal) handles.
+        - Operates strictly on a validated, existing, visible, minimized or maximized window handle.
+        - Refuses invalid, stale, hidden, or normal handles.
         - Uses native ShowWindow(hwnd, SW_RESTORE) (SW_RESTORE=9).
         - If the API returns False or throws, fails closed and returns False.
         """
@@ -800,8 +800,8 @@ class WindowsApiResolver(IWindowResolver):
             return False
 
         try:
-            if not bool(self._user32.IsIconic(hwnd)):
-                # Window is not minimized; cannot restore
+            if not bool(self._user32.IsIconic(hwnd)) and not bool(self._user32.IsZoomed(hwnd)):
+                # Window is neither minimized nor maximized; there is nothing to restore
                 return False
         except Exception:
             return False
