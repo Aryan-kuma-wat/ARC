@@ -1,0 +1,42 @@
+name: draft release
+
+# Started by hand, on main. Takes the installer that the "tests" workflow built and tested for this commit, and makes a
+# draft release from it. Only people who can write to this repository see a draft. Publishing it is a person's decision.
+on: workflow_dispatch
+
+permissions:
+  contents: write  # to make the draft
+  actions: read    # to find the run and get its installer
+
+concurrency: draft-release
+
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - name: Make the draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&per_page=100" > "$RUNNER_TEMP/runs.json"
+          run=$(python3 installer/draft_release.py run "$RUNNER_TEMP/runs.json" "$GITHUB_SHA" "$GITHUB_REPOSITORY")
+          version=$(python3 installer/draft_release.py version)
+          # A name that was used before must not get a second file.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name')
+          if grep -qxF "v$version" <<< "$releases"$'\n'"$tags"; then
+            echo "::error::v$version exists already. Change the version, or delete the old draft first."; exit 1
+          fi
+          gh run download "$run" --name ARC-installer-unsigned --dir "$RUNNER_TEMP/installer"
+          python3 installer/draft_release.py notes "$RUNNER_TEMP/installer" > "$RUNNER_TEMP/notes.md"
+          early=(); [[ "$version" == 0.* ]] && early=(--prerelease)
+          gh release create "v$version" "$RUNNER_TEMP/installer/ARC-Setup-$version.exe" --draft "${early[@]}" \
+            --target "$GITHUB_SHA" --title "ARC $version" --notes-file "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"

@@ -1,15 +1,17 @@
 """
 What the installer is built from, checked without building it. tests_live/test_installer.py checks the built one.
 
-Threats covered: a library packed without its licence, and a build step that someone else can change after the review.
+Threats covered: a library packed without its licence, a build step that someone else can change after the review, and a
+release made from a file that was not tested for that commit.
 """
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from installer import third_party_notices
+from installer import draft_release, third_party_notices
 
 ROOT = Path(__file__).resolve().parent.parent
 LICENCE = "\n".join(third_party_notices.IN_PYTHONS_LICENCE.values())
@@ -49,7 +51,8 @@ class TestNotices(unittest.TestCase):
 class TestBuildSteps(unittest.TestCase):
     def test_every_action_is_pinned_to_one_commit(self):
         """A tag such as v4 can be moved to other code later. A commit cannot."""
-        used = re.findall(r"uses:\s*(\S+)", (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8"))
+        used = [name for file in (ROOT / ".github/workflows").glob("*.yml")
+                for name in re.findall(r"uses:\s*(\S+)", file.read_text(encoding="utf-8"))]
         self.assertGreater(len(used), 5)
         self.assertEqual([u for u in used if not re.fullmatch(r"[\w/-]+@[0-9a-f]{40}", u)], [])
 
@@ -59,6 +62,49 @@ class TestBuildSteps(unittest.TestCase):
         self.assertTrue(named)
         self.assertEqual([line for line in named if not re.fullmatch(r"\S+==\S+ \\", line)], [])
         self.assertGreaterEqual(sum("--hash=sha256:" in line for line in lines), len(named))
+
+
+class TestDraftRelease(unittest.TestCase):
+    RUN = {"id": 7, "path": ".github/workflows/tests.yml", "event": "push", "head_branch": "main", "head_sha": "abc",
+           "status": "completed", "conclusion": "success", "head_repository": {"full_name": "owner/arc"}}
+
+    def find(self, *runs):
+        return draft_release.tested_run([{**self.RUN, **run} for run in runs], "abc", "owner/arc")
+
+    def test_only_a_passed_run_for_this_commit_of_main_counts(self):
+        self.assertEqual(self.find({}, {"id": 3, "conclusion": "failure"}), 7)
+        for other in ({"path": ".github/workflows/other.yml"}, {"event": "pull_request"}, {"head_branch": "fix/x"},
+                      {"event": "workflow_dispatch"}, {"head_sha": "abd"}, {"conclusion": "failure"},
+                      {"head_repository": {"full_name": "someone/arc"}},
+                      {"status": "in_progress", "conclusion": None}):
+            with self.subTest(other), self.assertRaises(SystemExit):
+                self.find(other)
+        with self.assertRaises(SystemExit):
+            self.find({}, {"id": 8, "conclusion": "failure"})  # the newest one decides
+        with self.assertRaises(SystemExit):
+            self.find()
+
+    def test_the_folder_holds_only_the_installer_of_this_version(self):
+        for names, ok in ((["ARC-Setup-1.2.3.exe"], True), (["ARC-Setup-1.2.4.exe"], False), ([], False),
+                          (["ARC-Setup-1.2.3.exe", "more.exe"], False)):
+            with self.subTest(names), tempfile.TemporaryDirectory() as folder:
+                for name in names:
+                    (Path(folder) / name).write_bytes(b"x")
+                if ok:
+                    self.assertEqual(draft_release.installer_in(folder, "1.2.3").name, names[0])
+                else:
+                    with self.assertRaises(SystemExit):
+                        draft_release.installer_in(folder, "1.2.3")
+
+    def test_the_notes_name_the_version_and_the_hash(self):
+        template = draft_release.NOTES.read_text(encoding="utf-8")
+        text = draft_release.notes(template, draft_release.arc_version(), "f" * 64)
+        self.assertIn(f"ARC-Setup-{draft_release.arc_version()}.exe", text)
+        self.assertIn("f" * 64, text)
+        self.assertIn("not production-ready", text)
+        for broken in ("{VERSION}", "{SHA256} {OTHER}"):
+            with self.subTest(broken), self.assertRaises(SystemExit):
+                draft_release.notes(broken, "1.2.3", "f" * 64)
 
 
 if __name__ == "__main__":
