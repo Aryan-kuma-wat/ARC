@@ -299,7 +299,7 @@ class TestCommandLine(unittest.TestCase):
         text, build = self.start()
         self.assertIn(arc.OFFLINE_DISCLOSURE, text)
         self.assertFalse(arc.build_engine(*build.call_args.args).is_live_mode)
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "not-a-real-key"}):
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "not-a-real-key"}):
             text, build = self.start("--live")
         self.assertIn(arc.LIVE_DISCLOSURE, text)
         self.assertIs(type(arc.build_engine(*build.call_args.args).reasoner.transport), GeminiHttpTransport)
