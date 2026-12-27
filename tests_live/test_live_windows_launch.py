@@ -368,13 +368,19 @@ class TestLiveBrowser(unittest.TestCase):
             time.sleep(0.25)
         print(f"\n[live] {command!r} status={result.status} requests={self.requests} msg={result.message!r}")
         print(render_trace(self.engine.get_last_trace()))
-        self.assertIn(path, self.requests, "the browser must ask for the exact address")
+        shown = [(w.process_name, w.title) for w in self.engine.window_resolver.enumerate_windows() if w.is_visible]
+        self.assertIn(path, self.requests, f"the browser must ask for the exact address; windows: {shown}")
         return result
 
     def test_addresses_arrive_unchanged_and_chains_continue(self):
         self.check_addresses("")
 
     def test_chrome_when_it_is_named(self):
+        # The first time ever, Chrome asks about signing in and opens no page before that is answered. This empty file
+        # is Chrome's own mark that it has been used, as it has on a PC whose user names Chrome.
+        used = os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data\First Run")
+        os.makedirs(os.path.dirname(used), exist_ok=True)
+        open(used, "a").close()
         self.check_addresses(" in chrome", "chrome.exe")
 
     def test_firefox_when_it_is_named(self):
