@@ -502,6 +502,9 @@ class TestWindows(WorkflowCase):
                 lines = self.run_goal(goal, "Open app", f"{step} the window that step 1 opens or uses")
                 self.assert_ends(lines, DONE, DONE)
                 self.assertTrue(happened(self.store_window("Settings")), goal)
+                # Settings opens again as large as it was closed.
+                self.assert_ends(self.run_goal("Restore Settings", "Restore window"), DONE)
+                self.assertFalse(user32.IsZoomed(self.store_window("Settings")), "a normal size again")
                 self.assert_ends(self.run_goal("Close Settings", "Close EVERY window of an app"), DONE)
         self.allow("notepad.exe")
         self.assert_ends(self.run_goal("Open Notepad then maximize Notepad", "Open app",

@@ -2549,6 +2549,11 @@ class WindowMoveAction(BaseWindowAction):
             return False, f"Cannot move hidden window (HWND {hwnd}).", {
                 "status": "WINDOW_HIDDEN", "hwnd": hwnd, "target": target
             }
+        # Not in validate(): an earlier step of the same chain may restore the window.
+        if target_info.display_state in (WindowDisplayState.MAXIMIZED, WindowDisplayState.MINIMIZED):
+            return False, f"The window is {target_info.display_state.value.lower()}. Restore it first, then move it.", {
+                "status": "WINDOW_NOT_RESTORED", "hwnd": hwnd, "target": target
+            }
 
         # Request window move through resolver abstraction
         ok_mv, moved, mv_msg, mv_err = self._safe_resolver_call(
@@ -2697,6 +2702,11 @@ class WindowResizeAction(BaseWindowAction):
         if not target_info.is_visible or target_info.display_state == WindowDisplayState.HIDDEN:
             return False, f"Cannot resize hidden window (HWND {hwnd}).", {
                 "status": "WINDOW_HIDDEN", "hwnd": hwnd, "target": target
+            }
+        # Not in validate(): an earlier step of the same chain may restore the window.
+        if target_info.display_state in (WindowDisplayState.MAXIMIZED, WindowDisplayState.MINIMIZED):
+            return False, f"The window is {target_info.display_state.value.lower()}. Restore it first, then resize it.", {
+                "status": "WINDOW_NOT_RESTORED", "hwnd": hwnd, "target": target
             }
 
         # Request window resize through resolver abstraction

@@ -41,6 +41,7 @@ import math
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
+from dataclasses import replace
 from typing import List, Optional
 
 from models import (
@@ -62,7 +63,7 @@ from window_resolver import (
     require_window_resolver,
 )
 from windows_resolver import WindowsApiResolver
-from actions import WindowMoveAction
+from actions import WindowMoveAction, WindowResizeAction
 from observer import Observer
 from verifier import Verifier
 from execution_engine import ExecutionEngine
@@ -462,6 +463,26 @@ class TestWindowMoveFalseSuccessPrevention(BaseMoveActionTestSetup):
         self.assertEqual(res.status, ExecutionStatus.FAILED)
         self.assertIn("Window HWND 101 X position is 500", res.matched_conditions)
         self.assertIn("Window HWND 101 Y position is 499, expected 500", res.unmatched_conditions)
+
+    def test_a_maximized_or_minimized_window_must_be_restored_first(self):
+        """Windows cannot move or resize it. The reason must say so, and an earlier step may still restore it."""
+        for action, change in ((WindowMoveAction, dict(x=1, y=2)), (WindowResizeAction, dict(width=300, height=200))):
+            for state in (WindowDisplayState.MAXIMIZED, WindowDisplayState.MINIMIZED):
+                with self.subTest(action=action.__name__, state=state):
+                    self.resolver.remove_window(101)
+                    self.resolver.add_window(replace(self.w_notepad, display_state=state))
+                    step = action(target="Untitled - Notepad", match_mode="title", window_resolver=self.resolver,
+                                  **change)
+                    self.assertTrue(step.validate()[0])
+                    before = (self.w_notepad.x, self.w_notepad.y, self.w_notepad.width, self.w_notepad.height)
+                    ok, message, data = step.execute()
+                    self.assertFalse(ok)
+                    self.assertEqual(data["status"], "WINDOW_NOT_RESTORED")
+                    self.assertIn(f"The window is {state.value.lower()}. Restore it first", message)
+                    now = self.resolver.get_window_by_hwnd(101)
+                    self.assertEqual((now.x, now.y, now.width, now.height), before)
+                    self.assertTrue(self.resolver.restore_window(101))
+                    self.assertTrue(step.execute()[0])
 
     def test_move_refusal_by_resolver(self):
         """Resolver refuses movement (e.g. permission/OS refusal)."""
