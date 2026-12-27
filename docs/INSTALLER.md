@@ -52,6 +52,10 @@ The installer appears in `dist\`, which git ignores. The version number is in `a
 
 PyInstaller normally sets `TCL_LIBRARY` and `TK_LIBRARY` for good in a program that uses Tk. Every program that ARC opens would inherit them, and other Tk programs would break. `ARC.spec` leaves that step out, and `arc_window.start_tk` sets them only while Tk starts. A test builds a small program with `ARC.spec` and checks what a program that it opens gets.
 
+## Make a release
+
+Start the `draft release` workflow on `main` (Actions > draft release > Run workflow). It takes the installer that the `tests` workflow built and tested for that commit, and makes a draft release with its SHA-256 and the text of [`RELEASE_NOTES.md`](RELEASE_NOTES.md). It stops if those tests have not passed or if the version was used before. A draft is visible only to people who can write to this repository. Read it, then publish it by hand.
+
 ## What CI checks
 
 Every GitHub action is pinned to one commit, every Python build tool to a hash, and Inno Setup is compared with a known hash before it builds anything.
