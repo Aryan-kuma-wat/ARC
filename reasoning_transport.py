@@ -48,6 +48,15 @@ class TransportAuthError(TransportError):
     pass
 
 
+class MissingKeyError(TransportAuthError):
+    """Raised when no Gemini key is set, so nothing was sent."""
+
+
+def gemini_key_is_set() -> bool:
+    """Whether GEMINI_API_KEY holds anything. Only Gemini itself can say if the key works."""
+    return bool(os.environ.get("GEMINI_API_KEY", "").strip())
+
+
 class TransportTimeoutError(TransportError):
     """Raised when transport times out waiting for provider response."""
     pass
@@ -589,7 +598,7 @@ class GeminiHttpTransport(HttpTransport):
         api_key = self.api_key or os.environ.get("GEMINI_API_KEY")
         if not api_key or not isinstance(api_key, str) or not api_key.strip():
             raise self._not_sent(
-                TransportAuthError("GEMINI_API_KEY environment variable is missing or empty."),
+                MissingKeyError("GEMINI_API_KEY environment variable is missing or empty."),
                 "AUTH_ERROR", self.model or DEFAULT_GEMINI_MODEL)
 
         model_name = self.model or os.environ.get("ARC_GEMINI_MODEL", DEFAULT_GEMINI_MODEL)

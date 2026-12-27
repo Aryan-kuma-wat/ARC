@@ -38,6 +38,7 @@ from reasoning_transport import (
     ReasoningTransport,
     MockTransport,
     HttpTransport,
+    MissingKeyError,
     TransportError,
     TransportTimeoutError,
 )
@@ -269,8 +270,13 @@ class ArcEngine:
             )
             return None, err_res
         except TransportError as exc:
+            if isinstance(exc, MissingKeyError):
+                message = ("ARC's fixed rules don't know this request, and ARC can't ask Gemini because "
+                           "GEMINI_API_KEY is missing or empty. Type 'help' for what works without one.")
+            else:
+                message = f"Reasoning transport failure: {exc}"
             err_res = StepExecutionResult(
-                message=f"Reasoning transport failure: {exc}",
+                message=message,
                 success=False,
                 execution_status=ExecutionStatus.FAILED,
                 failure_category=FailureCategory.REASONING_FAILED,
