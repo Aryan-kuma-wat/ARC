@@ -28,6 +28,8 @@ from window_resolver import (
     STORE_FRAME_CLASS,
     STORE_FRAME_HOST,
     IWindowResolver,
+    is_starting_store_app,
+    is_store_frame,
     is_valid_hwnd,
 )
 
@@ -275,6 +277,17 @@ class WindowsApiResolver(IWindowResolver):
         else:
             self._user32.EnumChildWindows(parent, callback, 0)
         return pids
+
+    def get_store_app_id(self, window: Optional[WindowInfo]) -> Optional[str]:
+        """
+        Read-only. Only for a frame that the shared frame host owns and whose app is already identified, so that no
+        other program can pass its own window off as a Store app.
+        """
+        if not is_store_frame(window) or is_starting_store_app(window):
+            return None
+        if (self._process_image_name(window.pid) or "").lower() != STORE_FRAME_HOST:
+            return None
+        return self._frame_app_id(window.hwnd)
 
     def _store_app_process_name(self, hwnd: int, host_pid: int) -> Optional[str]:
         """

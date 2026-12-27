@@ -48,6 +48,8 @@ from window_resolver import IWindowResolver, WindowResolverError
 from actions import (
     is_positional_or_relational_window_target,
     is_raw_numeric_window_target,
+    WindowFocusAction,
+    _resolve_process_name,
     is_tab_close_command,
     is_tab_reference_text,
 )
@@ -1434,6 +1436,8 @@ class ArcEngine:
                             failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
                         )
 
+            actions = self._name_the_new_window(actions)
+
             # Phase 2: Pre-Execution Preparation (all steps validated, resolved, planned preflight)
             prepared_steps = []
             for i, action_cmd in enumerate(actions, 1):
@@ -1663,7 +1667,7 @@ class ArcEngine:
                     expected_identity = None
                     if i in bindings:
                         antecedent = bindings[i]
-                        expected_identity = launch_identity.get(antecedent)
+                        expected_identity = self._wait_for_opened_window(launch_identity.get(antecedent))
                         if not expected_identity or not (expected_identity.get("pids") or expected_identity.get("hwnds")):
                             # The antecedent ran, but ARC has no verified PID for what it opened, so the
                             # window this step would act on cannot be tied to it: refuse before dispatch.
@@ -1719,6 +1723,7 @@ class ArcEngine:
                                          dispatched=False)
                     break
 
+                windows_before = self._open_window_handles() if i in bindings.values() else None
                 with self.execution_engine.approval_scope(approval, i):
                     res = self._execute_plan_safely(pre_plan)
                 all_action_results.extend(res.action_results)
@@ -1748,6 +1753,8 @@ class ArcEngine:
                     self.context_store.update_from_execution(res, pre_intents[0])
                 identity = self._launch_identity_from_result(res)
                 if identity is not None:
+                    if windows_before is not None:
+                        identity["windows_before"] = windows_before
                     launch_identity[i] = identity
 
                 if i < total_actions:
@@ -1846,6 +1853,85 @@ class ArcEngine:
             previous_goal = intent.goal
         return None
 
+    # The same window command about "it".
+    _ABOUT_IT = {
+        "FOCUS_WINDOW": "focus it", "MINIMIZE_WINDOW": "minimize it", "MAXIMIZE_WINDOW": "maximize it",
+        "RESTORE_WINDOW": "restore it", "MOVE_WINDOW": "move it to {x} {y}",
+        "RESIZE_WINDOW": "resize it to {width}x{height}",
+    }
+
+    def _name_the_new_window(self, actions: List[str]) -> List[str]:
+        """
+        "open notepad then maximize notepad": while Notepad isn't open, the second step can only mean the window that the
+        first one opens, so it becomes "maximize it" and gets the same checks. That is done only if the step directly
+        after the open, or after other steps like this one, names the same known app. If the app has a window already,
+        or that cannot be told, the step stays as typed. A close is never changed: "close notepad" means every Notepad.
+        """
+        result, opened = [], None
+        for command in actions:
+            intent = self.intent_parser.parse(command)
+            goal, entities = getattr(intent, "goal", None), getattr(intent, "entities", None) or {}
+            name = entities.get("target") or entities.get("target_app")
+            process = _resolve_process_name(name) if isinstance(name, str) else None
+            if goal in ("OPEN_APP", "OPEN_TARGET"):
+                opened = process.lower() if process else None
+            elif goal in self._ABOUT_IT and name == "it":
+                pass  # still about the same window
+            elif goal in self._ABOUT_IT and process and process.lower() == opened:
+                about_it = self._ABOUT_IT[goal].format_map(entities)
+                again = self.intent_parser.parse(about_it)
+                if (again.goal, again.entities) == (goal, {**entities, "target": "it"}) and not self._has_window(name):
+                    command = about_it
+                else:
+                    opened = None
+            else:
+                opened = None
+            result.append(command)
+        return result
+
+    def _has_window(self, name: str) -> bool:
+        """The named app has a window now, or that cannot be told."""
+        try:
+            return WindowFocusAction(name, self.window_resolver).is_target_open()
+        except Exception:
+            return True
+
+    def _open_window_handles(self) -> Optional[frozenset]:
+        try:
+            return frozenset(w.hwnd for w in self.window_resolver.enumerate_windows())
+        except Exception:
+            return None
+
+    _NEW_WINDOW_CHECKS, _NEW_WINDOW_INTERVAL = 50, 0.1
+
+    def _wait_for_opened_window(self, identity: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """
+        What an app launch opened, once its window is in front, or ``identity`` as it was after about five seconds; the
+        checks that follow then refuse. Read-only.
+
+        ARC cannot follow a Store app by process, because Windows starts it and one shared program owns its window. Its
+        window is accepted if it is in front, Windows says that it shows the app that ARC opened, and it is either new
+        or the app's only window.
+        """
+        if not identity or identity.get("hwnds"):
+            return identity
+        pids, app_id = identity.get("pids") or [], identity.get("store_app_id")
+        before = identity.get("windows_before")
+        for _ in range(self._NEW_WINDOW_CHECKS):
+            try:
+                front = self.window_resolver.get_foreground_window()
+                if front is not None and front.pid in pids:
+                    return identity
+                if front is not None and app_id and not pids and before is not None:
+                    shown = [w.hwnd for w in self.window_resolver.enumerate_windows()
+                             if (self.window_resolver.get_store_app_id(w) or "").lower() == app_id.lower()]
+                    if front.hwnd in shown and (front.hwnd not in before or shown == [front.hwnd]):
+                        return {"pids": [], "hwnds": [front.hwnd]}
+            except Exception:
+                return identity
+            time.sleep(self._NEW_WINDOW_INTERVAL)
+        return identity
+
     def _bind_chain_contextual_steps(self, prepared_steps: list):
         """
         Map each deferred contextual step (1-based index) to the app-launch step it refers to: the nearest
@@ -1924,7 +2010,7 @@ class ArcEngine:
         try:
             if getattr(res, "status", None) != ExecutionStatus.SUCCESS:
                 return None
-            launched_pid = None
+            launched_pid = store_app_id = None
             for item in reversed(list(getattr(res, "action_results", None) or [])):
                 data = item.get("data") if isinstance(item, dict) else None
                 if not isinstance(data, dict):
@@ -1936,6 +2022,10 @@ class ArcEngine:
                 pid = data.get("launched_pid")
                 if launched_pid is None and isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
                     launched_pid = pid
+                if isinstance(data.get("uwp_app_id"), str) and data["uwp_app_id"]:
+                    store_app_id = data["uwp_app_id"]
+            if store_app_id:
+                return {"pids": [], "hwnds": [], "store_app_id": store_app_id}
             for entry in reversed(list(getattr(res, "observations", None) or [])):
                 if not isinstance(entry, dict):
                     continue

@@ -208,6 +208,41 @@ class TestShownPlanIsTheRealPlan(PermissionTestCase):
         self.assertIn("Move the window that step 1 opens or uses", user.shown[0])
         self.assertIn("10, 20", user.shown[0])
 
+    def test_a_window_step_can_name_the_app_that_the_step_before_opens(self):
+        for command, dispatched in (
+            ("open notepad then maximize notepad", ["launched notepad.exe"]),
+            ("open notepad and move the Notepad window to 10 20", ['launched notepad.exe {"x": 10, "y": 20}']),
+            ("open notepad then maximize notepad then minimize notepad", ["launched notepad.exe"] * 2),
+            ("open notepad then maximize it then minimize notepad", ["launched notepad.exe"] * 2),
+        ):
+            with self.subTest(command):
+                user = ScriptedUser(YES)
+                world = self.world(user)
+                result = self.run_command(world, command)
+                self.assertEqual(result.status, ExecutionStatus.SUCCESS, result.message)
+                self.assertIn("the window that step 1 opens or uses", user.shown[0])
+                self.assertEqual([d["params"]["resolved"] for d in world.dispatched[1:]], dispatched)
+
+    def test_only_when_the_name_can_mean_nothing_else(self):
+        for command in ("open notepad then maximize calculator",
+                        "open notepad then open calculator then maximize notepad", "open github.com then maximize chrome", "maximize notepad then open notepad"):
+            with self.subTest(command):
+                user = ScriptedUser(YES)
+                world = self.world(user)
+                self.assertFalse(self.run_command(world, command).success)
+                self.assertEqual((world.dispatched, user.shown), ([], []))
+
+    def test_an_open_window_of_that_app_is_shown_by_its_title(self):
+        user = ScriptedUser(NO)
+        self.run_command(self.world(user, windows=["notepad"]), "open notepad then maximize notepad")
+        self.assertNotIn("the window that step 1", user.shown[0])
+        self.assertIn("Notepad", user.shown[0])
+
+    def test_close_by_name_still_means_every_window(self):
+        user = ScriptedUser(NO)
+        self.run_command(self.world(user), "open notepad then close notepad")
+        self.assertIn("Close EVERY window", user.shown[0])
+
 
 class TestPlanCannotChangeAfterTheAnswer(PermissionTestCase):
     def assert_stopped(self, world, result):

@@ -67,6 +67,16 @@ def is_store_frame(window: Any) -> bool:
     return getattr(window, "class_name", None) == STORE_FRAME_CLASS
 
 
+def is_starting_store_app(window: Any) -> bool:
+    """
+    True for a visible Store app window whose app cannot be told yet: Windows draws the frame first and the app fills it
+    a moment later. A frame can also stay like this, so whoever waits for it needs a time limit.
+    """
+    name = getattr(window, "process_name", None)
+    return (is_store_frame(window) and getattr(window, "is_visible", False) is True
+            and (not isinstance(name, str) or os.path.basename(name.strip()).lower() in ("", STORE_FRAME_HOST)))
+
+
 EXPLORER = "explorer.exe"
 _EXPLORER_FOLDER_CLASSES = frozenset({"CabinetWClass", "ExploreWClass"})
 
@@ -334,6 +344,11 @@ class IWindowResolver(ABC):
             clean = raw.strip()
             if clean:
                 return os.path.basename(clean)
+        return None
+
+
+    def get_store_app_id(self, window: Optional[WindowInfo]) -> Optional[str]:
+        """The application id of the Store app shown in ``window``, or None if it is something else or unknown."""
         return None
 
 

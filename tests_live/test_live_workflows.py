@@ -466,9 +466,7 @@ class TestWindows(WorkflowCase):
                 self.assert_ends(self.run_exact_open("Open Settings"), DONE)
                 self.assertTrue(_wait_until(lambda: self.store_window("Settings"), 30), "Settings must open")
                 settings = self.store_window("Settings")
-                # Until the app has drawn its part, the frame shows a splash screen and ARC refuses it as unknown.
-                self.assertTrue(_wait_until(lambda: user32.FindWindowExW(settings, None, "Windows.UI.Core.CoreWindow",
-                                                                         None), 30), "Settings must be shown")
+                # No wait here: the frame may still show a splash screen, and ARC must wait until it knows the app.
                 self.assertEqual(owner(settings), owner(other), "both windows must have the same owner")
                 from windows_resolver import WindowsApiResolver
                 shown = [(w.hwnd, w.process_name, WindowsApiResolver()._frame_app_id(w.hwnd)) for w in windows()
@@ -491,6 +489,23 @@ class TestWindows(WorkflowCase):
                 self.assertFalse(user32.IsWindow(settings) and user32.IsWindowVisible(settings), "Settings is open")
                 self.assert_ends(lines, DONE)
                 self.assertTrue(user32.IsWindow(other) and not user32.IsIconic(other), "Windows Security was changed")
+
+    def test_a_command_can_go_on_with_the_window_it_opened(self):
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        self.may_show |= {"Settings"}
+        self.allow("explorer.exe", times=2)
+        for goal, step, happened in (("Open Settings then maximize it", "Maximize", user32.IsZoomed),
+                                     ("Open Settings then minimize Settings", "Minimize", user32.IsIconic)):
+            with self.subTest(goal):
+                lines = self.run_goal(goal, "Open app", f"{step} the window that step 1 opens or uses")
+                self.assert_ends(lines, DONE, DONE)
+                self.assertTrue(happened(self.store_window("Settings")), goal)
+                self.assert_ends(self.run_goal("Close Settings", "Close EVERY window of an app"), DONE)
+        self.allow("notepad.exe")
+        self.assert_ends(self.run_goal("Open Notepad then maximize Notepad", "Open app",
+                                       "Maximize the window that step 1 opens or uses"), DONE, DONE)
 
     def test_negative_close_of_another_app_needs_permission(self):
         """The spec's negative case is about a close that is not authorized: window controls off."""
