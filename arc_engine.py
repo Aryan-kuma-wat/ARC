@@ -159,6 +159,7 @@ class ArcEngine:
         saved_sites: Optional[SavedSites] = None,
     ):
         self.state = self.STATE_INACTIVE
+        self._chain_context: Optional[ExecutionContext] = None  # set while the steps of a chain run
         self.live = live
         self.intent_parser = IntentParser()
         self.app_resolver = AppResolver()
@@ -1260,6 +1261,15 @@ class ArcEngine:
                 success=False,
                 execution_status=val_status or ExecutionStatus.FAILED,
                 failure_category=val_cat or FailureCategory.ACTION_VALIDATION_FAILED
+            )
+        # A chain was checked as a whole, before the user approved it.
+        no_effect = None if self._chain_context else self._find_move_without_effect([("", plan, resolved_intents)], {})
+        if no_effect is not None:
+            return StepExecutionResult(
+                message=no_effect[1],
+                success=False,
+                execution_status=ExecutionStatus.FAILED,
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED
             )
 
         # Check for multiple file search matches during planning for ambiguous targets

@@ -281,15 +281,17 @@ class TestShownPlanIsTheRealPlan(PermissionTestCase):
             (big, "restore it then move notepad to 0 0", False),
             (None, "move notepad to 0 0", False),
         ):
-            with self.subTest(command, state=state):
-                user = ScriptedUser(NO)
-                world = self.world(user, windows=["*notepad", "chrome"])
-                if state is not None:
-                    world.windows.add_window(replace(
-                        world.windows.remove_window(101), display_state=state, is_foreground=state is big))
-                result = self.run_command(world, command)
-                self.assertEqual((world.dispatched, len(user.shown)), ([], 0 if refused else 1), result.message)
-                self.assertEqual("Restore it first" in result.message, refused, result.message)
+            # The terminal uses process_command, which plans a single command on its own path.
+            for run in (lambda w, c: self.run_command(w, c).message, lambda w, c: w.engine.process_command(c)):
+                with self.subTest(command, state=state):
+                    user = ScriptedUser(NO)
+                    world = self.world(user, windows=["*notepad", "chrome"])
+                    if state is not None:
+                        world.windows.add_window(replace(
+                            world.windows.remove_window(101), display_state=state, is_foreground=state is big))
+                    message = run(world, command)
+                    self.assertEqual((world.dispatched, len(user.shown)), ([], 0 if refused else 1), message)
+                    self.assertEqual("Restore it first" in message, refused, message)
 
     def test_close_by_name_still_means_every_window(self):
         user = ScriptedUser(NO)
