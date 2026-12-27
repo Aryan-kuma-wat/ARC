@@ -323,18 +323,19 @@ class TestLiveStartMenuShortcutParsing(unittest.TestCase):
 
 @unittest.skipUnless(LIVE_ENABLED, LIVE_SKIP_REASON)
 class TestLiveBrowser(unittest.TestCase):
-    """M12: the real default browser asks a web server on this machine for exactly the address ARC was given."""
+    """M12: a real browser asks a web server on this machine for exactly the address ARC was given."""
 
     def setUp(self):
         import http.server
         import threading
         from arc_engine import ArcEngine
 
-        self.requests = requests = []
+        self.requests, self.agents = requests, agents = [], set()
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 requests.append(self.path)
+                agents.add(self.headers.get("User-Agent", ""))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
@@ -353,12 +354,14 @@ class TestLiveBrowser(unittest.TestCase):
         self.engine.state = ArcEngine.STATE_ACTIVE
         browser = self.engine.web_resolver.resolve_browser()
         self.assertIsNotNone(browser, "the runner has Edge and Chrome")
-        image = os.path.basename(browser).lower()
-        browser_before, notepad_before = _pids(image), _notepad_pids()
-        self.addCleanup(lambda: _kill((_pids(image) - browser_before) | (_notepad_pids() - notepad_before)))
+        images = {os.path.basename(browser).lower(), "chrome.exe", "firefox.exe"}
+        browsers_before, notepad_before = {i: _pids(i) for i in images}, _notepad_pids()
+        self.addCleanup(lambda: _kill(set().union(*(_pids(i) - browsers_before[i] for i in images))
+                                      | (_notepad_pids() - notepad_before)))
 
     def run_and_wait(self, command, path):
         from trace_report import render_trace
+        from windows_resolver import WindowsApiResolver
 
         result = self.engine.process_command_to_result(command)
         deadline = time.time() + 45
@@ -366,20 +369,38 @@ class TestLiveBrowser(unittest.TestCase):
             time.sleep(0.25)
         print(f"\n[live] {command!r} status={result.status} requests={self.requests} msg={result.message!r}")
         print(render_trace(self.engine.get_last_trace()))
-        self.assertIn(path, self.requests, "the browser must ask for the exact address")
+        shown = [(w.process_name, w.title) for w in WindowsApiResolver().enumerate_windows() if w.is_visible]
+        self.assertIn(path, self.requests, f"the browser must ask for the exact address; windows: {shown}")
         return result
 
     def test_addresses_arrive_unchanged_and_chains_continue(self):
+        self.check_addresses("")
+
+    def test_chrome_when_it_is_named(self):
+        # The first time ever, Chrome asks about signing in and opens no page before that is answered. This empty file
+        # is Chrome's own mark that it has been used, as it has on a PC whose user names Chrome.
+        used = os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data\First Run")
+        os.makedirs(os.path.dirname(used), exist_ok=True)
+        open(used, "a").close()
+        self.check_addresses(" in chrome", "chrome.exe")
+
+    def test_firefox_when_it_is_named(self):
+        self.check_addresses(" in firefox", "firefox.exe")
+
+    def check_addresses(self, where, image=None):
         from models import ExecutionStatus
 
-        first = self.run_and_wait(f"open {self.address}/First/Page_/?Q=C%23+%26+x", "/First/Page_/?Q=C%23+%26+x")
+        first = self.run_and_wait(f"open {self.address}/First/Page_/?Q=C%23+%26+x{where}", "/First/Page_/?Q=C%23+%26+x")
         self.assertEqual(first.status, ExecutionStatus.PARTIAL, first.message)
+        if image:
+            name = {"chrome.exe": "Chrome/", "firefox.exe": "Firefox/"}[image]
+            self.assertTrue(all(name in a and "Edg/" not in a for a in self.agents), self.agents)
 
         # The browser is running now, as it usually is. The website step must not stop the chain.
         for number in range(3):
             with self.subTest(number=number):
                 before = _notepad_pids()
-                self.run_and_wait(f"open {self.address}/Chain{number} then open notepad", f"/Chain{number}")
+                self.run_and_wait(f"open {self.address}/Chain{number}{where} then open notepad", f"/Chain{number}")
                 self.assertTrue(_notepad_pids() - before, "the step after the website must run")
                 # What Observer relies on when it sees no new browser process.
                 self.assertEqual(self.engine.executor.last_browser_process.wait(timeout=15), 0)
