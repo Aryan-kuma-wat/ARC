@@ -61,6 +61,7 @@ class BaseIntegrityTestCase(unittest.TestCase):
 
         self._hermetic_app_resolver = self._make_hermetic_app_resolver()
         self.engine = ArcEngine()
+        self.engine.state = ArcEngine.STATE_ACTIVE
         self.engine.app_resolver = self._hermetic_app_resolver
         self.engine.planner.app_resolver = self._hermetic_app_resolver
         use_executor_trusting(self.engine, self._hermetic_app_resolver)
@@ -139,6 +140,7 @@ class TestGate5C2ActionIntegrity(BaseIntegrityTestCase):
         """Close Chrome -> CLOSE_APP/chrome is ACCEPTED (with explicit engine allow_close=True)."""
         mock_close.return_value = (True, "closed")
         engine = ArcEngine(allow_close=True)
+        engine.state = ArcEngine.STATE_ACTIVE
         engine.app_resolver = self._hermetic_app_resolver
         engine.planner.app_resolver = self._hermetic_app_resolver
         use_executor_trusting(engine, self._hermetic_app_resolver)
