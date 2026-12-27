@@ -84,7 +84,7 @@ on the provider side, but it is **not trusted**: the local parser re-validates e
 | R7 | Any registry, schema, precondition, authorization or freeze failure | `PlanValidator`, `ExecutionEngine` Phase 1 [F] |
 | R8 | User denies, or no interactive user (denied by default). Every command that acts on the desktop asks, except one app or website that the user named exactly (owner decision, 2026-12-24, replacing "exact ones included" of 2026-12-23). A model's plan always asks | `permission.py`, asked by `ExecutionEngine` between Phase 1 and Phase 2 [F] |
 | R9 | **M9.2.2:** the model proposes `CLOSE_APP`, which closes every window of an app, and the command is anything more than a close word and that app's name ("shut the notepad you opened"). R6 now also covers category commands ("shut my browser"), where the model would pick the app | `_check_app_wide_close_wording`, `_reconcile_by_mode` [F] |
-| R10 | **M27:** the model proposes a place or size for a window with a number that the user did not type ("Resize Chrome" answered with 800 by 600) | `_check_numbers_were_typed` [F] |
+| R10 | **M27:** the model proposes a place or size for a window with a number that the user did not type, that belongs to a name ("site2.com"), or that was already used ("Resize Chrome" answered with 800 by 600) | `_check_numbers_were_typed` [F] |
 
 ## 6. Prompt-injection defenses
 

@@ -37,7 +37,9 @@ jobs:
           python-version: "3.12"
       - name: Install Ollama and the model
         run: |
-          curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION=0.40.25 sh
+          curl -fsSL https://raw.githubusercontent.com/ollama/ollama/v0.40.25/scripts/install.sh -o install.sh
+          echo "17659c2456c9e65a3b11056b76da51774911cb822f47bf44f7f3ecc0c40528a8  install.sh" | sha256sum -c
+          OLLAMA_VERSION=0.40.25 sh install.sh
           # The installer starts the server only if systemd has finished starting, which is not so on every runner.
           up() { for _ in $(seq "$1"); do ollama list >/dev/null 2>&1 && return; sleep 1; done; return 1; }
           up 10 || { nohup ollama serve > ollama.log 2>&1 & up 60; } || { cat ollama.log; exit 1; }
