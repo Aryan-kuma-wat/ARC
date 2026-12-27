@@ -1,0 +1,61 @@
+name: local model eval
+
+# Scores small models that run on an ordinary computer without a graphics card with ARC's planner eval, through the
+# transport that --local uses. No key, no cost, and no other computer sees a request: the cases are public test data.
+# Runs when started by hand, and at every push to a pull request that changes this file. It never gates a merge.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Ollama models as a JSON list"
+        default: '["gemma4:e2b", "gemma4:e4b"]'
+      runs:
+        description: "Runs of every case"
+        type: number
+        default: 3  # what the gate in docs/PLANNER_DESIGN.md section 9 needs
+  pull_request:
+    paths: [".github/workflows/local-model-eval.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  score:
+    runs-on: ubuntu-latest  # nothing here touches a desktop
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(inputs.models || '["gemma4:e2b", "gemma4:e4b"]') }}
+    env:
+      MODEL: ${{ matrix.model }}
+      RUNS: ${{ inputs.runs || 3 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12"
+      - name: Install Ollama and the model
+        run: |
+          curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION=0.40.25 sh
+          # The installer starts the server only if systemd has finished starting, which is not so on every runner.
+          up() { for _ in $(seq "$1"); do ollama list >/dev/null 2>&1 && return; sleep 1; done; return 1; }
+          up 10 || { nohup ollama serve > ollama.log 2>&1 & up 60; } || { cat ollama.log; exit 1; }
+          ollama pull "$MODEL"
+          ollama list
+          nproc; free -g
+      - name: Load the model once, so that loading time does not count
+        run: ollama run "$MODEL" "Say OK." --think=false < /dev/null || ollama run "$MODEL" "Say OK." < /dev/null
+      - name: Score it
+        shell: bash
+        run: |
+          set -o pipefail
+          python eval/run_planner_eval.py --provider ollama --model "$MODEL" --runs "$RUNS" --out-dir out | tee score.txt
+      - name: Show the reports
+        if: always()
+        run: cat out/*.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: always()
+        with:
+          name: score-${{ strategy.job-index }}
+          path: out

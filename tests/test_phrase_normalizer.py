@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +30,7 @@ if EVAL_DIR not in sys.path:
 import planner_engine_eval as engine_eval
 import planner_eval_core as core
 from app_resolver import AppResolver
+from arc_engine import ArcEngine
 from file_resolver import FileResolver
 from phrase_normalizer import PhraseNormalizer
 from web_resolver import WebResolver
@@ -161,6 +163,28 @@ class TestNothingRunsWhenAWordIsUnexplained(EngineTestCase):
             with self.subTest(goal=goal):
                 self.assertEqual(self.run_goal(goal, model="close_app")[0], [])
         self.assertEqual(self.run_goal("shut chrome", model="close_app")[0], [("AppClose", "every chrome")])
+
+    def test_a_model_cannot_make_up_a_size(self):
+        """R10: gemma4:e2b answered "Resize Chrome" with 800 by 600."""
+        for goal in ("resize chrome", "resize chrome to 800", "resize chrome to 8006001"):
+            with self.subTest(goal=goal):
+                self.assertEqual(self.run_goal(goal, model="resize")[0], [])
+        self.assertIn("Type the place or size yourself", self.run_goal("resize chrome", model="resize")[1])
+
+    def test_which_numbers_count_as_typed(self):
+        for command, numbers, ok in (
+            ("resize chrome to 800x600", {"width": 800, "height": 600}, True),
+            ("resize chrome to 600 by 600", {"width": 600, "height": 600}, True),
+            ("resize chrome to 600", {"width": 600, "height": 600}, False),
+            ("move chrome to -100, 50", {"x": -100, "y": 50}, True),
+            ("move chrome to 100, 50", {"x": -100, "y": 50}, False),
+            ("move chrome to 10-20", {"x": 10, "y": 20}, True),
+            ("move chrome to the corner", {"x": 0, "y": 0}, False),
+            ("maximize chrome", {}, True),
+        ):
+            with self.subTest(command, numbers=numbers):
+                proposal = SimpleNamespace(proposed_intents=[SimpleNamespace(entities={"target": "chrome", **numbers})])
+                self.assertEqual(ArcEngine._check_numbers_were_typed(command, proposal)[0], ok)
 
 
 class TestFilesInsideFolders(EngineTestCase):

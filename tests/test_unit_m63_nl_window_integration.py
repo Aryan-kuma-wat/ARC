@@ -304,7 +304,7 @@ class TestM63RegistryGeminiSchemaAndDispatch(unittest.TestCase):
         engine_gemini.planner.app_resolver = herm_empty
         engine_gemini.state = ArcEngine.STATE_ACTIVE
 
-        res_gem = engine_gemini.process_command_to_result("prepare workspace")
+        res_gem = engine_gemini.process_command_to_result("prepare workspace at 120 140")  # R10: the numbers must be typed
         self.assertEqual(res_gem.status, ExecutionStatus.FAILED)
         self.assertIn("not authorized", res_gem.message.lower())
         self.assertEqual(win_res.calls, [])
