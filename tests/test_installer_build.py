@@ -7,25 +7,33 @@ Threats covered: a library packed without its licence, and a build step that som
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from installer import third_party_notices
 
 ROOT = Path(__file__).resolve().parent.parent
 LICENCE = "\n".join(third_party_notices.IN_PYTHONS_LICENCE.values())
 
+# One phrase of every part that is compiled into python312.dll or packed as one of its modules.
+INSIDE_PYTHON = ("Makoto Matsumoto and Takuji Nishimura", "WIDE Project", "Timothy O'Malley <", "Autonomous Zones",
+                 "Lance Ellinghouse", "Secret Labs AB", "Marek Majkowski <", "Lucent Technologies", "Don Owens",
+                 "Sun Microsystems, Inc. be liable", "MagicStack Inc.", "HACL* Contributors")
+
 
 class TestNotices(unittest.TestCase):
     def test_a_library_that_nobody_looked_up_is_named(self):
         known = ["python312.dll", "_ssl.pyd", "VCRUNTIME140.dll", "api-ms-win-crt-math-l1-1-0.dll", "libffi-8.dll",
-                 "libcrypto-3.dll", "libssl-3-x64.dll", "sqlite3.dll", "tcl86t.dll", "base_library.zip", "init.tcl"]
+                 "libcrypto-3.dll", "libssl-3-x64.dll", "sqlite3.dll", "_ctypes.pyd", "unicodedata.pyd", "pyexpat.pyd",
+                 "_tkinter.pyd", "tcl86t.dll", "base_library.zip", "init.tcl"]
         self.assertEqual(third_party_notices.unknown_libraries(known), [])
-        new = ["PIL\\_imaging.cp312-win_amd64.pyd", "evil.dll", "libcrypto-3.dll.dll", "xpython312.dll", "tool.EXE"]
+        new = ["win32api.pyd", "_cffi_backend.pyd", "PIL\\_imaging.cp312-win_amd64.pyd", "evil.dll", "libcrypto-3.dll.dll",
+               "xpython312.dll", "tool.EXE"]
         self.assertEqual(third_party_notices.unknown_libraries(known + new),
                          sorted(name.split("\\")[-1] for name in new))
 
     def test_the_file_holds_both_parts(self):
         text = third_party_notices.notices(LICENCE)
-        for part in ("Expat maintainers", "Stefan Krah", "Mark Adler", LICENCE):
+        for part in ("Expat maintainers", "Stefan Krah", "Mark Adler", LICENCE, *INSIDE_PYTHON):
             self.assertIn(part, text)
 
     def test_a_licence_that_is_missing_stops_the_build(self):
@@ -34,6 +42,8 @@ class TestNotices(unittest.TestCase):
                 third_party_notices.notices(LICENCE.replace(words, ""))
         with self.assertRaisesRegex(SystemExit, "evil.dll"):
             third_party_notices.write("no such folder", ["evil.dll"])
+        with mock.patch("sys.version_info", (3, 13, 0)), self.assertRaisesRegex(SystemExit, "another Python"):
+            third_party_notices.write("no such folder", [])
 
 
 class TestBuildSteps(unittest.TestCase):

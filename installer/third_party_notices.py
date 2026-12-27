@@ -1,9 +1,10 @@
 """
 Writes THIRD-PARTY-LICENSES.txt, the licences of everything that the installer packs besides ARC. ARC.spec calls it.
 
-Python's own LICENSE.txt for Windows holds most of them, so it is copied from the Python that builds ARC. The rest is in
-third_party_notices.txt. LIBRARIES says who made each packed library. A library that is not listed, or a licence that is
-missing, stops the build: someone must then look up its licence first.
+Python's own LICENSE.txt for Windows holds most of them, so it is copied from the Python that builds ARC. The code of
+others inside Python itself is in python_incorporated_software.txt, and the rest in third_party_notices.txt. LIBRARIES
+says who made each packed library. A library that is not listed, or a licence that is missing, stops the build: someone
+must then look up its licence first.
 """
 
 import re
@@ -14,7 +15,8 @@ PYTHON, MICROSOFT, OPENSSL, LIBFFI, SQLITE = "Python", "Microsoft", "OpenSSL", "
 # Every file with one of these endings must be listed.
 LIBRARY = re.compile(r"\.(dll|pyd|exe)$", re.IGNORECASE)
 LIBRARIES = (
-    (r"python3\d*\.dll|_?[a-z0-9]+\.pyd|unicodedata\.pyd", PYTHON),
+    (r"python3\d*\.dll", PYTHON),
+    (rf"({'|'.join(map(re.escape, sorted(sys.stdlib_module_names)))})\.pyd", PYTHON),
     (r"vcruntime140(_1)?\.dll|ucrtbase\.dll|api-ms-win-[a-z0-9-]+\.dll", MICROSOFT),
     (r"lib(crypto|ssl)-3(-x64)?\.dll", OPENSSL),
     (r"libffi-8\.dll", LIBFFI),
@@ -29,6 +31,8 @@ IN_PYTHONS_LICENCE = {
     "Tcl/Tk": "Regents of the University of",
 }
 OWN_TEXT = Path(__file__).with_name("third_party_notices.txt")
+INSIDE_PYTHON = Path(__file__).with_name("python_incorporated_software.txt")
+INSIDE_PYTHON_VERSION = (3, 12)  # the Python whose documentation that file is from
 
 
 def unknown_libraries(names):
@@ -44,12 +48,15 @@ def notices(python_licence):
     if missing:
         raise SystemExit(f"Python's LICENSE.txt does not have the licence of {', '.join(missing)}. Find it first.")
     return (OWN_TEXT.read_text(encoding="utf-8") + "\n" + "=" * 78 + "\nPython, and the libraries that come with it\n"
-            + "=" * 78 + "\n\n" + python_licence)
+            + "=" * 78 + "\n\n" + python_licence + "\n" + "=" * 78 + "\nCode of others inside Python itself\n"
+            + "=" * 78 + "\n\n" + INSIDE_PYTHON.read_text(encoding="utf-8"))
 
 
 def write(folder, packed_names):
     """Write the file into ``folder``, the finished program. ``packed_names`` are the names of the files in it."""
     if unknown := unknown_libraries(packed_names):
         raise SystemExit(f"No licence is known for {', '.join(unknown)}. Add them to installer/third_party_notices.py.")
+    if sys.version_info[:2] != INSIDE_PYTHON_VERSION:
+        raise SystemExit(f"{INSIDE_PYTHON.name} is about another Python than {sys.version}. Update it first.")
     licence = Path(sys.base_prefix, "LICENSE.txt").read_text(encoding="utf-8", errors="replace")
     Path(folder, "THIRD-PARTY-LICENSES.txt").write_text(notices(licence), encoding="utf-8")
