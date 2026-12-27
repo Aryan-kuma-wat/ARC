@@ -495,7 +495,7 @@ class TestWindows(WorkflowCase):
 
         user32 = ctypes.windll.user32
         self.may_show |= {"Settings"}
-        self.allow("explorer.exe", times=2)
+        self.allow("explorer.exe", times=3)
         for goal, step, happened in (("Open Settings then maximize it", "Maximize", user32.IsZoomed),
                                      ("Open Settings then minimize Settings", "Minimize", user32.IsIconic)):
             with self.subTest(goal):
@@ -505,12 +505,19 @@ class TestWindows(WorkflowCase):
                 # Settings opens again as large as it was closed.
                 self.assert_ends(self.run_goal("Restore Settings", "Restore window"), DONE)
                 self.assertFalse(user32.IsZoomed(self.store_window("Settings")), "a normal size again")
+                if step == "Minimize":
+                    # Windows shows the same window again. "close it" must leave a window alone that was open before.
+                    already_open = self.store_window("Settings")
+                    reply = self.arc.command("Open Settings then close it")
+                    self.assertIn("Cannot confirm which window step 1 opened", reply.report)
+                    self.assertTrue(user32.IsWindowVisible(already_open), "the window that was open before")
                 self.assert_ends(self.run_goal("Close Settings", "Close EVERY window of an app"), DONE)
         self.allow("notepad.exe")
         self.assert_ends(self.run_goal("Open Notepad then maximize Notepad", "Open app",
                                        "Maximize the window that step 1 opens or uses"), DONE, DONE)
-        lines = self.run_goal("Move Notepad to 40 50", "Move window")
-        self.assertIn("The window is maximized. Restore it first, then move it.", self.report, lines)
+        reply = self.arc.command("Move Notepad to 40 50")
+        self.assertEqual(reply.plans, [], "ARC must not ask about a step that can't work")
+        self.assertIn("The window is maximized. Restore it first, then move it.", reply.report)
         self.assert_ends(self.run_goal("Restore Notepad then move Notepad to 40 50", "Restore window", "Move window"),
                          DONE, DONE)
 

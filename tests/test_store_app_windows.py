@@ -396,7 +396,7 @@ class TestTheWindowOfAStoreAppThatACommandOpened(StoreAppCase):
 
     OPENED = {"pids": [], "hwnds": [], "store_app_id": "calc!app"}
 
-    def wait(self, windows, front, before=frozenset(), after=()):
+    def wait(self, windows, front, before=frozenset(), after=(), closes=False):
         desktop = StoreDesktop(*windows)
         desktop.set_foreground_hwnd(front)
 
@@ -406,7 +406,8 @@ class TestTheWindowOfAStoreAppThatACommandOpened(StoreAppCase):
                 desktop.set_foreground_hwnd(new.hwnd)
 
         with mock.patch("arc_engine.time.sleep", side_effect=sleep):
-            return ArcEngine(window_resolver=desktop)._wait_for_opened_window({**self.OPENED, "windows_before": before})
+            return ArcEngine(window_resolver=desktop)._wait_for_opened_window(
+                {**self.OPENED, "windows_before": before}, closes=closes)
 
     def test_a_new_window_or_the_only_one(self):
         calc = frame(CALC, "CalculatorApp.exe", "Calculator")
@@ -418,6 +419,19 @@ class TestTheWindowOfAStoreAppThatACommandOpened(StoreAppCase):
             with self.subTest(name):
                 expected = 11 if "old one" in name else CALC
                 self.assertEqual(self.wait(*args), {"pids": [], "hwnds": [expected]})
+
+    def test_a_window_that_was_already_open_is_not_taken_while_a_new_one_may_come(self):
+        """Audit of M26, MEDIUM-1. At the first look the old window is still the only one."""
+        calc = frame(CALC, "CalculatorApp.exe", "Calculator")
+        for closes in (False, True):
+            with self.subTest(closes=closes):
+                got = self.wait([calc], CALC, {CALC}, [replace(calc, hwnd=11)], closes)
+                self.assertEqual(got, {"pids": [], "hwnds": [11]})
+
+    def test_a_step_that_closes_never_gets_a_window_that_was_already_open(self):
+        calc = frame(CALC, "CalculatorApp.exe", "Calculator")
+        self.assertEqual(self.wait([calc], CALC, {CALC}, closes=True)["hwnds"], [])
+        self.assertEqual(self.wait([calc], CALC, closes=True)["hwnds"], [CALC], "a new one may be closed")
 
     def test_anything_else_is_not_accepted(self):
         calc = frame(CALC, "CalculatorApp.exe", "Calculator")
