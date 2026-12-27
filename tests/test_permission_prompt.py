@@ -94,6 +94,50 @@ class PermissionTestCase(unittest.TestCase):
         self.assertIn("Nothing was changed", result.message)
 
 
+class TestOneCommandPath(PermissionTestCase):
+    """The terminal calls process_command and most tests call process_command_to_result. They must be the same path."""
+
+    def both(self, command, prepare=lambda world: None, **world_args):
+        outcomes = []
+        for entry in ("process_command", "process_command_to_result"):
+            world = self.world(ScriptedUser(YES), **world_args)
+            prepare(world)
+            answer = getattr(world.engine, entry)(command)
+            outcomes.append((getattr(answer, "message", answer), world.dispatched))
+        self.assertEqual(*outcomes)
+        return outcomes[0]
+
+    def test_the_same_command_gives_the_same_outcome(self):
+        for command, dispatched in (("open notepad", 1), ("focus notepad", 1), ("resize notepad", 0), ("close it", 0),
+                                    ("don't open notepad", 0), ("open notepad,", 0), ("", 0), ("exit", 0),
+                                    ("prepare my desk", 1), ("open notepad then close it", 2)):
+            with self.subTest(command):
+                windows = ["notepad"] if "focus" in command else []
+                self.assertEqual(len(self.both(command, windows=windows)[1]), dispatched)
+
+    def test_an_offline_arc_runs_nothing(self):
+        """Combined audit before version 1, LOW-1: process_command_to_result opened Notepad while ARC was offline."""
+        def switch_off(world):
+            world.engine.state = ArcEngine.STATE_INACTIVE
+        for command in ("open notepad", "prepare my desk"):
+            with self.subTest(command):
+                message, dispatched = self.both(command, switch_off)
+                self.assertEqual((message, dispatched), ("ARC is offline. Type 'start' to activate.", []))
+
+    def test_a_failure_while_planning_is_reported_and_nothing_runs(self):
+        def break_planner(world):
+            world.engine.planner.create_plan = mock.Mock(side_effect=OSError("no desktop"))
+        message, dispatched = self.both("open notepad", break_planner)
+        self.assertEqual((message, dispatched), ("Plan validation failed due to resolver error (OSError: no desktop).", []))
+
+    def test_an_error_after_the_step_ran_is_not_reported_as_nothing_ran(self):
+        world = self.world(ScriptedUser(YES))
+        with mock.patch.object(world.engine.context_store, "update_from_execution", side_effect=OSError("disk")), \
+                self.assertRaises(OSError):  # arc.run_command then says that part of the command may have run
+            world.engine.process_command("open notepad")
+        self.assertEqual(len(world.dispatched), 1)
+
+
 class TestNothingRunsWithoutAYes(PermissionTestCase):
     COMMANDS = (
         "open notepad",

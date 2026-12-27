@@ -85,6 +85,7 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
              patch("observer.Observer.is_process_running", return_value=True), \
              patch("observer.Observer._get_running_processes", side_effect=[[(4, "system")], [(4, "system"), (9001, "notepad.exe")], [(4, "system"), (9001, "notepad.exe")]]):
             engine = ArcEngine(executor=self.mock_executor, app_closer=self.mock_app_closer, allow_close=True)
+            engine.state = ArcEngine.STATE_ACTIVE
             engine.app_resolver = self.hermetic_app_resolver
             engine.planner.app_resolver = self.hermetic_app_resolver
             result = engine.process_command_to_result("open notepad")
@@ -101,6 +102,7 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
         """Verify exact instance identity across Engine -> Planner -> ActionRegistry -> Action"""
         with patch.dict(os.environ, self.clean_env, clear=True):
             engine = ArcEngine(executor=self.mock_executor, app_closer=self.mock_app_closer, allow_close=True)
+            engine.state = ArcEngine.STATE_ACTIVE
             engine.app_resolver = self.hermetic_app_resolver
             engine.planner.app_resolver = self.hermetic_app_resolver
 
@@ -176,6 +178,7 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
              patch.object(AppCloser, "is_process_running", return_value=False), \
              patch("observer.Observer.is_process_running", return_value=False):
             engine = ArcEngine(executor=self.mock_executor, app_closer=self.mock_app_closer, allow_close=True)
+            engine.state = ArcEngine.STATE_ACTIVE
             engine.app_resolver = self.hermetic_app_resolver
             engine.planner.app_resolver = self.hermetic_app_resolver
             result = engine.process_command_to_result("close notepad")
@@ -196,6 +199,7 @@ class TestGate5C10ExecutionDIIsolation(unittest.TestCase):
              patch.object(AppCloser, "is_process_running", return_value=False):
 
             engine = ArcEngine(executor=self.mock_executor, app_closer=self.mock_app_closer, allow_close=True)
+            engine.state = ArcEngine.STATE_ACTIVE
             engine.app_resolver = self.hermetic_app_resolver
             engine.planner.app_resolver = self.hermetic_app_resolver
 

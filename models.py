@@ -267,6 +267,7 @@ class StepExecutionResult:
     failure_category: Optional[FailureCategory] = None
     resolution_status: Optional[ResolutionStatus] = None
     proposal_status: Optional[ProposalStatus] = None
+    execution_result: Optional["ExecutionResult"] = None  # everything the ExecutionEngine reported, if it ran
 
 
 # ============================================================================

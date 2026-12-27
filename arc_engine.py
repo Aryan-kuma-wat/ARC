@@ -630,7 +630,7 @@ class ArcEngine:
         self._trace_wrap_depth = depth + 1
         self._typed_line = command if depth == 0 else None
         try:
-            message = self._process_command_impl(command)
+            message = self._process_command_impl(command).message
         finally:
             self._trace_wrap_depth = depth
             self._typed_line = None
@@ -645,7 +645,7 @@ class ArcEngine:
         self._trace_wrap_depth = depth + 1
         self._typed_line = command if depth == 0 else None
         try:
-            result = self._process_command_to_result_impl(command)
+            result = self._process_command_impl(command)
         finally:
             self._trace_wrap_depth = depth
             self._typed_line = None
@@ -666,15 +666,9 @@ class ArcEngine:
             is_malformed=lambda text: self._is_malformed_command(text)[0],
         ).normalize(without_place_comma(command))
 
-    def _process_command_impl(self, command: str) -> str:
+    def _process_command_impl(self, command: str) -> ExecutionResult:
         """
-        Process a user command through the Intent -> Plan -> Execution pipeline
-
-        Args:
-            command: User input string (may be chained)
-
-        Returns:
-            Human-readable response message from ExecutionResult
+        The one path of every typed command: Intent -> Plan -> Execution. process_command returns only its message.
         """
         is_outermost = (self._request_proposals is None)
         if is_outermost:
@@ -684,221 +678,36 @@ class ArcEngine:
             command = self._normalize_phrasing(command)
             # Deterministic unsupported negation detection on non-chain commands (Fail-closed)
             if not ChainParser.is_chained_command(command) and self._is_negated_command(command):
-                return "Negated commands are not supported. ARC will not perform negated actions."
+                return self._rejected("Negated commands are not supported. ARC will not perform negated actions.")
 
             # Deterministic malformed command detection on full raw command (Fail-closed)
             is_mal, mal_err = self._is_malformed_command(command)
             if is_mal:
-                return f"Malformed command: {mal_err}"
+                return self._rejected(f"Malformed command: {mal_err}")
 
             # Parse command into action chain
-            raw_actions = ChainParser.parse_chain(command)
-            if not raw_actions:
-                return "Malformed command: Empty or invalid command."
             actions = []
-            for a in raw_actions:
+            for a in ChainParser.parse_chain(command):
                 a_str = a.strip()
                 if a_str.endswith(",") and not a_str.endswith(",,"):
                     a_str = a_str[:-1].strip()
                 if a_str:
                     actions.append(a_str)
-
-            # Single action
+            if not actions:
+                return self._rejected("Malformed command: Empty or invalid command.")
             if len(actions) == 1:
-                act = actions[0]
-                # Deterministic unsupported negation detection (Fail-closed)
-                if self._is_negated_command(act):
-                    return "Negated commands are not supported. ARC will not perform negated actions."
-
-                # Deterministic malformed command detection (Fail-closed)
-                is_mal, mal_err = self._is_malformed_command(act)
-                if is_mal:
-                    return f"Malformed command: {mal_err}"
-
-                act_intent = self.intent_parser.parse(act)
-                if act_intent and act_intent.goal == IntentParser.INTENT_NEGATED:
-                    return "Negated commands are not supported. ARC will not perform negated actions."
-
-                return self._execute_single_action(act)
-
-            # Multi-action chain
-            return self._execute_action_chain(actions)
+                return self._execute_single_action(actions[0])
+            return self._execute_action_chain_to_result(actions)
         finally:
             if is_outermost:
                 self._request_proposals = None
                 self._request_failures = None
 
-    def _process_command_to_result_impl(self, command: str) -> ExecutionResult:
-        """
-        Process command and return raw ExecutionResult object
-        """
-        is_outermost = (self._request_proposals is None)
-        if is_outermost:
-            self._request_proposals = {}
-            self._request_failures = {}
-        try:
-            command = self._normalize_phrasing(command)
-            # Deterministic unsupported negation detection (Fail-closed)
-            if not ChainParser.is_chained_command(command) and self._is_negated_command(command):
-                return ExecutionResult(
-                    status=ExecutionStatus.FAILED,
-                    message="Negated commands are not supported. ARC will not perform negated actions.",
-                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED
-                )
-
-            # Deterministic malformed command detection (Fail-closed)
-            is_mal, mal_err = self._is_malformed_command(command)
-            if is_mal:
-                return ExecutionResult(
-                    status=ExecutionStatus.FAILED,
-                    message=f"Malformed command: {mal_err}",
-                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED
-                )
-
-            # Chained commands: route atomically through whole-chain pipeline
-            if ChainParser.is_chained_command(command):
-                raw_actions = ChainParser.parse_chain(command)
-                actions = []
-                for a in raw_actions:
-                    a_str = a.strip()
-                    if a_str.endswith(",") and not a_str.endswith(",,"):
-                        a_str = a_str[:-1].strip()
-                    if a_str:
-                        actions.append(a_str)
-                if len(actions) > 1:
-                    return self._execute_action_chain_to_result(actions)
-                elif len(actions) == 1:
-                    command = actions[0]
-                else:
-                    return ExecutionResult(
-                        status=ExecutionStatus.FAILED,
-                        message="Malformed command: Empty or invalid command.",
-                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
-                    )
-
-            intent = self.intent_parser.parse(command)
-            if intent and intent.goal == IntentParser.INTENT_NEGATED:
-                return ExecutionResult(
-                    status=ExecutionStatus.FAILED,
-                    message="Negated commands are not supported. ARC will not perform negated actions.",
-                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED
-                )
-
-            # Safety freeze check for close actions in development mode
-            is_controller_mode = os.environ.get('ANTIGRAVITY_AGENT') is not None or self.controller_mode
-            if is_controller_mode and intent and intent.goal in self._CLOSE_FREEZE_GOALS:
-                return ExecutionResult(
-                    status=ExecutionStatus.BLOCKED,
-                    message="Close actions are disabled in development mode.",
-                    failure_category=FailureCategory.SAFETY_BLOCKED
-                )
-
-            # Missing required entity check (intercept BEFORE reasoner)
-            if self._is_missing_required_entity(intent):
-                return ExecutionResult(
-                    status=ExecutionStatus.FAILED,
-                    message=self._get_missing_entity_clarification(intent),
-                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED
-                )
-
-            # Fast-Path vs Reasoner check
-            typed_line = None
-            if self._is_direct_command(intent):
-                intents_to_plan = [intent]
-                typed_line = self._unambiguous_typed_line()
-            else:
-                proposal, failure_res = self._safe_propose(command)
-                if failure_res is not None:
-                    return ExecutionResult(
-                        status=failure_res.execution_status or ExecutionStatus.FAILED,
-                        message=failure_res.message,
-                        failure_category=failure_res.failure_category
-                    )
-                if proposal is None or proposal.status in [
-                    ProposalStatus.CLARIFICATION_REQUIRED,
-                    ProposalStatus.UNSUPPORTED,
-                    ProposalStatus.INVALID
-                ]:
-                    msg = proposal.clarification_message if proposal else "Reasoning proposal stopped execution."
-                    return ExecutionResult(
-                        status=ExecutionStatus.FAILED,
-                        message=msg or "Reasoning proposal stopped execution.",
-                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
-                    )
-                is_consistent, recon_msg = self._reconcile_target_integrity(command, proposal)
-                if not is_consistent:
-                    return ExecutionResult(
-                        status=ExecutionStatus.FAILED,
-                        message=recon_msg or "Proposed action target conflicts with user command or verified context.",
-                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
-                    )
-                intents_to_plan = proposal.proposed_intents
-
-            # Resolve context for each intent
-            resolved_intents = []
-            for i_obj in intents_to_plan:
-                try:
-                    r_intent, res_result = self.context_resolver.resolve(
-                        i_obj,
-                        self.context_store.get_context(),
-                        window_resolver=self.window_resolver,
-                    )
-                except (WindowResolverError, OSError, RuntimeError) as exc:
-                    diag = f"{type(exc).__name__}: {exc}"
-                    return ExecutionResult(
-                        status=ExecutionStatus.FAILED,
-                        message=f"Window resolution failed due to resolver error ({diag}).",
-                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
-                        error=diag,
-                    )
-                if res_result.status in [ResolutionStatus.AMBIGUOUS, ResolutionStatus.UNAVAILABLE]:
-                    return ExecutionResult(
-                        status=ExecutionStatus.FAILED,
-                        message=res_result.clarification_message,
-                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED
-                    )
-                resolved_intents.append(r_intent)
-
-            # Boundary validation: verify all intents to plan have explicitly authorized goals
-            is_goals_valid, goal_err = self._validate_intents_supported(resolved_intents)
-            if not is_goals_valid:
-                return ExecutionResult(
-                    status=ExecutionStatus.FAILED,
-                    message=goal_err,
-                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED
-                )
-
-            try:
-                plan = self.planner.create_plan(resolved_intents)
-                is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
-            except (WindowResolverError, OSError, RuntimeError) as exc:
-                diag = f"{type(exc).__name__}: {exc}"
-                return ExecutionResult(
-                    status=ExecutionStatus.FAILED,
-                    message=f"Plan validation failed due to resolver error ({diag}).",
-                    failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
-                    error=diag,
-                )
-            if not is_valid:
-                return ExecutionResult(
-                    status=val_status or ExecutionStatus.FAILED,
-                    message=val_msg,
-                    failure_category=val_cat or FailureCategory.ACTION_VALIDATION_FAILED
-                )
-            no_effect = self._find_move_without_effect([("", plan, resolved_intents)], {})
-            if no_effect is not None:
-                return ExecutionResult(status=ExecutionStatus.FAILED, message=no_effect[1],
-                                       failure_category=FailureCategory.ACTION_VALIDATION_FAILED)
-
-            with self.execution_engine.typed_line_scope(typed_line):
-                result = self._execute_plan_safely(plan)
-            if resolved_intents:
-                self.context_store.update_from_execution(result, resolved_intents[0])
-            return result
-        finally:
-            if is_outermost:
-                self._request_proposals = None
-                self._request_failures = None
+    @staticmethod
+    def _rejected(message: str) -> ExecutionResult:
+        """A command that ARC refused before anything ran."""
+        return ExecutionResult(status=ExecutionStatus.FAILED, message=message,
+                               failure_category=FailureCategory.ACTION_VALIDATION_FAILED)
 
     def _unambiguous_typed_line(self) -> Optional[str]:
         """The line the user typed, or None for a chain or a target that is also a file or folder on this computer."""
@@ -949,7 +758,8 @@ class ArcEngine:
         # Safety freeze check: Close actions are disabled in development mode (enforced before contextual check)
         is_controller_mode = os.environ.get('ANTIGRAVITY_AGENT') is not None or self.controller_mode
         if is_controller_mode and goal in self._CLOSE_FREEZE_GOALS:
-            return False, "Close actions are disabled in development mode."
+            return self._preflight_failure(step_index, "Close actions are disabled in development mode.",
+                                           ExecutionStatus.BLOCKED, FailureCategory.SAFETY_BLOCKED)
 
         # Check for contextual references (legitimate context-dependent references pass preflight)
         target_entity = (
@@ -981,7 +791,7 @@ class ArcEngine:
             plan = self.planner.create_plan([intent])
             is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
             if not is_valid:
-                return False, val_msg
+                return self._preflight_failure(step_index, val_msg, val_status, val_cat)
             return True, ""
 
         # Non-direct command: check reasoner proposal with safe error handling
@@ -1083,6 +893,14 @@ class ArcEngine:
             return True, ""
 
         return True, ""
+
+    def _preflight_failure(self, step_index: int, message: str, status: Optional[ExecutionStatus],
+                           category: Optional[FailureCategory]) -> Tuple[bool, str]:
+        """Keep why a step was refused, with its status, for the caller that reports a single command."""
+        if self._request_failures is not None:
+            self._request_failures[step_index] = StepExecutionResult(
+                message=message, success=False, execution_status=status, failure_category=category)
+        return False, message
 
     def _execute_single_action_structured(self, command: str, step_index: int = 1,
                                           expected_identity: Optional[Dict[str, Any]] = None
@@ -1253,8 +1071,16 @@ class ArcEngine:
             )
 
         # Create plan and validate whole sequence preflight
-        plan = self.planner.create_plan(resolved_intents)
-        is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
+        try:
+            plan = self.planner.create_plan(resolved_intents)
+            is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
+        except (WindowResolverError, OSError, RuntimeError) as exc:
+            return StepExecutionResult(
+                message=f"Plan validation failed due to resolver error ({type(exc).__name__}: {exc}).",
+                success=False,
+                execution_status=ExecutionStatus.FAILED,
+                failure_category=FailureCategory.ACTION_VALIDATION_FAILED
+            )
         if not is_valid:
             return StepExecutionResult(
                 message=val_msg,
@@ -1288,42 +1114,44 @@ class ArcEngine:
             success=result.success,
             execution_status=result.status,
             failure_category=result.failure_category,
-            resolution_status=ResolutionStatus.RESOLVED
+            resolution_status=ResolutionStatus.RESOLVED,
+            execution_result=result,
         )
 
-    def _execute_single_action(self, command: str) -> str:
+    def _execute_single_action(self, command: str) -> ExecutionResult:
         """Execute a single action via Intent -> Plan -> Action pipeline"""
-        is_outermost = (self._request_proposals is None)
-        if is_outermost:
-            self._request_proposals = {}
-            self._request_failures = {}
+        # Deterministic unsupported negation and malformed command detection on the step itself (Fail-closed)
+        if self._is_negated_command(command):
+            return self._rejected("Negated commands are not supported. ARC will not perform negated actions.")
+        is_mal, mal_err = self._is_malformed_command(command)
+        if is_mal:
+            return self._rejected(f"Malformed command: {mal_err}")
+
+        intent = self.intent_parser.parse(command)
+        goal = intent.goal if intent else None
+        if goal == IntentParser.INTENT_NEGATED:
+            return self._rejected("Negated commands are not supported. ARC will not perform negated actions.")
+        # If ARC is offline and command is not activation or exit, reject early
+        if self.state == self.STATE_INACTIVE and goal not in [IntentParser.INTENT_ACTIVATE, IntentParser.INTENT_EXIT]:
+            return self._rejected("ARC is offline. Type 'start' to activate.")
+
         try:
-            # Deterministic unsupported negation detection (Fail-closed)
-            if self._is_negated_command(command):
-                return "Negated commands are not supported. ARC will not perform negated actions."
-
-            # Deterministic malformed command detection (Fail-closed)
-            is_mal, mal_err = self._is_malformed_command(command)
-            if is_mal:
-                return f"Malformed command: {mal_err}"
-
-            intent = self.intent_parser.parse(command)
-            if intent and intent.goal == IntentParser.INTENT_NEGATED:
-                return "Negated commands are not supported. ARC will not perform negated actions."
-            goal = intent.goal if intent else None
-            # If ARC is offline and command is not activation or exit, reject early
-            if self.state == self.STATE_INACTIVE and goal not in [IntentParser.INTENT_ACTIVATE, IntentParser.INTENT_EXIT]:
-                return "ARC is offline. Type 'start' to activate."
-
-            # Preflight single command
             is_valid, err_msg = self._preflight_check_action(command, step_index=1)
-            if not is_valid:
-                return err_msg
-            return self._execute_single_action_structured(command, step_index=1).message
-        finally:
-            if is_outermost:
-                self._request_proposals = None
-                self._request_failures = None
+        except (WindowResolverError, OSError, RuntimeError) as exc:
+            return self._rejected(f"Plan validation failed due to resolver error ({type(exc).__name__}: {exc}).")
+        if is_valid:
+            step = self._execute_single_action_structured(command, step_index=1)
+        else:
+            step = (self._request_failures or {}).get(1) or StepExecutionResult(message=err_msg, success=False)
+        if step.execution_result is not None:
+            return step.execution_result
+        if step.success:
+            return ExecutionResult(status=step.execution_status or ExecutionStatus.SUCCESS, message=step.message)
+        return ExecutionResult(
+            status=step.execution_status or ExecutionStatus.FAILED,
+            message=step.message,
+            failure_category=step.failure_category or FailureCategory.ACTION_VALIDATION_FAILED,
+        )
 
     def _execute_action_chain_to_result(self, actions: list) -> ExecutionResult:
         """
@@ -1842,10 +1670,6 @@ class ArcEngine:
             if is_outermost:
                 self._request_proposals = None
                 self._request_failures = None
-
-    def _execute_action_chain(self, actions: list) -> str:
-        """Execute multiple actions sequentially with step feedback"""
-        return self._execute_action_chain_to_result(actions).message
 
     def _format_chain_success(self, results: list) -> str:
         total = len(results)
@@ -3047,6 +2871,7 @@ class ArcEngine:
             execution_status=result.status,
             failure_category=result.failure_category,
             resolution_status=ResolutionStatus.RESOLVED,
+            execution_result=result,
         )
 
     def _is_terminal_intent(self, goal: str) -> bool:
