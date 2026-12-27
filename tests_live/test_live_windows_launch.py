@@ -361,6 +361,7 @@ class TestLiveBrowser(unittest.TestCase):
 
     def run_and_wait(self, command, path):
         from trace_report import render_trace
+        from windows_resolver import WindowsApiResolver
 
         result = self.engine.process_command_to_result(command)
         deadline = time.time() + 45
@@ -368,7 +369,7 @@ class TestLiveBrowser(unittest.TestCase):
             time.sleep(0.25)
         print(f"\n[live] {command!r} status={result.status} requests={self.requests} msg={result.message!r}")
         print(render_trace(self.engine.get_last_trace()))
-        shown = [(w.process_name, w.title) for w in self.engine.window_resolver.enumerate_windows() if w.is_visible]
+        shown = [(w.process_name, w.title) for w in WindowsApiResolver().enumerate_windows() if w.is_visible]
         self.assertIn(path, self.requests, f"the browser must ask for the exact address; windows: {shown}")
         return result
 
