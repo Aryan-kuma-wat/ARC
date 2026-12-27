@@ -112,7 +112,8 @@ class TestInstaller(unittest.TestCase):
         self.assertGreater(len([n for n in files if third_party_notices.LIBRARY.search(n)]), 20)
         self.assertEqual(third_party_notices.unknown_libraries(files), ["ARC-Window.exe", "ARC.exe", "unins000.exe"])
         text = (APP / "THIRD-PARTY-LICENSES.txt").read_text(encoding="utf-8")
-        for name in (*third_party_notices.IN_PYTHONS_LICENCE.values(), "Expat maintainers", "Stefan Krah", "Mark Adler"):
+        for name in (*third_party_notices.IN_PYTHONS_LICENCE.values(), "Expat maintainers", "Stefan Krah", "Mark Adler",
+                     "Makoto Matsumoto and Takuji Nishimura", "HACL* Contributors"):
             self.assertIn(name, text)
 
     def shortcut(self, path):
