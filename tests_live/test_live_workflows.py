@@ -530,12 +530,13 @@ class TestWindows(WorkflowCase):
         folder = self.make(DOCUMENTS / "own-window")
         script = ("import ctypes, os, sys, time; from windows_resolver import WindowsApiResolver as R; r = R(); time.sleep(2)\n"
                   "own = r.get_window_by_hwnd(ctypes.windll.kernel32.GetConsoleWindow())\n"
-                  "others = [w.title for w in r.enumerate_windows() "
+                  "others = [w.class_name for w in r.enumerate_windows() "
                   "if w.pid != os.getpid() and w.hwnd != own.hwnd and r.is_own_window(w)]\n"
                   "open(sys.argv[1], 'w').write(f'{r.is_own_window(own)} {others}')")
         subprocess.run([sys.executable, "-c", script, str(folder / "answer.txt")], timeout=60, check=True,
                        creationflags=subprocess.CREATE_NEW_CONSOLE)
-        self.assertEqual((folder / "answer.txt").read_text(), "True []")
+        # Windows Server 2025 and Windows 11 can show a console inside Windows Terminal, which then owns it.
+        self.assertIn((folder / "answer.txt").read_text(), ("True []", "True ['CASCADIA_HOSTING_WINDOW_CLASS']"))
 
     def test_negative_close_of_another_app_needs_permission(self):
         """The spec's negative case is about a close that is not authorized: window controls off."""
