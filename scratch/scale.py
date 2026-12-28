@@ -35,13 +35,16 @@ def windows(old):
     u.EnumWindows(each, 0)
     return {h: v for h, v in out.items() if h not in old}
 sys.path.insert(0, os.getcwd())
+
 for label, wid, src in (("whatsapp", "9NKSQGP7F2NH", "msstore"), ("teams", "Microsoft.Teams", "winget"), ("outlook", "9NRX63209R7B", "msstore"),
-                        ("telegram", "Telegram.TelegramDesktop", "winget"), ("spotify", "9NCBCSZSJRSB", "msstore")):
-    print("=====", label, flush=True); old = windows({})
-    try:
-        ps(f"winget install --id {wid} --source {src} --accept-package-agreements --accept-source-agreements --disable-interactivity | Select -Last 1; Get-StartApps | ? Name -match '{label}' | fl Name,AppID")
-        subprocess.run(["powershell", "-NoProfile", "-Command", f"$a=(Get-StartApps | ? Name -match '{label}' | Select -First 1).AppID; if($a){{Start-Process ('shell:AppsFolder\\'+$a)}}"], timeout=60)
-    except Exception as e: print("failed", e)
-    time.sleep(20)
-    for v in windows(old).values(): print("  WINDOW", v, flush=True)
-    ps(f"Get-Process | ? {{$_.Name -match '{label}|olk'}} | Select -Unique Name,Path | ft -Wrap")
+                        ("photos", "9WZDNCRFJBH4", "msstore"), ("camera", "9WZDNCRFJBBG", "msstore")):
+    print("=====", label, flush=True)
+    ps(f"winget install --id {wid} --source {src} --accept-package-agreements --accept-source-agreements --disable-interactivity | Select -Last 1; Get-StartApps | ? Name -match '{label}' | fl Name,AppID")
+import json
+cmds = ["windows on"]
+for a in ("whatsapp", "teams", "photos", "camera", "microsoft store"): cmds += [f"open {a}", f"maximize {a}", f"minimize {a}", f"restore {a}", f"close {a}"]
+cmds += ["open outlook", "maximize it", "close it"]
+json.dump(cmds, open("c.json", "w"))
+subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", "c.json", "r.json"], timeout=500, creationflags=16)
+for c, step in zip(["(start)"] + cmds, json.load(open("r.json"))): print("####", c); print(step["printed"][-700:], flush=True)
+print(windows({}).values())
