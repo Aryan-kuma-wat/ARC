@@ -328,7 +328,8 @@ def handle_windows_command(command, setting, approver):
 ROUTINES_HELP = (
     "Say 'run <name>' to run one. ARC shows the plan and asks every time.\n"
     "  routines add <name>: <command>\n"
-    "  routines remove <name>"
+    "  routines remove <name>\n"
+    "For example: routines add my work: open Documents in vs code then open youtube in chrome"
 )
 
 

@@ -299,6 +299,25 @@ the second try tell the model a little about this computer: that no file, or too
 that a file is already in the folder named, or that no app of that name was found.
 `python eval/run_goal_eval.py --model <name>` tries it with a local model.
 
+## 15. A work setup from one command (M46)
+
+- **"open <folder> in vs code"** is `AppLaunch` with one more parameter. Only VS Code (`code.exe`) takes it, and only the
+  real path of an existing folder on this computer. The path is resolved and sealed with the plan, shown in the question,
+  and checked again by the action and by the executor, which passes it as the only argument. It always asks. The model's
+  schema has no such field, so a model can't suggest it. VS Code itself asks whether to trust a new folder.
+- **"... then put A and B side by side"** as the last step is run by `Session` as a command of its own, after the others.
+  Positions depend on windows that don't exist when the first plan is made, so the user gets a second question with the
+  exact windows and numbers. It is reached only if the first plan was approved and every step worked at least partly. This
+  is weaker than checking the whole chain first: a placement that can't work is found only after the apps are open.
+- **An app that was open already** often takes over and starts no new process. If it has a visible window, the step is
+  `PARTIAL` instead of `NOT_VERIFIED`, so later independent steps still run. A later "close it" stays refused, as after
+  every partly confirmed step.
+- **Websites** open without `--new-window`, so an open browser gets a tab. A second window would make "brave" ambiguous.
+- **A visible window without a title** is left out when the app also has one with a title, because browsers draw their
+  bubbles that way. The question says how many were left out.
+- **Claude** is known by its two package ids and by `%LOCALAPPDATA%\AnthropicClaude`, which is now a trusted place to
+  start programs from, like the folder of a per-user Chrome or Brave. The older id has no publisher hash.
+
 ## Owner decisions
 
 1. **Decided 2026-12-17 by the owner:** keep Gemini 3.5 Flash-Lite for M9. Switch to Claude Haiku 5.5 only if the

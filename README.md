@@ -34,6 +34,7 @@ Many assistants report success as soon as a command is sent. ARC is built around
 - Create folders, and copy, move or rename files, only inside folders you approved. ARC never deletes or replaces a file
 - Run several steps from one command
 - Plan a whole goal, such as `goal: get me ready to work on my resume`. This needs an AI model. ARC shows you the full plan, and nothing runs unless you say yes
+- Open a folder in VS Code, such as `open "D:\Projects\site" in vs code`
 - Follow up on what you just did, such as `maximize it` after `open notepad`
 - Ask "Did you mean ...?" when a command looks mistyped. Type `y` to use the suggestion. ARC never runs it by itself
 - Tell you in plain language what it did after each command, and show the technical details with `trace`
@@ -124,6 +125,15 @@ Name a command you use often. ARC shows the plan and asks each time you run it:
 > routines add morning setup: open notepad then open github.com
 > run morning setup
 ```
+
+A routine can set up your whole desk. With `windows on`, it can end by putting two windows side by side:
+
+```
+> routines add my work: open "D:\Projects\site" in vs code then open youtube in brave then open claude then put claude and brave side by side
+> start my work
+```
+
+ARC asks once to open everything. When the apps have their windows, it shows where the two windows will go and asks again. If a step before that fails, or one of the two apps has no window after 20 seconds, nothing is moved. An app that was open already is only partly confirmed, because ARC can't tell what the step added.
 
 The history is off until you type `history on`. ARC then keeps each command that did something, its steps and how they ended, for 90 days, and offers to name a command of several steps once it has run three times with no problem seen. The records and routines are in one file on your computer that is not encrypted. The history is never sent anywhere and never gives a command extra permission. It includes file names, window titles and search texts, but only the site of a web address. `history clear` deletes the records.
 

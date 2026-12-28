@@ -1960,7 +1960,11 @@ class BaseWindowAction(Action, ABC):
             w.title for w in matches
             if visible and not w.is_visible and w.title.strip() and w.class_name not in _HELPER_WINDOW_CLASSES
         )
-        matches = visible or matches
+        # Browsers draw their bubbles ("Restore pages?") as visible windows without a title (M46, seen with Brave). Next to
+        # a window that has one, such a window is not what a name means. The prompt says that it was left out.
+        titled = [w for w in visible if w.title.strip()]
+        self.untitled_left_out = len(visible) - len(titled) if titled else 0
+        matches = titled or visible or matches
 
         if not matches:
             return False, f"Window not found matching target '{target_clean}'.", None, "WINDOW_NOT_FOUND", []
