@@ -1560,6 +1560,8 @@ class ArcEngine:
                         return _chain_stop(ExecutionStatus.PARTIAL, None)
                     expected_identity = None
                     goal_of_step = getattr(pre_intents[0], "goal", None) if pre_intents else None
+                    context = self.context_store.get_context()
+                    used_before = context.last_used_window
                     if i in bindings:
                         antecedent = bindings[i]
                         expected_identity = self._wait_for_opened_window(
@@ -1578,9 +1580,15 @@ class ArcEngine:
                             return _chain_stop(ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
                         self._note_window_behind_arc(expected_identity)
                     selection_before = getattr(self, "pending_selection", None)
-                    with self.execution_engine.approval_scope(approval, i, expected_identity):
-                        step_res = self._execute_single_action_structured(action_cmd, step_index=i,
-                                                                          expected_identity=expected_identity)
+                    step_res = None
+                    try:
+                        with self.execution_engine.approval_scope(approval, i, expected_identity):
+                            step_res = self._execute_single_action_structured(action_cmd, step_index=i,
+                                                                              expected_identity=expected_identity)
+                    finally:
+                        if not getattr(getattr(step_res, "execution_result", None), "action_results", None):
+                            # The step did not run, so a window noted only for it is not what a later "it" means.
+                            context.last_used_window = used_before if step_res is not None else None
                     selection_after = getattr(self, "pending_selection", None)
                     # INFO-7: a step that only asked the user to pick a file dispatched nothing, so it must
                     # never be listed as "Already done (verified)".
