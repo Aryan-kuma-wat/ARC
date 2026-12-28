@@ -155,6 +155,9 @@ def _left_out(action: BaseWindowAction) -> Tuple[Tuple[str, Any], ...]:
     """The app's hidden windows that also matched. The user may mean one of them, for example one in the tray."""
     titles = getattr(action, "hidden_titles_left_out", ())
     shown = tuple(("Hidden, not included", title[:80]) for title in titles[:3])
+    untitled = getattr(action, "untitled_left_out", 0)
+    if untitled:
+        shown += (("Not included", f"{untitled} without a title"),)
     return shown + ((("Also hidden", f"{len(titles) - 3} more"),) if len(titles) > 3 else ())
 
 

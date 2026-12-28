@@ -132,6 +132,22 @@ class TestThenSideBySide(SessionCase):
             self.assertEqual(len(asked), 2, f"{line}: {reply}")
 
 
+class TestWindowsWithoutATitle(SessionCase):
+    def test_a_browser_bubble_is_not_a_second_window(self):
+        self.show("chrome", OLD, title="YouTube - Google Chrome")
+        self.show("chrome", SECOND, title="")
+        _reply, done, asked = self.say("maximize chrome")
+        self.assertEqual(done, [("maximize", OLD)])
+        self.assertEqual(dict(asked[0].steps[0].details)["Not included"], "1 without a title")
+
+    def test_two_with_a_title_are_still_a_question_and_two_without_too(self):
+        for titles in (("a - Google Chrome", "b - Google Chrome"), ("", " ")):
+            with self.subTest(titles):
+                self.show("chrome", OLD, title=titles[0])
+                self.show("chrome", SECOND, title=titles[1])
+                self.assert_nothing("maximize chrome", "2 windows fit")
+
+
 class TestClaudeApp(unittest.TestCase):
     def test_only_the_known_packages_are_claude(self):
         self.assertEqual(AppCloser.DEFAULT_PROCESS_NAME_MAP["claude"], "claude.exe")
