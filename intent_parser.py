@@ -207,7 +207,7 @@ class IntentParser:
 
         normalized = s.rstrip(".,;!? \t").lower()
 
-        # "open C:\\projects\\arc in vs code" (M46)
+        # A folder in VS Code (M46)
         in_editor = _OPEN_IN_EDITOR.fullmatch(s.rstrip(".! \t"))
         if in_editor:
             return Intent(goal=self.INTENT_OPEN_APP,

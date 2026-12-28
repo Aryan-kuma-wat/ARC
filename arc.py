@@ -16,7 +16,10 @@ from execution_memory import KEEP_DAYS, ExecutionMemory, MemoryStoreError, make_
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
 from gemini_reasoner import GeminiReasoner
 from goal_planner import GoalError, GoalPlanner, goal_in
+<<<<<<< HEAD
 from models import ExecutionStatus
+=======
+>>>>>>> origin/main
 from offered_replies import Reply
 from reasoning_transport import MissingKeyError, OllamaTransport, TransportError, gemini_key_is_set, local_model_name
 from recovery import steps_left
@@ -328,7 +331,8 @@ def handle_windows_command(command, setting, approver):
 ROUTINES_HELP = (
     "Say 'run <name>' to run one. ARC shows the plan and asks every time.\n"
     "  routines add <name>: <command>\n"
-    "  routines remove <name>"
+    "  routines remove <name>\n"
+    "For example: routines add my work: open Documents in vs code then open youtube in chrome"
 )
 
 
