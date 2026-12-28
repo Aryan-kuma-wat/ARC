@@ -107,6 +107,18 @@ class ContextResolutionResult:
     candidates: List[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class LastUsedWindow:
+    """
+    The one window that ARC's last step opened or acted on, so that a later "it" can mean exactly that window. Not an
+    open handle: whoever uses it must find the window again and check it. Never sent to a model.
+    """
+    app: Optional[str] = None           # the name used to open it; without a window, all that is known
+    hwnd: Optional[int] = None          # with its owner at that time
+    pid: Optional[int] = None
+    process_name: Optional[str] = None
+
+
 @dataclass
 class Context:
     """Structured 3-category session execution context for state continuity"""
@@ -122,6 +134,7 @@ class Context:
     last_execution_status: Optional[ExecutionStatus] = None # Last execution status
     last_trace_id: Optional[str] = None          # Reference to ExecutionTrace ID
     active_app_from_focus: bool = False          # True when active_app was updated by verified FOCUS_WINDOW
+    last_used_window: Optional[LastUsedWindow] = None  # None after a step that did not leave one certain window
 
     # Category C: Bounded History
     recent_commands: List[str] = field(default_factory=list) # Raw command string history
@@ -310,7 +323,8 @@ class EphemeralForegroundIdentity:
     - Observation freshness (`observed_at_monotonic` + `ttl_seconds`): Enforces 5.0s bounded validity.
 
     SECURITY & FRESHNESS INVARIANTS:
-    - Created ONLY from a live read-only IWindowResolver.get_foreground_window() query.
+    - Created ONLY from a live read-only query: IWindowResolver.get_foreground_window(), or the one window that
+      ContextResolver found again for ARC's last step (then ``require_still_foreground`` is False).
     - NEVER persisted in ContextStore across user turns and NEVER accepted from user/Gemini inputs.
     - Must be revalidated against live IWindowResolver state within ttl_seconds before mutation.
     - Does not provide OS-level atomicity between observation and Win32 dispatch.

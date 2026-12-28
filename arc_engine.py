@@ -27,7 +27,7 @@ from execution_engine import ExecutionEngine
 from models import (
     Intent, Plan, ExecutionResult, ResolutionStatus, ProposalStatus,
     ReasoningRequest, ReasoningProposal, ExecutionStatus, FailureCategory,
-    StepExecutionResult, validate_foreground_identity_object, WindowDisplayState,
+    LastUsedWindow, StepExecutionResult, validate_foreground_identity_object, WindowDisplayState,
 )
 from context_store import ContextStore
 from context_resolver import ContextResolver
@@ -660,6 +660,7 @@ class ArcEngine:
     def _normalize_phrasing(self, command: str) -> str:
         """M10.1: rewrite known everyday phrasings into commands ARC already accepts; anything else is returned
         unchanged. Resolvers are read here, not stored, because callers may replace them."""
+        command = re.sub(r"(^\s*|\bthen\s+)(maxim|minim)ise\b", r"\1\2ize", command, flags=re.IGNORECASE)
         return PhraseNormalizer(
             self.app_resolver, self.file_resolver, self.web_resolver,
             is_negated=self._is_negated_command,
@@ -1106,9 +1107,11 @@ class ArcEngine:
                     sel_prompt = self._present_selection(search_results, entity)
                     return StepExecutionResult(message=sel_prompt, success=True, execution_status=ExecutionStatus.SUCCESS)
 
+        windows_before, last_used = self._open_window_handles(), self._forget_last_used_window()
         with self.execution_engine.typed_line_scope(typed_line):
             result = self._execute_plan_safely(plan)
         self.context_store.update_from_execution(result, primary_intent)
+        self._remember_last_used_window(result, resolved_intents, windows_before, last_used)
         return StepExecutionResult(
             message=result.message,
             success=result.success,
@@ -1591,9 +1594,11 @@ class ArcEngine:
                                          dispatched=False)
                     break
 
-                windows_before = self._open_window_handles() if i in bindings.values() else None
+                windows_before, last_used = self._open_window_handles(), self._forget_last_used_window()
                 with self.execution_engine.approval_scope(approval, i):
                     res = self._execute_plan_safely(pre_plan)
+                self._remember_last_used_window(res, pre_intents, windows_before, last_used,
+                                                look_for_window=i == total_actions)
                 all_action_results.extend(res.action_results)
                 all_observations.extend(res.observations)
                 all_verification_results.extend(res.verification_results)
@@ -1945,6 +1950,73 @@ class ArcEngine:
         if kind in (WindowFocusAction, WindowMinimizeAction, WindowMaximizeAction, WindowRestoreAction,
                     WindowMoveAction, WindowResizeAction):
             return "window"
+        return None
+
+    def _forget_last_used_window(self) -> Optional[LastUsedWindow]:
+        """Called before a step runs, so that an error on the way can't leave an older window as "it"."""
+        context = self.context_store.get_context()
+        last_used, context.last_used_window = context.last_used_window, None
+        return last_used
+
+    def _remember_last_used_window(self, result: Any, intents: Any, windows_before: Optional[frozenset],
+                                   last_used: Optional[LastUsedWindow], look_for_window: bool = True) -> None:
+        """
+        Keep what "it" means for the next command: one window that is there now. A step that ran and leaves no certain
+        window (a website, a file, a close, a failure) leaves nothing, so that "it" never means something older. A step
+        that was refused before it ran keeps ``last_used``.
+        """
+        context = self.context_store.get_context()
+        if not getattr(result, "action_results", None):
+            context.last_used_window = last_used
+            return
+        intent = intents[0] if intents and len(intents) == 1 else None
+        identity = self._launch_identity_from_result(result)
+        if intent is None or identity is None:
+            return
+        app = window = None
+        try:
+            if intent.goal in (IntentParser.INTENT_OPEN_APP, IntentParser.INTENT_OPEN_TARGET):
+                app = intent.entities.get("target_app") or intent.entities.get("target")
+                if look_for_window and app and windows_before is not None:
+                    window = self._find_opened_window(app, identity, windows_before)
+            elif intent.goal in self._WINDOW_ACTION_FAMILY and identity["hwnds"]:
+                window = self.window_resolver.get_window_by_hwnd(identity["hwnds"][0])
+        except Exception:
+            window = None
+        if window is not None:
+            context.last_used_window = LastUsedWindow(
+                app=app, hwnd=window.hwnd, pid=window.pid, process_name=window.process_name)
+        elif app:
+            context.last_used_window = LastUsedWindow(app=app)
+
+    _OPENED_WINDOW_CHECKS, _OPENED_WINDOW_STABLE = 50, 3  # looks, _NEW_WINDOW_INTERVAL apart
+
+    def _find_opened_window(self, app: str, identity: Dict[str, Any], before: frozenset) -> Optional[Any]:
+        """
+        The one new window of the app that ARC just started, or None after about five seconds. Read-only. It must be the
+        only one for a few looks in a row, because an app can show a start picture first.
+        """
+        pids, app_id = identity.get("pids") or [], (identity.get("store_app_id") or "").lower()
+        if not pids and not app_id:
+            return None
+        last = None
+        same = 0
+        for _ in range(self._OPENED_WINDOW_CHECKS):
+            found = []
+            for w in self.window_resolver.enumerate_windows():
+                if w.hwnd in before or not w.is_visible or not w.title.strip() or not w.process_name:
+                    continue
+                if app_id:
+                    if (self.window_resolver.get_store_app_id(w) or "").lower() == app_id:
+                        found.append(w)
+                elif w.pid in pids and self.context_resolver._matches_window_identity(app, w):
+                    found.append(w)
+            only = found[0].hwnd if len(found) == 1 else None
+            same = same + 1 if only is not None and only == last else 0
+            last = only
+            if only is not None and same + 1 >= self._OPENED_WINDOW_STABLE:
+                return found[0]
+            time.sleep(self._NEW_WINDOW_INTERVAL)
         return None
 
     @staticmethod
@@ -2888,8 +2960,10 @@ class ArcEngine:
                 execution_status=val_status or ExecutionStatus.FAILED,
                 failure_category=val_cat or FailureCategory.ACTION_VALIDATION_FAILED,
             )
+        last_used = self._forget_last_used_window()
         result = self._execute_plan_safely(plan)
         self.context_store.update_from_execution(result, intent)
+        self._remember_last_used_window(result, [intent], None, last_used)
         return StepExecutionResult(
             message=result.message,
             success=result.success,
