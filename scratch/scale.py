@@ -29,12 +29,12 @@ u.FindWindowW.restype = w.HWND
 def move(x, y, click=0):
     u.SetCursorPos(x, y); u.mouse_event(1, 1, 1, 0, 0); time.sleep(.3); u.mouse_event(1, 1, 0, 0, 0)
     if click: u.mouse_event(2 * click if click == 1 else 8, 0, 0, 0, 0); time.sleep(.1); u.mouse_event(4 if click == 1 else 16, 0, 0, 0, 0)
+subprocess.Popen(["notepad.exe"]); subprocess.Popen(["notepad.exe"])
 subprocess.run(["cmd", "/c", "start", "", "calculator:"]); time.sleep(12)
-r = w.RECT(); h = u.FindWindowW("ApplicationFrameWindow", "Calculator"); u.GetWindowRect(h, ctypes.byref(r)); print(r.left, r.top, r.right, r.bottom)
-for dx, dy in ((28, 52), (150, 52), (r.right - r.left - 28, 52), (60, 250), (120, 300)):
-    move(r.left + dx, r.top + dy); time.sleep(2)
-show("after hovering")
-move(r.left + 150, r.top + 130, 2); time.sleep(2); show("context menu on the result"); 
-move(r.left + 28, r.top + 52, 1); time.sleep(2); show("menu open")
-u.keybd_event(0x1B, 0, 0, 0); u.keybd_event(0x1B, 0, 2, 0); time.sleep(4); show("closed again")
-u.ShowWindow(h, 6); time.sleep(2); show("minimized")
+r = w.RECT(); h = u.FindWindowW("ApplicationFrameWindow", "Calculator"); u.GetWindowRect(h, ctypes.byref(r))
+u.SetForegroundWindow(h); time.sleep(1)
+move(r.left + 150, r.top + 130, 2); time.sleep(2); move(r.left + 28, r.top + 52, 1); time.sleep(3); show("before ARC")
+import json
+json.dump(["windows on", "put calculator and notepad side by side", "2", "maximize calculator then minimize it", "close calculator"], open("c.json", "w"))
+subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", "c.json", "r.json"], timeout=300, creationflags=16)
+for step in json.load(open("r.json")): print(step["printed"]); print("   ", step["windows"], flush=True)
