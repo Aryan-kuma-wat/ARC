@@ -131,6 +131,7 @@ def get_default_trusted_executable_roots() -> Tuple[str, ...]:
                 os.path.join(local_appdata, "Google", "Chrome", "Application"),
                 os.path.join(local_appdata, "BraveSoftware", "Brave-Browser", "Application"),
                 os.path.join(local_appdata, "Opera Software"),
+                os.path.join(local_appdata, "AnthropicClaude"),  # the Claude app's older installer
                 os.path.join(local_appdata, "Microsoft", "WindowsApps"),
             ]
         )
