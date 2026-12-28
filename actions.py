@@ -170,7 +170,8 @@ def _known_app_target_binding_error(
         if not is_valid_uwp_app_id(cleaned[4:].strip()):
             return f"Resolved Store app id '{cleaned}' is malformed."
         prefixes = frozenset().union(*(_ALLOWED_UWP_PACKAGE_PREFIXES.get(img, frozenset()) for img in expected))
-        if any(app_id.startswith(pfx) for pfx in prefixes):
+        # A package id ends with "!" and any app in the package fits. Anything else is one app's whole id.
+        if any(app_id.startswith(pfx) if pfx.endswith("!") else app_id == pfx for pfx in prefixes):
             return None
         return f"Resolved Store app '{cleaned}' is not an allowed package for '{app_name}'."
     if lower.endswith(".lnk"):
@@ -1464,6 +1465,8 @@ class BaseWindowAction(Action, ABC):
     - Reject stale handles.
     """
 
+    _UNTITLED_CAN_BE_LEFT_OUT = True
+
     def __init__(
         self,
         name: str,
@@ -1961,8 +1964,9 @@ class BaseWindowAction(Action, ABC):
             if visible and not w.is_visible and w.title.strip() and w.class_name not in _HELPER_WINDOW_CLASSES
         )
         # Browsers draw their bubbles ("Restore pages?") as visible windows without a title (M46, seen with Brave). Next to
-        # a window that has one, such a window is not what a name means. The prompt says that it was left out.
-        titled = [w for w in visible if w.title.strip()]
+        # a window that has one, such a window is not what a name means. The prompt says that it was left out. Never for
+        # a close, which can lose work: there ARC still asks which one.
+        titled = [w for w in visible if w.title.strip()] if self._UNTITLED_CAN_BE_LEFT_OUT else []
         self.untitled_left_out = len(visible) - len(titled) if titled else 0
         matches = titled or visible or matches
 
@@ -2409,6 +2413,7 @@ class WindowCloseAction(BaseWindowAction):
     - Never closes the window that ARC runs in (as AppCloser refuses the programs ARC may run in).
     """
 
+    _UNTITLED_CAN_BE_LEFT_OUT = False
     _OWN_WINDOW = "ARC does not close the window it runs in. Type 'exit' to end ARC."
 
     def __init__(
