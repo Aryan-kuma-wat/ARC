@@ -444,6 +444,33 @@ class TestTheWindowOfAStoreAppThatACommandOpened(StoreAppCase):
                         {**self.OPENED, "windows_before": frozenset(before)}, closes=closes)
                 self.assertEqual(got["hwnds"], expected)
 
+    def test_a_known_program_behind_arcs_own_window(self):
+        arc = WindowInfo(hwnd=5, pid=55, title="ARC.exe", class_name="ConsoleWindowClass", is_visible=True,
+                         is_responsive=True, display_state=WindowDisplayState.NORMAL, is_foreground=True)
+        its = replace(arc, hwnd=20, pid=77, title="notes", class_name="Notepad", is_foreground=False)
+        opened = {"pids": [77], "hwnds": [], "windows_before": frozenset()}
+        for name, windows, expected in (("one window", [its], [20]), ("two windows", [its, replace(its, hwnd=21)], []),
+                                        ("one with a title", [its, replace(its, hwnd=21, title=" ")], [20])):
+            with self.subTest(name):
+                desktop = StoreDesktop(arc, *windows)
+                desktop.set_foreground_hwnd(5)
+                desktop.is_own_window = lambda window: window.hwnd == 5
+                with mock.patch("arc_engine.time.sleep"):
+                    got = ArcEngine(window_resolver=desktop)._wait_for_opened_window(opened)
+                self.assertEqual(got["hwnds"], expected)
+
+    def test_a_close_behind_arcs_own_window_waits_until_the_window_settles(self):
+        calc = frame(CALC, "CalculatorApp.exe", "Calculator")
+        arc = WindowInfo(hwnd=5, pid=55, title="ARC.exe", class_name="ConsoleWindowClass", is_visible=True,
+                         is_responsive=True, display_state=WindowDisplayState.NORMAL, is_foreground=True)
+        desktop = StoreDesktop(arc, calc)
+        desktop.set_foreground_hwnd(5)
+        desktop.is_own_window = lambda window: window.hwnd == 5
+        with mock.patch("arc_engine.time.sleep") as slept:
+            got = ArcEngine(window_resolver=desktop)._wait_for_opened_window(
+                {**self.OPENED, "windows_before": frozenset()}, closes=True)
+        self.assertEqual((got["hwnds"], slept.call_count), ([CALC], ArcEngine._SETTLED_AFTER))
+
     def test_a_window_that_was_already_open_is_not_taken_while_a_new_one_may_come(self):
         """Audit of M26, MEDIUM-1. At the first look the old window is still the only one."""
         calc = frame(CALC, "CalculatorApp.exe", "Calculator")

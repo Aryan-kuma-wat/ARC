@@ -338,6 +338,24 @@ class TestItInAChain(FollowUpCase):
         self.assert_does("open notepad then close it", ("close", 9002))
         self.assertIsNotNone(self.desktop.get_window_by_hwnd(OLD))
 
+    def test_a_step_that_did_not_run_leaves_no_window_as_it(self):
+        """Audit of M36, LOW-2: else a later "close it" could close a window that was open before."""
+        self.show("notepad", OLD)
+        old = {"pids": [], "hwnds": [OLD]}
+        for name, why in (("refused", None), ("an error", RuntimeError("stop"))):
+            with self.subTest(name), \
+                    mock.patch.object(self.world.engine, "_wait_for_opened_window", return_value=old), \
+                    mock.patch.object(self.world.engine, "_check_bound_target", return_value=(False, "no"), side_effect=why):
+                try:
+                    result, done = self.type("open notepad then maximize it")
+                    self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
+                    self.assertEqual(done, [])
+                except RuntimeError:
+                    self.assertIsNotNone(why)
+            self.assertNotEqual(getattr(self.context().last_used_window, "hwnd", None), OLD)
+        self.type("close it")
+        self.assertIsNotNone(self.desktop.get_window_by_hwnd(OLD))
+
     def test_an_app_that_opens_behind_another_window_is_left_alone(self):
         self.show("chrome", OTHER)
         self.opened_behind(OTHER)
