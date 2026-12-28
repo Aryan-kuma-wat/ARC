@@ -74,7 +74,7 @@ class _ProcessEntry(ctypes.Structure):
 def running_processes(kernel32: Optional[Any] = None) -> Optional[List[Tuple[int, str]]]:
     """
     (process ID, program name in lower case) of every running program, or None if Windows does not give the whole
-    list. It is read directly: tasklist can take more than ten seconds while a large app starts.
+    list. It is read directly, for when tasklist does not answer in time.
     """
     try:
         if kernel32 is None:  # a copy of its own, so that no argument types are changed for other callers

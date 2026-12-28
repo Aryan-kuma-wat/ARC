@@ -11,6 +11,7 @@ READ-ONLY SECURITY BOUNDARY ENFORCED:
 
 import ctypes
 import os
+import subprocess
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
@@ -446,26 +447,32 @@ class TestRunningProcesses(unittest.TestCase):
         for bad in (0, None, ctypes.c_void_p(-1).value):
             self.assertEqual(self.read([(4, "System")], snapshot=bad), (None, 0))
 
-    def test_the_observer_uses_it_and_starts_tasklist_only_without_it(self):
-        answer = MagicMock(returncode=0, stdout='"Chrome.exe","9","Console","1","1 K"\n')
-        with patch("observer.subprocess.run", return_value=answer) as run:
-            with patch("observer.running_processes", return_value=[(70, "notepad.exe")]):
-                self.assertEqual(Observer()._get_running_processes(), [(70, "notepad.exe")])
-                self.assertTrue(Observer()._check_process_running_once("Notepad"))
-                self.assertFalse(Observer()._check_process_running_once("pad.exe"))
-                run.assert_not_called()
-            with patch("observer.running_processes", return_value=None), \
-                    patch("observer.windows_program", side_effect=lambda name: name), \
-                    patch("observer.subprocess.CREATE_NO_WINDOW", 0, create=True):
-                self.assertEqual(Observer()._get_running_processes(), [(9, "chrome.exe")])
-                self.assertTrue(Observer()._check_process_running_once("chrome.exe"))
-                self.assertEqual(run.call_count, 2)
+    def test_the_observer_uses_it_only_when_tasklist_gives_no_answer(self):
+        listed = MagicMock(returncode=0, stdout='"Chrome.exe","9","Console","1","1 K"\n')
+        observer = Observer()
+        with patch("observer.windows_program", side_effect=lambda name: name), \
+                patch("observer.subprocess.CREATE_NO_WINDOW", 0, create=True), \
+                patch("observer.running_processes", return_value=[(70, "notepad.exe")]) as direct:
+            with patch("observer.subprocess.run", return_value=listed):
+                self.assertEqual(observer._get_running_processes(), [(9, "chrome.exe")])
+                self.assertTrue(observer._check_process_running_once("Chrome"))
+                direct.assert_not_called()
+            for failed in ({"side_effect": subprocess.TimeoutExpired("tasklist", 5)},
+                           {"return_value": MagicMock(returncode=1, stdout="")}):
+                with self.subTest(failed=failed), patch("observer.subprocess.run", **failed):
+                    direct.return_value = [(70, "notepad.exe")]
+                    self.assertEqual(observer._get_running_processes(), [(70, "notepad.exe")])
+                    self.assertIs(observer._check_process_running_once("Notepad"), True)
+                    self.assertIs(observer._check_process_running_once("pad.exe"), False)
+                    direct.return_value = None  # unknown, never "not running"
+                    self.assertIsNone(observer._get_running_processes())
+                    self.assertIsNone(observer._check_process_running_once("Notepad"))
 
     @unittest.skipUnless(os.name == "nt", "needs Windows")
     def test_the_real_list_has_this_program_and_agrees_with_tasklist(self):
         listed = dict(running_processes())
         self.assertEqual(listed[os.getpid()], os.path.basename(sys.executable).lower())
-        with patch("observer.running_processes", return_value=None):
+        with patch("observer.running_processes", return_value=None), patch("observer.TASKLIST_TIMEOUT_S", 60):
             slow = dict(Observer()._get_running_processes())
         both = listed.keys() & slow.keys() - {0}  # Windows has two names for process 0
         self.assertGreater(len(both), 10)

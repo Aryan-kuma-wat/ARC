@@ -18,9 +18,9 @@ from window_resolver import EXPLORER, STORE_FRAME_HOST, IWindowResolver, WindowR
 from windows_resolver import running_processes
 
 
-# For the second way to list programs, used when Windows does not give the list directly. tasklist can take several
-# seconds while an app is starting. Giving up early loses the evidence, and a step that cannot be confirmed stops a chain.
-TASKLIST_TIMEOUT_S = 10
+# tasklist can take more than ten seconds while a large app is starting. After this time the list is read from Windows
+# directly (running_processes). That is not the first way, because it is so fast that a new program may not be there yet.
+TASKLIST_TIMEOUT_S = 5
 _Process = subprocess.Popen  # bound at import, so that a patched subprocess.Popen is not taken for a class
 
 
@@ -71,14 +71,10 @@ class Observer:
         if not process_name:
             return None
         
+        proc_clean = process_name.lower().strip()
+        if not proc_clean.endswith('.exe') and not 'shell:' in proc_clean:
+            proc_clean += '.exe'
         try:
-            proc_clean = process_name.lower().strip()
-            if not proc_clean.endswith('.exe') and not 'shell:' in proc_clean:
-                proc_clean += '.exe'
-
-            running = running_processes()
-            if running is not None:
-                return any(image == proc_clean for _pid, image in running)
             result = subprocess.run(
                 [windows_program('tasklist.exe'), '/FI', f'IMAGENAME eq {proc_clean}'],
                 capture_output=True,
@@ -88,9 +84,10 @@ class Observer:
             )
             if result.returncode == 0:
                 return proc_clean.lower() in result.stdout.lower()
-            return None
         except Exception:
-            return None
+            pass
+        running = running_processes()
+        return None if running is None else any(image == proc_clean for _pid, image in running)
 
     def is_process_running(
         self,
@@ -155,10 +152,7 @@ class Observer:
             return None
 
     def _get_running_processes(self) -> Optional[List[Tuple[int, str]]]:
-        """Query running processes as [(pid, image_name_lower), ...], from Windows directly or else with tasklist."""
-        running = running_processes()
-        if running is not None:
-            return running
+        """Query running processes as [(pid, image_name_lower), ...] with tasklist, or else from Windows directly."""
         try:
             res = subprocess.run(
                 [windows_program("tasklist.exe"), "/FO", "CSV", "/NH"],
@@ -170,7 +164,7 @@ class Observer:
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
             if res.returncode != 0:
-                return None
+                return running_processes()
             processes: List[Tuple[int, str]] = []
             reader = csv.reader(io.StringIO(res.stdout or ""))
             for row in reader:
@@ -184,7 +178,7 @@ class Observer:
                         processes.append((pid, img))
             return processes
         except Exception:
-            return None
+            return running_processes()
 
     def _capture_window_snapshot(self) -> Optional[List[Dict[str, Any]]]:
         """Capture a lightweight read-only snapshot of current desktop windows if resolver is configured."""
