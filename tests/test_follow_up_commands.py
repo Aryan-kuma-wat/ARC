@@ -19,6 +19,7 @@ for folder in (ROOT, os.path.join(ROOT, "eval")):
         sys.path.insert(0, folder)
 
 import file_access
+from app_resolver import AppResolver
 import planner_engine_eval as engine_eval
 from models import ExecutionResult, ExecutionStatus, FailureCategory, LastUsedWindow, WindowDisplayState
 from permission import ApprovalDecision, PlanApprover
@@ -444,6 +445,18 @@ class TestDidYouMean(FollowUpCase):
             with self.subTest(typed=typed):
                 self.assertEqual(self.hint(typed), meant)
         self.assertIsNotNone(self.desktop.get_window_by_hwnd(OLD))
+
+    def test_a_suggestion_never_starts_a_search_for_apps(self):
+        """Listing the Store apps starts PowerShell and can take ten seconds. A refusal must not wait for that."""
+        apps = AppResolver(trusted_roots=[], enable_execution_alias=False)
+        phrases = self.world.engine._phrases()
+        phrases._apps = apps
+        with mock.patch.object(apps, "_discover_uwp_apps", side_effect=AssertionError("listed Store apps")), \
+                mock.patch.object(apps, "_get_app_index", side_effect=AssertionError("listed programs")):
+            self.assertEqual(phrases._meant("opne notpad"), "open notepad")
+            self.assertIsNone(phrases._meant("close some unknown thing"))
+            apps._uwp_index = {"whatsapp": "w!App"}  # listed by an earlier command
+            self.assertEqual(phrases._meant("open whatsap"), "open whatsapp")
 
     def test_no_suggestion_without_a_certain_reading(self):
         for typed in ("blah", "uninstall notepad", "don't opne notepad", "never close notepad", "opne notepad; run cmd",

@@ -747,15 +747,16 @@ class AppResolver:
             for index in (self._get_app_index(), self._get_uwp_index()) for key in index
         )
 
-    def closest_app_name(self, typed: str) -> Optional[str]:
-        """The one app name that ``typed`` is a small typing mistake of, or None. Only for asking "Did you mean ...?"."""
-        if self._is_unsafe_query(typed):
-            return None
-        from phrase_normalizer import closest
+    def known_app_names(self) -> Set[str]:
+        """
+        The app names that ARC can tell without looking for apps, which can take many seconds: its own, and the
+        installed ones if an earlier command listed them. Only for asking "Did you mean ...?".
+        """
         names = {*self.CANONICAL_APP_ALIASES, *self._BUILTIN_APP_EXECUTABLES, *self.BROWSER_NAMES}
-        names.update(key.lower().strip().removesuffix(".lnk").strip()
-                     for index in (self._get_app_index(), self._get_uwp_index()) for key in index)
-        return closest(" ".join(typed.lower().split()), names)
+        for index in (self._injected_app_index, getattr(self, "_app_index", None),
+                      self._injected_uwp_index, getattr(self, "_uwp_index", None)):
+            names.update(key.lower().strip().removesuffix(".lnk").strip() for key in index or ())
+        return names
 
     def resolves_exactly(self, app_name: str) -> bool:
         """

@@ -317,7 +317,12 @@ class PhraseNormalizer:
         if verb in ("move", "resize") and not numbers:
             return None
         target = numbers.group("x") if numbers else rest
-        name = self._one_window(target) or self._apps.closest_app_name(_ARTICLE.sub("", target))
+        name = _ARTICLE.sub("", target).lower()
+        if name in ("it", "that", "that window"):
+            name = "it"
+        else:
+            names = self._apps.known_app_names()
+            name = name if name in names else closest(name, names)
         if not name:
             return None
         return f"{verb} {name}" + (f" to {numbers.group('n')} {numbers.group('m')}" if numbers else "")
