@@ -548,6 +548,18 @@ class TestDidYouMean(FollowUpCase):
             with self.subTest(typed=typed):
                 self.assertIsNone(self.hint(typed))
 
+    def test_a_request_to_delete_or_undo_is_told_that_arc_has_no_such_command(self):
+        deletes, undo = "ARC has no command that deletes files or folders.", "ARC can't undo a step."
+        for typed, said in (
+                ("delete report.txt", deletes), ("Please erase my old notes", deletes),
+                ("open notepad then delete report.txt", deletes), ("undo", undo), ("undo that", undo),
+                ("open notepad then undo it", undo), ("undo my homework", None), ("deleted report.txt", None),
+                ("blah", None)):
+            with self.subTest(typed=typed):
+                self.assertIsNone(self.hint(typed))
+                message = self.type(typed)[0].message
+                self.assertEqual([line for line in (deletes, undo) if line in message], [said] if said else [])
+
     def test_the_answer_no_gets_no_suggestion(self):
         self.show("notepad", OLD)
         self.user.answer = ApprovalDecision.DENIED

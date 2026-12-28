@@ -809,9 +809,19 @@ class ArcEngine:
         except Exception:  # only a hint is lost
             return ""
         if not meant:
-            return ""
+            return self._never_does(command)
         self._offer = yes_offer(meant)
         return f"\nDid you mean '{meant}'?"
+
+    @staticmethod
+    def _never_does(command: str) -> str:
+        """Says so when a refused command asked for something that ARC has no action for. It decides nothing."""
+        steps = [step.strip().lower() for step in ChainParser.parse_chain(command)]
+        if any(re.match(r"(?:please\s+)?(?:delete|erase)\s+\S", step) for step in steps):
+            return "\nARC has no command that deletes files or folders."
+        if any(re.fullmatch(r"undo(?:\s+(?:it|that|this))?[.!]?", step) for step in steps):
+            return "\nARC can't undo a step."
+        return ""
 
     _NOT_UNDERSTOOD = (None, FailureCategory.ACTION_VALIDATION_FAILED, FailureCategory.REASONING_FAILED,
                        FailureCategory.UNKNOWN)
