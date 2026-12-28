@@ -89,6 +89,7 @@ class TestThenSideBySide(SessionCase):
     def setUp(self):
         super().setUp()
         self.world.engine._APPS_INTERVAL = 5
+        self.desktop.get_work_area = lambda hwnd=None: (0, 0, 1536, 816)
         self.works = mock.patch("arc._went_on", lambda trace: True)  # the fake launch can't be confirmed
         self.works.start()
         self.addCleanup(self.works.stop)
@@ -101,7 +102,7 @@ class TestThenSideBySide(SessionCase):
         self.show_both()
         reply, done, asked = self.say(self.COMMAND)
         self.assertEqual([len(request.steps) for request in asked], [2, 6], reply)
-        self.assertEqual([call[0] for call in done], ["restore", "move", "resize"] * 2)
+        self.assertEqual([call[0] for call in done], ["move", "resize"] * 2)
 
     def test_no_to_the_first_question_ends_it(self):
         self.show_both()
@@ -125,9 +126,10 @@ class TestThenSideBySide(SessionCase):
 
     def test_a_routine_can_be_started_by_name(self):
         self.show_both()
-        self.session.history = mock.Mock(on=False, routines=lambda: {"my morning work": self.COMMAND})
+        self.session.history = mock.Mock(on=False, routines=lambda: {"morning work": self.COMMAND}, runs_of=lambda _command: [])
         for line in ("run my morning work", "start my morning work"):
-            self.assertEqual(len(self.say(line)[2]), 2, line)
+            reply, _windows, asked = self.say(line)
+            self.assertEqual(len(asked), 2, f"{line}: {reply}")
 
 
 class TestClaudeApp(unittest.TestCase):
