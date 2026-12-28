@@ -132,9 +132,7 @@ _ALLOWED_UWP_PACKAGE_PREFIXES: Dict[str, frozenset] = {
     "snippingtool.exe": frozenset({"microsoft.screensketch_8wekyb3d8bbwe!"}),
     "ms-teams.exe": frozenset({"msteams_8wekyb3d8bbwe!"}),
     "whatsapp.root.exe": frozenset({"5319275a.whatsappdesktop_cv1g1gvanyjgm!"}),
-    "photos.exe": frozenset({"microsoft.windows.photos_8wekyb3d8bbwe!"}),
     "windowscamera.exe": frozenset({"microsoft.windowscamera_8wekyb3d8bbwe!"}),
-    "winstore.app.exe": frozenset({"microsoft.windowsstore_8wekyb3d8bbwe!"}),
     # Launch only: the new Outlook is olk.exe, so "outlook" in a window command still means the classic one.
     "outlook.exe": frozenset({"microsoft.outlookforwindows_8wekyb3d8bbwe!"}),
     "spotify.exe": frozenset({"spotifyab.spotifymusic_zpdnekdrzrea0!"}),
