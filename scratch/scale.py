@@ -1,45 +1,29 @@
-import ctypes, subprocess, sys, time
+import ctypes, subprocess, sys, time, os
 from ctypes import wintypes as w
-u = ctypes.windll.user32
-u.SetWindowPos.argtypes = [w.HWND, w.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.UINT]
-u.GetDpiForSystem.restype = w.UINT
-def work():
-    r = w.RECT(); u.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0); return r.left, r.top, r.right, r.bottom
-def rect(h):
-    r = w.RECT(); u.GetWindowRect(h, ctypes.byref(r)); return r.left, r.top, r.right - r.left, r.bottom - r.top
-if sys.argv[1:] == ["aware"]:
-    u.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
-    print("  aware set:", u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)), "dpi", u.GetDpiForSystem(), "work", work()); sys.exit()
-if sys.argv[1:] == ["measure"]:
-    aw = ctypes.windll.shcore; v = ctypes.c_int(); aw.GetProcessDpiAwareness(None, ctypes.byref(v))
-    print("  process awareness", v.value, "dpi", u.GetDpiForSystem(), "work", work(), flush=True)
-    subprocess.run([sys.executable, __file__, "aware"])
-    p = subprocess.Popen(["notepad.exe"]); time.sleep(6)
-    found = []
+u = ctypes.windll.user32; d = ctypes.windll.dwmapi; k = ctypes.windll.kernel32
+u.GetWindow.restype = w.HWND; u.GetWindow.argtypes = [w.HWND, w.UINT]
+u.GetAncestor.restype = w.HWND; u.GetAncestor.argtypes = [w.HWND, w.UINT]
+u.GetWindowLongW.argtypes = [w.HWND, ctypes.c_int]; d.DwmGetWindowAttribute.argtypes = [w.HWND, w.DWORD, ctypes.c_void_p, w.DWORD]
+k.OpenProcess.restype = w.HANDLE; k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD)]
+def name(pid):
+    h = k.OpenProcess(0x1000, False, pid); b = ctypes.create_unicode_buffer(500); n = w.DWORD(500)
+    return os.path.basename(b.value) if h and k.QueryFullProcessImageNameW(h, 0, b, ctypes.byref(n)) else "?"
+def show(label):
+    print("==", label, flush=True)
     @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     def each(h, _):
         t = ctypes.create_unicode_buffer(200); u.GetWindowTextW(h, t, 200)
-        if u.IsWindowVisible(h) and t.value.endswith("Notepad"): found.append(h)
+        c = ctypes.create_unicode_buffer(200); u.GetClassNameW(h, c, 200)
+        p = w.DWORD(); u.GetWindowThreadProcessId(h, ctypes.byref(p)); v = bool(u.IsWindowVisible(h)); n = name(p.value)
+        pop = "opup" in t.value + c.value
+        if not (pop or (v and t.value) or n.lower() in ("calculatorapp.exe", "systemsettings.exe")): return True
+        r = w.RECT(); u.GetWindowRect(h, ctypes.byref(r)); cl = w.DWORD(); d.DwmGetWindowAttribute(h, 14, ctypes.byref(cl), 4)
+        print(" ", h, repr(t.value), c.value, n, "vis", v, "cloaked", cl.value, "owner", u.GetWindow(h, 4), "style", hex(u.GetWindowLongW(h, -16) & 0xffffffff), "ex", hex(u.GetWindowLongW(h, -20) & 0xffffffff), (r.left, r.top, r.right, r.bottom), flush=True)
         return True
-    u.EnumWindows(each, 0); h = found[0]; u.ShowWindow(h, 9)
-    bad = []
-    for x in range(0, 64):
-        u.SetWindowPos(h, 0, x, x + 7, 0, 0, 0x215); time.sleep(.01); g = rect(h)[:2]
-        if g != (x, x + 7): bad.append(((x, x + 7), g))
-    print("  moves off:", len(bad), bad[:6])
-    bad = []
-    for n in range(500, 564):
-        u.SetWindowPos(h, 0, 0, 0, n, n - 90, 0x216); time.sleep(.01); g = rect(h)[2:]
-        if g != (n, n - 90): bad.append(((n, n - 90), g))
-    print("  sizes off:", len(bad), bad[:6])
-    bad = []
-    for x in range(0, 64):
-        for n in (500, 511, 512, 513):
-            u.SetWindowPos(h, 0, x, x, 0, 0, 0x215); u.SetWindowPos(h, 0, 0, 0, n, n, 0x216); g = rect(h)
-            if g != (x, x, n, n): bad.append(((x, n), g))
-    print("  move then size off:", len(bad), "of 256", bad[:8])
-    subprocess.run(["taskkill", "/IM", "notepad.exe", "/F"], capture_output=True); sys.exit()
-for step in (0, 1, 2, 3):
-    ok = u.SystemParametersInfoW(0x9F, step, None, 1); time.sleep(3)
-    print("scale step", step, "set:", ok, flush=True)
-    subprocess.run([sys.executable, __file__, "measure"])
+    u.EnumWindows(each, 0)
+def ps(c):
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", c], capture_output=True, text=True, timeout=240); print(r.stdout[-2500:], r.stderr[-1500:], flush=True)
+ps("winget --version; winget install --id 9WZDNCRFHVN5 --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity; Get-AppxPackage *Calculator* | fl Name,Version")
+for uri, label in (("calculator:", "calculator"), ("ms-settings:", "settings"), ("windowsdefender:", "security")):
+    subprocess.run(["cmd", "/c", "start", "", uri]); time.sleep(12); show(label)
+u.keybd_event(0x5B, 0, 0, 0); time.sleep(.1); u.keybd_event(0x5B, 0, 2, 0); time.sleep(4); show("start menu")
