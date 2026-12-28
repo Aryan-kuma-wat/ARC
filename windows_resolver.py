@@ -63,6 +63,45 @@ class _MonitorInfo(ctypes.Structure):
                 ("dwFlags", wintypes.DWORD)]
 
 
+class _ProcessEntry(ctypes.Structure):
+    """PROCESSENTRY32W."""
+    _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260)]
+
+
+def running_processes(kernel32: Optional[Any] = None) -> Optional[List[Tuple[int, str]]]:
+    """
+    (process ID, program name in lower case) of every running program, or None if Windows does not give the whole
+    list. It is read directly, for when tasklist does not answer in time.
+    """
+    try:
+        if kernel32 is None:  # a copy of its own, so that no argument types are changed for other callers
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+            kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+            for name in ("Process32FirstW", "Process32NextW"):
+                getattr(kernel32, name).argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
+                getattr(kernel32, name).restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if snapshot in (None, 0, ctypes.c_void_p(-1).value):
+            return None
+        try:
+            entry, found = _ProcessEntry(dwSize=ctypes.sizeof(_ProcessEntry)), []
+            more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+            while more:
+                found.append((entry.th32ProcessID, entry.szExeFile.lower()))
+                more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+            # Any other end than "no more files" means that programs are missing.
+            return found if found and ctypes.get_last_error() == 18 else None
+        finally:
+            kernel32.CloseHandle(snapshot)
+    except Exception:  # not Windows, or the call is not there: the caller has another way
+        return None
+
+
 class WindowsApiResolver(IWindowResolver):
     """
     Concrete Windows implementation of IWindowResolver for READ-ONLY window observation.

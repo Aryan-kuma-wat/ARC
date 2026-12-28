@@ -353,7 +353,10 @@ class TestAppsAndSites(WorkflowCase):
         self.addresses.add("https://github.com")
         if lines[0].endswith(DONE):
             self.assertTrue(opened, self.report)
-            self.assert_folder_shown()
+            if lines[2].endswith("not run."):  # a step that could not be confirmed stops the chain, here the website
+                self.assertIn("could not confirm", lines[1])
+            else:
+                self.assert_folder_shown()
         else:
             self.assertIn("could not confirm", lines[0])
             self.assertFalse(opened, self.report)
