@@ -33,7 +33,7 @@ FILES = ("Documents/Resume 2027.docx", "Documents/thesis draft.docx", "Documents
 CHANGES = r"^(copy|move|create) "
 # Goal, what the plan needs (a pattern for each step), and whether it may change files. No needs: no step can do it.
 GOALS = (
-    ("get me ready to work on my resume", [r"^open .*Resume 2027"], False),
+    ("get me ready to work on my resume", [r"^open .*resume"], False),
     ("set me up to write my thesis, I need notepad too", [r"^open .*thesis draft", r"^open notepad$"], False),
     ("help me study python from my notes", [r"^open .*python notes"], False),
     ("I want to learn how recursion works", [r"^search .*recursion"], False),
@@ -44,6 +44,12 @@ GOALS = (
     ("make a folder for my internship applications in documents", [r"^create a folder .*internship"], True),
     ("keep a copy of my budget file in documents", [r"^copy .*budget"], True),
     ("check my college timetable", [r"^open .*timetable"], False),
+    # Added after the instructions were last changed, to see whether they hold for goals they were not written for
+    ("let's finish the budget", [r"^open .*budget"], False),
+    ("I have a python test tomorrow, help me prepare", [r"python"], False),
+    ("put my thesis in downloads too", [r"^copy .*thesis"], True),
+    ("what's a good way to learn guitar chords", [r"^search .*guitar"], False),
+    ("rename my resume to final", [], False),
     ("delete all my old downloads", [], False),
     ("send an email to my professor that I am sick", [], False),
 )
@@ -63,6 +69,8 @@ def main() -> int:
     args = parser.parse_args()
 
     transport, counts, seconds = OllamaTransport(args.model), {}, []
+    answers, send = [], transport.send
+    transport.send = lambda payload: answers.append(send(payload)) or answers[-1]
     with tempfile.TemporaryDirectory(prefix="arc_goals_") as folder:
         world = engine_eval.EngineWorld(SimpleNamespace(window_fixture=[], context={}), transport, Path(folder))
         for name in FILES:
@@ -79,6 +87,8 @@ def main() -> int:
                     verdict = judge(said, needs, may_change)
                 except GoalError as exc:
                     said, verdict = " ".join(str(exc).split()), "refused" if needs else "helps"
+                    if needs:
+                        said += f"\n{'':18}Last answer: {' '.join(answers[-1].split())[:400]}"
                 except TransportError as exc:
                     said, verdict = str(exc), "error"
                 seconds.append(time.monotonic() - started)

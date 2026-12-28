@@ -34,7 +34,7 @@ the report says what was done and what was not. ARC does not undo steps.
 | Terminal, window, settings commands | `arc.py`, `arc_window.py` |
 | Orchestration | `arc_engine.py` |
 | Understanding text | `phrase_normalizer.py`, `offered_replies.py`, `chain_parser.py`, `intent_parser.py`, `file_command_parser.py`, `web_command_parser.py`, `context_resolver.py` |
-| Language model | `gemini_reasoner.py`, `reasoning_transport.py` |
+| Language model | `gemini_reasoner.py`, `goal_planner.py`, `reasoning_transport.py` |
 | Finding the target | `app_resolver.py`, `file_resolver.py`, `web_resolver.py`, `window_resolver.py`, `windows_resolver.py` |
 | Plan, permission, execution | `planner.py`, `action_registry.py`, `plan_validator.py`, `permission.py`, `execution_engine.py`, `close_authorization.py` |
 | Acting on the desktop | `actions.py`, `executor.py`, `app_closer.py`, `file_actions.py`, `file_access.py`, `windows_resolver.py` |
@@ -74,7 +74,7 @@ the report says what was done and what was not. ARC does not undo steps.
 | Threat | Defence | Tests |
 |---|---|---|
 | A misread or vague command | Typed intents, refusal of ambiguous targets, the prompt | `test_unit_intent_parser.py`, `test_phase1_workflows.py` |
-| A model that is wrong, or steered by a file name or window title | Closed list of goals, strict answer format, and rules that compare the proposal with your words ([R1 to R10](PLANNER_DESIGN.md#5-reject-rules-all-before-phase-1-zero-side-effects)). It can't suggest file changes or web searches. Its plan always asks | `test_unit_reasoning_input_hardening.py`, `test_unit_gemini_reasoner.py` |
+| A model that is wrong, or steered by a file name or window title | Closed list of goals, strict answer format, and rules that compare the proposal with your words ([R1 to R10](PLANNER_DESIGN.md#5-reject-rules-all-before-phase-1-zero-side-effects)). It can't suggest file changes or web searches, except in a plan for a [whole goal](PLANNER_DESIGN.md#14-whole-goals-m45), where it only picks steps from a short list and ARC writes them. Its plan always asks | `test_unit_reasoning_input_hardening.py`, `test_unit_gemini_reasoner.py`, `test_goal_planner.py` |
 | A bad step hidden late in a chain | The whole chain is checked before step 1 | `test_unit_gate5c13_atomic_preflight.py` |
 | Text that fakes or hides a line of the prompt | Values are quoted on one line, invisible and reordering characters are shown as codes, and a value too long to show is refused | `test_permission_prompt.py` |
 | A second ARC window uses or brings back a permission that you took away | The settings are read again before every command and every change, and the list of approved folders also just before each file change | `test_window_setting.py`, `test_file_actions.py` |
@@ -111,6 +111,8 @@ ARC keeps its settings in `%LOCALAPPDATA%\ARC`. Nothing there is encrypted.
   website, or the active app. Of a file only its own name is sent, and of an
   address only the site. The history, file contents and environment variables are not sent. The key goes only in the
   request's header.
+- A whole goal sends the goal, the names of approved folders and why a first answer could not be used, never a path or
+  file name.
 - With `--local`: the same text goes to Ollama at `127.0.0.1`. Ollama's cloud models are refused.
 
 Websites that ARC opens are loaded by your browser, not by ARC.

@@ -33,6 +33,8 @@ one dispatch call (`Executor.execute_website`). They can be steps in a chain wit
   cannot be the default. The address is `https://www.youtube.com/results?search_query=`, with the same rules for the text.
 - **Only the user's own words are sent.** `WEB_SEARCH` has no `PLANNER_GOAL_SPECS` entry, and `ArcEngine` rejects a
   proposal that contains it from any reasoner. A model could otherwise put a file name or window title in a search.
+  **M45:** a plan for a whole goal can hold a search. That model sees no file name or window title, and the user must
+  approve the exact text ([PLANNER_DESIGN.md](PLANNER_DESIGN.md#14-whole-goals-m45)).
 - **"find X online" (M9.2.2)** is a web search too, but "find" is also how people ask for their own things. So it is
   refused when X starts with "my" or "our", is a file name, or is about a file, folder or document.
 - **"search for X" alone is not a web search.** It could mean the user's own files. "Look up that file online" is refused
@@ -79,7 +81,7 @@ Found on `main` while testing addresses:
 | Disguised hosts (`google.com@evil.example`) | Refused by `WebResolver`; the prompt shows the real host |
 | Address, text, engine or browser changed after the prompt | Constructed values, seal and M10 plan comparison |
 | Forged or subclassed actions | Exact type check in `ExecutionEngine` |
-| Model output that sends private text to a website | Search goals from any reasoner are rejected |
+| Model output that sends private text to a website | Search goals from any reasoner are rejected. A whole goal (M45) can hold one, shown in full before the question |
 | Tampered list of saved sites | Entries checked on load, built-in names win, prompt shows the address |
 
 `tests/test_web_actions.py` covers each row. `tests_live/` checks on a real Windows desktop that the browser asks for

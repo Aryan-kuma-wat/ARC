@@ -33,6 +33,7 @@ Many assistants report success as soon as a command is sent. ARC is built around
 - Search the web with DuckDuckGo, Google or Bing, or search YouTube
 - Create folders, and copy, move or rename files, only inside folders you approved. ARC never deletes or replaces a file
 - Run several steps from one command
+- Plan a whole goal, such as `goal: get me ready to work on my resume`. This needs an AI model. ARC shows you the full plan, and nothing runs unless you say yes
 - Follow up on what you just did, such as `maximize it` after `open notepad`
 - Ask "Did you mean ...?" when a command looks mistyped. Type `y` to use the suggestion. ARC never runs it by itself
 - Tell you in plain language what it did after each command, and show the technical details with `trace`
@@ -66,6 +67,7 @@ Common commands are parsed by fixed rules. With `--live`, requests the rules can
 | `arc_engine.py` | Runs the pipeline |
 | `intent_parser.py`, `chain_parser.py` | Turn text into intents |
 | `gemini_reasoner.py` | Optional language model proposals |
+| `goal_planner.py` | Turns a whole goal into one command with several steps, using the model's suggestions |
 | `planner.py`, `plan_validator.py` | Build and check the plan |
 | `offered_replies.py` | Lets you answer a "Did you mean" question with `y`, or choose a window by its number |
 | `permission.py` | Shows the validated plan and asks for approval, except for one app or website named exactly |
@@ -130,6 +132,8 @@ Searches go to DuckDuckGo unless you name another engine ("search Bing for ...")
 To use Gemini, set the `GEMINI_API_KEY` environment variable and add `--live`. Your commands are then sent to Google, and API charges may apply. If no key is set, ARC says so when it starts, and the commands its fixed rules know still work. Without `--live` or `--local`, ARC makes no language model requests.
 
 To use a model on your own computer instead, install [Ollama](https://ollama.com) 0.18 or later and a chat model, set the `ARC_LOCAL_MODEL` environment variable to a name that `ollama list` shows, and add `--local`. ARC only connects to Ollama on this computer and refuses Ollama's cloud models. With `gemma4:e2b` (4.6 GB) or `gemma4:e4b` (6.6 GB), ARC as a whole passes its planner test, in which 12 of 67 requests reach the model. Without a graphics card, expect 7 to 17 seconds per answer. The test is small, so read [what it does and does not show](eval/README.md#local-models). Run `python eval/run_planner_eval.py --provider ollama --model <name>` to score another one.
+
+With either model you can also give ARC a whole goal. Start with `goal:`, or with words like "help me", "set me up" or "plan my". The model picks up to six steps from a short list: open an app, website or file, search the web or YouTube, create a folder, copy or move a file, and maximize or minimize a window it opened. There is no step that closes or deletes anything. ARC writes the command itself, looks for your files itself, and always asks first. The model gets your goal, the names of your approved folders and why an earlier step didn't work, but no file names.
 
 To build a Windows installer, so that ARC runs without Python, see [`docs/INSTALLER.md`](docs/INSTALLER.md).
 

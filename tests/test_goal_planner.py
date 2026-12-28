@@ -132,11 +132,19 @@ class TestHostileAnswers(GoalCase):
                 json.dumps({"status": "PLAN", "steps": [NOTEPAD], "approved": True}),
                 json.dumps({"status": "DONE", "steps": [NOTEPAD]}),
                 plan(*(step("search_web", text=f"text {n}") for n in range(7))), plan(NOTEPAD, NOTEPAD),
-                plan("open notepad"), plan(step(["open_app"], name="notepad")), plan(step("open_app")),
+                plan("open notepad"), plan(step(["open_app"], name="notepad")),
                 plan(step("open_app", name=None)), plan(step("open_app", name=["notepad"])),
-                plan(step("open_app", name=" ")), plan(step("open_app", name="notepad", arguments="/p"))):
+                plan(step("open_app", name=" "))):
             with self.subTest(answer[:60]):
                 self.assert_refused(answer, says="not a plan")
+
+    def test_wrong_fields_get_one_second_try_and_are_never_ignored(self):
+        for wrong in (step("open_app"), step("open_app", name="notepad", arguments="/p")):
+            with self.subTest(wrong):
+                self.assert_refused(*[plan(wrong)] * 2, says="not a plan")
+                self.assertEqual(self.model.recorded_payloads[1]["problems"],
+                                 ["The step open_app has exactly these fields: step, name."])
+        self.assertEqual(len(self.goal(plan(step("open_app")), plan(NOTEPAD))[1]), 1)
 
     def test_there_is_no_step_that_closes_deletes_or_changes_settings(self):
         for kind in ("close_app", "close_window", "delete_file", "rename_file", "run", "windows on", "folders add", "command"):
