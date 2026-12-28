@@ -118,7 +118,7 @@ def small_talk(command):
 def mistyped_word(line):
     """A hint if the line is one word with a small typing mistake in one of ARC's own commands. It runs nothing."""
     word = line.strip().lower()
-    close = [] if word in SESSION_WORDS else difflib.get_close_matches(word, SESSION_WORDS, n=1, cutoff=0.8)
+    close = [] if word in SESSION_WORDS or " " in word else difflib.get_close_matches(word, SESSION_WORDS, n=1, cutoff=0.75)
     return f"\nARC has a command '{close[0]}'. Type it to use it." if close else ""
 
 
@@ -596,7 +596,7 @@ class Session:
         if reply is None:
             # Audit J3: run_command returns the traces even if the command raised, so 'trace' is never stale.
             reply, self.traces = self.run(command, can_continue=True)
-            if reply.startswith("I didn't understand"):
+            if reply.endswith("Nothing was changed."):
                 reply += mistyped_word(command)
         return reply
 
