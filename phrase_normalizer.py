@@ -272,7 +272,11 @@ class PhraseNormalizer:
 
     def _half_screen(self, phrase: str, side: str) -> Optional[str]:
         """The steps that put one window on half of the screen. Each is a command that ARC has, with exact numbers."""
-        target, area = self._one_window(phrase), self._work_area()
+        try:
+            area = self._work_area()
+        except Exception:  # an unknown screen, so the command stays as typed and is refused
+            area = None
+        target = self._one_window(phrase)
         if not target or not area or area[2] < MIN_WORK_AREA[0] or area[3] < MIN_WORK_AREA[1]:
             return None
         x, y, width, height = area

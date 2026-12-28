@@ -404,7 +404,7 @@ class TestHalfOfTheScreen(FollowUpCase):
         self.assert_refused("put chrome and notepad side by side")
 
     def test_nothing_moves_when_the_screen_is_not_known(self):
-        for area in (lambda: None, lambda: (0, 0, 100, 100)):
+        for area in (lambda: None, lambda: (0, 0, 100, 100), mock.Mock(side_effect=OSError("no desktop"))):
             self.desktop.get_work_area = area
             self.assert_refused("put notepad on the left")
 
@@ -476,6 +476,8 @@ class TestDidYouMean(FollowUpCase):
         for typed in ("don't clsoe notepad", "please do not close notepad", "never clsoe it"):
             with self.subTest(typed=typed):
                 self.assertIsNone(phrases.suggest(typed))
+        phrases._is_negated = lambda _text: True  # whatever the wording, this answer is enough
+        self.assertIsNone(phrases.suggest("clsoe notepad"))
 
     def test_a_tie_or_a_short_name_is_not_corrected(self):
         self.assertIsNone(closest("cat", ("bat", "hat")))
