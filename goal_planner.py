@@ -404,7 +404,8 @@ class GoalPlanner:
             if entities != expected:
                 raise refused
         elif kind.goal == "CREATE_FOLDER":
-            if entities != {"path": os.path.join(self._place(step["place"]), step["name"])}:
+            # The parser joins with "/", also on Windows.
+            if entities != {"path": f"{self._place(step['place'])}/{step['name']}"}:
                 raise refused
         elif kind.goal in ("COPY_FILE", "MOVE_FILE"):
             if entities != {"source": path, "destination_folder": self._place(step["place"])}:
