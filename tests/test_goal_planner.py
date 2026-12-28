@@ -4,6 +4,7 @@ here has to end with nothing run. They go through the real Session, engine and p
 """
 
 import json
+import ntpath
 import os
 import sys
 import unittest
@@ -168,6 +169,18 @@ class TestHostileAnswers(GoalCase):
         for kind in ("close_app", "close_window", "delete_file", "rename_file", "run", "windows on", "folders add", "command"):
             with self.subTest(kind):
                 self.assert_refused(plan(NOTEPAD, step(kind, name="notepad")), says="not a plan")
+
+    def test_windows_paths_read_back(self):
+        folders = mock.Mock(folders=["C:\\Users\\a b\\Documents", "D:\\"])
+        with mock.patch("goal_planner.os.path.basename", ntpath.basename):
+            planner = GoalPlanner(MockTransport(), self.world.engine, folders, True)
+            problems = []
+            written = planner._write(step("create_folder", name="Old and new", place="Documents"), problems)
+            path = "C:\\Users\\a b\\Documents\\x\\before then after.txt"
+            planner._check_reads_back(f'copy "{path}" to "{folders.folders[0]}"', goal_planner.STEPS["copy_file"],
+                                      step("copy_file", words="x", place="Documents"), path)
+        self.assertEqual((len(written), problems), (1, []))
+        planner._check_reads_back(f'open "{path}"', goal_planner.STEPS["open_file"], step("open_file", words="x"), path)
 
     def test_text_can_never_become_another_step(self):
         for text in ('a" then close notepad then search the web for "b', "a\nclose notepad", "a\u2028b", "a\u202eb", "a\x00b"):
