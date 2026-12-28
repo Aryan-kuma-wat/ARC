@@ -40,11 +40,12 @@ for label, wid in (("brave", "Brave.Brave"), ("claude", "Anthropic.Claude"), ("c
     print("=====", label, flush=True)
     ps(f"winget install --id {wid} --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity | Select -Last 2; Get-StartApps | ? Name -match '{label}' | fl Name,AppID")
 import json
-cmds = ["windows on"]
-for a in ("brave", "vs code", "claude", "chrome"): cmds += [f"open {a}", "help", "help", "help", "help", "help", f"maximize {a}", f"minimize {a}", f"restore {a}"]
-cmds += ["put brave and vs code side by side", "put claude and chrome side by side", "open brave then maximize it"]
+ps("Set-DisplayResolution -Width 1920 -Height 1080 -Force; Get-DisplayResolution")
+os.makedirs(r"C:\Some Work\ARC and more", exist_ok=True); open(r"C:\Some Work\ARC and more\a.txt", "w").close()
+cmds = ["windows on", r'routines add my morning work: open "C:\Some Work\ARC and more" in vs code then open youtube in brave then open chrome then open claude then put claude and brave side by side',
+        "start my morning work", "trace", "help", "run my morning work", "open claude", "maximize claude", "minimize claude", "open youtube in brave"]
 json.dump(cmds, open("c.json", "w"))
-subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", "c.json", "r.json"], timeout=500, creationflags=16)
+subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", "c.json", "r.json"], timeout=600, creationflags=16)
 for c, step in zip(["(start)"] + cmds, json.load(open("r.json"))):
-    if c != "help": print("####", c); print(step["printed"][-700:], flush=True)
+    if c != "help": print("####", c); print(step["printed"][-6000:], flush=True); print([v for v in step["windows"].values()])
 print(windows({}).values())
