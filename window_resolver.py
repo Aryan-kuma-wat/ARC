@@ -77,6 +77,17 @@ def is_starting_store_app(window: Any) -> bool:
             and (not isinstance(name, str) or os.path.basename(name.strip()).lower() in ("", STORE_FRAME_HOST)))
 
 
+# Windows draws the menus and tooltips of modern apps as windows of their own, all with this title, and a tooltip can stay
+# "visible" long after it is gone (Calculator, seen on a home computer and on the test runner).
+_POPUP_CLASSES = frozenset({"Xaml_WindowedPopupClass", "Microsoft.UI.Content.PopupWindowSiteBridge"})
+_POPUP_TITLE = "PopupHost"
+
+
+def is_app_popup(window: Any) -> bool:
+    """True for a menu or tooltip that Windows draws for an app. It is never the app's window: another window owns it."""
+    return getattr(window, "class_name", None) in _POPUP_CLASSES and getattr(window, "title", None) == _POPUP_TITLE
+
+
 EXPLORER = "explorer.exe"
 _EXPLORER_FOLDER_CLASSES = frozenset({"CabinetWClass", "ExploreWClass"})
 
@@ -86,7 +97,7 @@ def shows_app(window: Any, window_process: Optional[str], process: str) -> bool:
     True if ``window`` is one of the windows of the app whose program is ``process``. ``window_process`` is what
     get_process_name says about the window; for a Store app's frame that is the app inside it.
     """
-    if not window_process or window_process.lower() != process.lower():
+    if not window_process or window_process.lower() != process.lower() or is_app_popup(window):
         return False
     if process.lower() == EXPLORER:  # the taskbar and the desktop belong to the same process
         return window.class_name in _EXPLORER_FOLDER_CLASSES

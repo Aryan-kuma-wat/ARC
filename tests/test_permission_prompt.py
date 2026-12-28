@@ -811,10 +811,11 @@ class TestEveryDispatchIsBehindThePrompt(unittest.TestCase):
 class TestConsoleApprover(PermissionTestCase):
     REQUEST = PermissionRequest("open notepad", (PlanStep("Open app", (("App", "notepad"),)),))
 
-    def decide(self, answer, stdin_tty=True, stdout_tty=True, discard=lambda: None):
+    def decide(self, *answers, stdin_tty=True, stdout_tty=True, discard=lambda: None):
+        """The last answer is given again for every further question."""
         out = io.StringIO()
         out.isatty = lambda: stdout_tty
-        reader = mock.Mock(side_effect=[answer])
+        reader = mock.Mock(side_effect=[*answers, *answers[-1:] * 5])
         with mock.patch("sys.stdin", SimpleNamespace(isatty=lambda: stdin_tty)), mock.patch("sys.stdout", out):
             decision = ConsoleApprover(input_fn=reader, discard_typeahead=discard).decide(self.REQUEST)
         return decision, out.getvalue(), reader
@@ -826,6 +827,16 @@ class TestConsoleApprover(PermissionTestCase):
         for answer in ("", " ", "n", "no", "yy", "yes please", "open notepad", "\u0443", EOFError(), KeyboardInterrupt()):
             with self.subTest(answer):
                 self.assertIs(self.decide(answer)[0], NO)
+
+    def test_a_mistyped_answer_is_asked_again_and_never_approves_by_itself(self):
+        discard = mock.Mock()
+        for answers, decision, questions in (
+                (("gy", "y"), YES, 2), (("gy", "ys", "yes"), YES, 3), (("gy", ""), NO, 2), (("gy", "n"), NO, 2),
+                (("gy", EOFError()), NO, 2), (("gy", "gy", "gy", "y"), NO, 3), (("", "y"), NO, 1), (("no", "y"), NO, 1)):
+            with self.subTest(answers):
+                discard.reset_mock()
+                got, _shown, reader = self.decide(*answers, discard=discard)
+                self.assertEqual((got, reader.call_count, discard.call_count), (decision, questions, questions))
 
     def test_plan_is_on_screen_and_old_keys_are_dropped_before_the_question(self):
         events = []

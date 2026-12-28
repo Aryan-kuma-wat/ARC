@@ -228,13 +228,39 @@ brackets.
 ## 12. "Did you mean ...?" (M35)
 
 A command that ARC did not understand, so that nothing ran, can get one more line: "Did you mean 'open notepad'?" for
-"opne notepad", "open note pad" or "could you close notepad". `PhraseNormalizer.suggest` makes that line and nothing
-else reads it: **ARC never runs a guess**, and there is no "yes" that runs it. The user types the command, which then
-gets every check. So the rules above stay as they are: closes are not rewritten, "hide notepad" is not a command.
+"opne notepad", "open note pad" or "could you close notepad". `PhraseNormalizer.suggest` makes that line.
+**ARC never runs a guess by itself.** Since M39 the user can answer it with `y` (section 13). So the rules above stay as
+they are: closes are not rewritten, "hide notepad" is not a command.
 
 A suggestion needs a known verb and "it" or a known app in every step, and at most one typing mistake per word (two in
 names of eight letters or more). A tie between two names, a negated command, or a command that was understood but
 failed gives none.
+
+## 13. Replies to ARC's own questions (M39)
+
+After a refusal where nothing ran, ARC can offer replies (`offered_replies.py`):
+
+- `y` or `yes` to "Did you mean ...?" stands for the command that was shown.
+- `1`, `2` and so on picks a window, if the only problem was that two to nine windows fit an app the user named. ARC lists
+  their titles and where they are.
+
+What keeps it safe:
+
+- Only an interactive session reads an offer, only on the very next line, and only an exact reply counts. "yes please", a
+  digit of another script or a number that is not listed means nothing. No model sees or makes an offer.
+- A reply gives no permission. The command runs through every check, and ARC always shows the plan and asks, even for an
+  app that would open at once when typed.
+- A chosen window is bound by handle, process ID and program, and looked up again before the plan, after the answer and
+  by each step. If it is gone or belongs to another program, the step is refused.
+- Closing by number is not offered: "close notepad" means every Notepad, and "close it" stays about one window.
+
+**One question for "maximize it then minimize it".** If ARC's own window is in front, "it" is known before the first step,
+so all steps are planned, shown and approved together, and each may act only on the window that was shown. A later
+"close it" still needs that window to be in front.
+
+**Popup windows.** Windows draws menus and tooltips of modern apps as windows titled "PopupHost", and a tooltip can stay
+"visible" after it is gone. A window with exactly that title and one of two system classes is never a target. A program
+that imitates both can only make its own window impossible to name.
 
 ## Owner decisions
 

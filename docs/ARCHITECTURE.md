@@ -33,7 +33,7 @@ the report says what was done and what was not. ARC does not undo steps.
 |---|---|
 | Terminal, window, settings commands | `arc.py`, `arc_window.py` |
 | Orchestration | `arc_engine.py` |
-| Understanding text | `phrase_normalizer.py`, `chain_parser.py`, `intent_parser.py`, `file_command_parser.py`, `web_command_parser.py`, `context_resolver.py` |
+| Understanding text | `phrase_normalizer.py`, `offered_replies.py`, `chain_parser.py`, `intent_parser.py`, `file_command_parser.py`, `web_command_parser.py`, `context_resolver.py` |
 | Language model | `gemini_reasoner.py`, `reasoning_transport.py` |
 | Finding the target | `app_resolver.py`, `file_resolver.py`, `web_resolver.py`, `window_resolver.py`, `windows_resolver.py` |
 | Plan, permission, execution | `planner.py`, `action_registry.py`, `plan_validator.py`, `permission.py`, `execution_engine.py`, `close_authorization.py` |

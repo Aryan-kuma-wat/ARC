@@ -584,6 +584,15 @@ class TestWindows(WorkflowCase):
         self.assertIsNone(states[4], "maximize it then close it")
         self.assertEqual(window_states()[mine.hwnd], at_start, "the Notepad that ARC did not open")
 
+    def test_the_user_chooses_one_of_two_windows_by_its_number(self):
+        both = {self.start_notepad().hwnd, self.start_notepad().hwnd}
+        after = self.type_in_arcs_window("maximise notepad", "2", "opne notepad", "n", "minimze it", "y")
+        shown = [[step[hwnd][1:3] for hwnd in both] for step in after]
+        self.assertEqual(shown[0], [[False, False]] * 2)
+        for states, one in zip(shown[1:], [[False, True]] * 4 + [[True, False]], strict=True):
+            self.assertEqual(sorted(states), sorted([[False, False], one]))
+        self.assertEqual({hwnd for hwnd, state in after[-1].items() if "Notepad" in state[0]}, both)
+
     def test_half_of_the_screen_when_typed_in_arcs_own_window(self):
         self.check_half_of_the_screen()
 
