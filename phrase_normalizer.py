@@ -143,8 +143,8 @@ class PhraseNormalizer:
 
     def __init__(self, app_resolver: AppResolver, file_resolver: FileResolver, web_resolver: WebResolver,
                  is_negated: Callable[[str], bool], is_malformed: Callable[[str], bool],
-                 work_area: Callable[[], Optional[Tuple[int, int, int, int]]] = lambda: None):
-        self._work_area = work_area  # (left, top, width, height) of the screen that windows are placed on
+                 work_area: Callable[[str], Optional[Tuple[int, int, int, int]]] = lambda _target: None):
+        self._work_area = work_area  # (left, top, width, height) of the screen that a window ("it" or an app) is on
         self._apps = app_resolver
         self._files = file_resolver
         self._web = web_resolver
@@ -178,7 +178,8 @@ class PhraseNormalizer:
 
         both = _SIDE_BY_SIDE.match(text)
         if both:
-            left, right = self._half_screen(both.group("a"), "left"), self._half_screen(both.group("b"), "right")
+            left = self._half_screen(both.group("a"), "left")
+            right = self._half_screen(both.group("b"), "right", screen_of=both.group("a"))
             return f"{left} then {right}" if left and right else command
 
         # "resume.pdf, it's in Documents": the comma belongs to the file, not to a list.
@@ -270,14 +271,16 @@ class PhraseNormalizer:
         name = _ARTICLE.sub("", phrase)
         return next((n for n in (phrase, name) if self._apps.is_exact_app_name(n)), None)
 
-    def _half_screen(self, phrase: str, side: str) -> Optional[str]:
+    def _half_screen(self, phrase: str, side: str, screen_of: Optional[str] = None) -> Optional[str]:
         """The steps that put one window on half of the screen. Each is a command that ARC has, with exact numbers."""
+        target, on = self._one_window(phrase), self._one_window(screen_of or phrase)
+        if not target or not on:
+            return None
         try:
-            area = self._work_area()
+            area = self._work_area(on)
         except Exception:  # an unknown screen, so the command stays as typed and is refused
             area = None
-        target = self._one_window(phrase)
-        if not target or not area or area[2] < MIN_WORK_AREA[0] or area[3] < MIN_WORK_AREA[1]:
+        if not area or area[2] < MIN_WORK_AREA[0] or area[3] < MIN_WORK_AREA[1]:
             return None
         x, y, width, height = area
         half = width // 2

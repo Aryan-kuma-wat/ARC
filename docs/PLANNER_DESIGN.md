@@ -209,7 +209,7 @@ unchanged and gets the same answer as before.
 | "launch A and close it again" | wf02_p3 | "again" after "it" is dropped, only after an earlier step | M8.2 still binds "it" to the launched window |
 | "bring it back", "maximize that window", "unmaximize it" | M35 | Rewritten to `focus it`, `maximize it`, `restore it` | "it" is bound to one window as when typed; other targets need an exact app name |
 | "move notepad to 40, 50" or "40x50" | M35 | The comma or x between the two numbers of a move is dropped | Only between the numbers after "to"; any other comma is still refused |
-| "put notepad on the left", "put chrome and notepad side by side" | M36 | Rewritten to `restore`, `move` and `resize` steps for half of the main screen, taskbar left out | "it" or exact app names only. No new action: each step gets every check, the question shows the exact numbers, and several windows of the app are refused before anything runs |
+| "put notepad on the left", "put chrome and notepad side by side" | M36 | Rewritten to `restore`, `move` and `resize` steps for half of the screen that the (first) window is on, or of the main screen if that is not certain; taskbar left out | "it" or exact app names only. No new action: each step gets every check, the question shows the exact numbers, and several windows of the app are refused before anything runs |
 | "open my Documents folder please" | rejected since M9.2.1 | Politeness words are dropped | The folder is named exactly |
 
 Politeness ("could you ... please") may also surround the focus, minimize, maximize, move and resize commands ARC already has, and "restore it".

@@ -355,8 +355,11 @@ class IWindowResolver(ABC):
         """True only if ``window`` is certain to be the one in which the user types to ARC."""
         return False
 
-    def get_work_area(self) -> Optional[Tuple[int, int, int, int]]:
-        """(left, top, width, height) of the main screen without the taskbar, or None if unknown. Read-only."""
+    def get_work_area(self, hwnd: Optional[int] = None) -> Optional[Tuple[int, int, int, int]]:
+        """
+        (left, top, width, height) without the taskbar of the screen that shows most of window ``hwnd``, or of the main
+        screen if none is given. None if unknown. Read-only.
+        """
         return None
 
 
