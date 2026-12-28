@@ -43,7 +43,7 @@ import json
 ps("Set-DisplayResolution -Width 1920 -Height 1080 -Force; Get-DisplayResolution")
 os.makedirs(r"C:\Some Work\ARC and more", exist_ok=True); open(r"C:\Some Work\ARC and more\a.txt", "w").close()
 cmds = ["windows on", r'routines add my morning work: open "C:\Some Work\ARC and more" in vs code then open youtube in brave then open chrome then open claude then put claude and brave side by side',
-        "start my morning work", "trace", "help", "run my morning work", "open claude", "maximize claude", "minimize claude", "open youtube in brave"]
+        "start my morning work", "help", "run my morning work", "open claude", "maximize claude", "minimize claude", "open youtube in brave", "open notepad then put notepad and claude side by side"]
 json.dump(cmds, open("c.json", "w"))
 subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", "c.json", "r.json"], timeout=600, creationflags=16)
 for c, step in zip(["(start)"] + cmds, json.load(open("r.json"))):
