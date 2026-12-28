@@ -155,12 +155,16 @@ class TestMockMaximizeAction(BaseMaximizeActionTestSetup):
         self.assertEqual(updated.display_state, WindowDisplayState.MAXIMIZED)
         self.assertTrue(updated.is_visible)
 
-    def test_target_already_maximized_refused(self):
-        """Target already in maximized state is refused for maximize."""
+    def test_target_already_maximized_needs_nothing(self):
+        """An already maximized window is as asked (M33). Nothing is sent to it."""
         action = WindowMaximizeAction(target="Calculator", window_resolver=self.resolver)
         valid, val_msg = action.validate()
-        self.assertFalse(valid)
-        self.assertIn("already-maximized", val_msg)
+        self.assertTrue(valid, val_msg)
+        with patch.object(self.resolver, "maximize_window") as sent:
+            succ, msg, data = action.execute()
+        self.assertTrue(succ, msg)
+        self.assertEqual((data["status"], data["already"]), ("SUCCESS", True))
+        sent.assert_not_called()
 
     def test_hidden_target_refused(self):
         """Hidden/invisible windows cannot be maximized."""
@@ -220,9 +224,11 @@ class TestMockMaximizeAction(BaseMaximizeActionTestSetup):
         # Target becomes MAXIMIZED externally
         self.resolver.set_window_display_state(101, WindowDisplayState.MAXIMIZED)
 
-        succ, msg, data = action.execute()
-        self.assertFalse(succ)
-        self.assertEqual(data["status"], "WINDOW_ALREADY_MAXIMIZED")
+        with patch.object(self.resolver, "maximize_window") as sent:
+            succ, msg, data = action.execute()
+        self.assertTrue(succ, msg)
+        self.assertEqual((data["status"], data["already"]), ("SUCCESS", True))
+        sent.assert_not_called()
 
     def test_native_api_failure_returns_action_failed(self):
         """Resolver/API failure during maximize returns ACTION_FAILED."""

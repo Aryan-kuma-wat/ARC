@@ -34,6 +34,7 @@ from window_resolver import (
 )
 
 _DWMWA_CLOAKED = 14
+_GA_ROOTOWNER = 3
 _VT_LPWSTR = 31
 
 
@@ -157,10 +158,33 @@ class WindowsApiResolver(IWindowResolver):
         except (AttributeError, TypeError):
             pass
         try:
+            self._kernel32.GetConsoleWindow.argtypes = []
+            self._kernel32.GetConsoleWindow.restype = wintypes.HWND
+        except (AttributeError, TypeError):
+            pass
+        try:
             self._kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
             self._kernel32.CloseHandle.restype = wintypes.BOOL
         except (AttributeError, TypeError):
             pass
+
+    def is_own_window(self, window: Optional[WindowInfo]) -> bool:
+        """
+        Read-only. ARC's own window, the console it runs in, or the terminal that Windows names as the owner of that
+        console. Never decided by a title. A terminal that does not name itself as the owner is not recognized.
+        """
+        hwnd = getattr(window, "hwnd", None)
+        if not is_valid_hwnd(hwnd):
+            return False
+        try:
+            if window.pid == os.getpid():
+                return True
+            console = self._kernel32.GetConsoleWindow()
+            if not console:
+                return False
+            return hwnd in (int(console), int(self._user32.GetAncestor(console, _GA_ROOTOWNER) or 0))
+        except Exception:
+            return False
 
     def _setup_store_app_signatures(self) -> None:
         """Configure the calls that identify the app inside a Store app window."""
@@ -359,6 +383,12 @@ class WindowsApiResolver(IWindowResolver):
         try:
             self._user32.GetForegroundWindow.argtypes = []
             self._user32.GetForegroundWindow.restype = wintypes.HWND
+        except (AttributeError, TypeError):
+            pass
+
+        try:
+            self._user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+            self._user32.GetAncestor.restype = wintypes.HWND
         except (AttributeError, TypeError):
             pass
 

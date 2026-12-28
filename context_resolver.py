@@ -308,6 +308,9 @@ class ContextResolver:
                     )
 
             if context.active_app and not self._matches_window_identity(context.active_app, fg_win):
+                # The user has to be in ARC's window to type "maximize it", so that window says nothing about "it".
+                if raw_ref in ("it", "that") and window_resolver.is_own_window(fg_win) is True:
+                    return self._resolve_app_used_last(intent, goal, raw_ref, ref_key, context.active_app)
                 cands = [context.active_app, fg_title]
                 return intent, ContextResolutionResult(
                     status=ResolutionStatus.AMBIGUOUS,
@@ -330,6 +333,25 @@ class ContextResolver:
             resolved_entity=fg_title,
             candidates=[fg_title],
         )
+
+    def _resolve_app_used_last(self, intent: Intent, goal: str, raw_ref: str, ref_key: Optional[str],
+                               app: str) -> Tuple[Intent, ContextResolutionResult]:
+        """
+        "it" becomes the name of the app that ARC opened or focused last, as if the user had typed that name: the same
+        checks and the same question follow, and several windows are refused. Not for closing: "it" is one window, but
+        "close <app>" closes every window of the app, so the user has to ask for that by name.
+        """
+        if goal not in self._WINDOW_MANAGEMENT_GOALS or goal == "CLOSE_WINDOW":
+            return intent, ContextResolutionResult(
+                status=ResolutionStatus.AMBIGUOUS,
+                clarification_message=(
+                    f"ARC can't tell which window '{raw_ref}' is, because its own window is in front. "
+                    f"'close {app}' closes every window of {app}."
+                ),
+                candidates=[app],
+            )
+        return self._enrich_intent(intent, app, ref_key=ref_key, raw_ref=raw_ref), ContextResolutionResult(
+            status=ResolutionStatus.RESOLVED, resolved_entity=app, candidates=[app])
 
     def resolve(
         self,

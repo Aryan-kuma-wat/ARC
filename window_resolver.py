@@ -351,6 +351,10 @@ class IWindowResolver(ABC):
         """The application id of the Store app shown in ``window``, or None if it is something else or unknown."""
         return None
 
+    def is_own_window(self, window: Optional[WindowInfo]) -> bool:
+        """True only if ``window`` is certain to be the one in which the user types to ARC."""
+        return False
+
 
 class MockWindowResolver(IWindowResolver):
     """

@@ -1753,6 +1753,13 @@ class BaseWindowAction(Action, ABC):
         )
         return True, "Validation successful.", hwnd, target_info
 
+    @staticmethod
+    def _nothing_to_do(hwnd: int, target: Any, state: WindowDisplayState) -> Tuple[bool, str, Dict[str, Any]]:
+        """The window already is as asked. Nothing is sent to it, and the next step of a command may go on."""
+        return True, f"The window (HWND {hwnd}) was already {state.value.lower()}.", {
+            "status": "SUCCESS", "hwnd": hwnd, "display_state": state.value, "target": target, "already": True
+        }
+
     def _revalidate_target_before_execute(
         self, target: Any
     ) -> Tuple[bool, str, Optional[int], Optional[WindowInfo], Optional[Dict[str, Any]]]:
@@ -2053,9 +2060,6 @@ class WindowMinimizeAction(BaseWindowAction):
         # Pre-execution target state checks (Milestone M5D.7)
         if not target_info.is_visible or target_info.display_state == WindowDisplayState.HIDDEN:
             return False, f"Cannot minimize hidden window (HWND {hwnd})."
-        if target_info.display_state == WindowDisplayState.MINIMIZED:
-            return False, f"Cannot minimize already-minimized window (HWND {hwnd})."
-
         return True, "Validation successful."
 
     def execute(self) -> Tuple[bool, str, Dict[str, Any]]:
@@ -2072,9 +2076,7 @@ class WindowMinimizeAction(BaseWindowAction):
 
         # Already-minimized target check
         if target_info.display_state == WindowDisplayState.MINIMIZED:
-            return False, f"Cannot minimize already-minimized window (HWND {hwnd}).", {
-                "status": "WINDOW_MINIMIZED", "hwnd": hwnd, "target": target
-            }
+            return self._nothing_to_do(hwnd, target, target_info.display_state)
 
         # Request minimize transition through resolver abstraction
         ok_min, minimized, min_msg, min_err = self._safe_resolver_call(
@@ -2143,9 +2145,6 @@ class WindowMaximizeAction(BaseWindowAction):
         # Pre-execution target state checks (Milestone M5D.9)
         if not target_info.is_visible or target_info.display_state == WindowDisplayState.HIDDEN:
             return False, f"Cannot maximize hidden window (HWND {hwnd})."
-        if target_info.display_state == WindowDisplayState.MAXIMIZED:
-            return False, f"Cannot maximize already-maximized window (HWND {hwnd})."
-
         return True, "Validation successful."
 
     def execute(self) -> Tuple[bool, str, Dict[str, Any]]:
@@ -2162,9 +2161,7 @@ class WindowMaximizeAction(BaseWindowAction):
 
         # Already-maximized target check (including detecting external state changes between validation and execution)
         if target_info.display_state == WindowDisplayState.MAXIMIZED:
-            return False, f"Cannot maximize already-maximized window (HWND {hwnd}).", {
-                "status": "WINDOW_ALREADY_MAXIMIZED", "hwnd": hwnd, "target": target
-            }
+            return self._nothing_to_do(hwnd, target, target_info.display_state)
 
         # Request maximize transition through resolver abstraction
         ok_max, maximized, max_msg, max_err = self._safe_resolver_call(
@@ -2206,7 +2203,7 @@ class WindowMaximizeAction(BaseWindowAction):
 
 
 class WindowRestoreAction(BaseWindowAction):
-    """Action to restore a minimized or maximized window to normal display state."""
+    """Action to give a minimized or maximized window its normal size, also if it was maximized before it was minimized."""
 
     def __init__(
         self,
@@ -2233,14 +2230,10 @@ class WindowRestoreAction(BaseWindowAction):
         # Pre-execution target state checks (Milestone M5D.8)
         if not target_info.is_visible or target_info.display_state == WindowDisplayState.HIDDEN:
             return False, f"Cannot restore hidden window (HWND {hwnd})."
-        if target_info.display_state == WindowDisplayState.NORMAL:
-            return False, f"Cannot restore window (HWND {hwnd}) that is already in normal (non-minimized) state."
-
         return True, "Validation successful."
 
     def execute(self) -> Tuple[bool, str, Dict[str, Any]]:
         target = self._safe_target_value()
-        was_validated = (self.resolved_hwnd is not None)
         ok, msg, hwnd, target_info, err_data = self._revalidate_target_before_execute(target)
         if not ok or hwnd is None or target_info is None:
             return False, msg, err_data or {"status": "ACTION_FAILED", "target": target}
@@ -2251,11 +2244,8 @@ class WindowRestoreAction(BaseWindowAction):
                 "status": "WINDOW_HIDDEN", "hwnd": hwnd, "target": target
             }
 
-        # If target was validated as minimized, verify its state did not change to normal before execution
-        if was_validated and target_info.display_state == WindowDisplayState.NORMAL:
-            return False, f"Cannot restore window (HWND {hwnd}) that is already in normal (non-minimized) state.", {
-                "status": "WINDOW_NOT_MINIMIZED", "hwnd": hwnd, "target": target
-            }
+        if target_info.display_state == WindowDisplayState.NORMAL:
+            return self._nothing_to_do(hwnd, target, target_info.display_state)
 
         # Request restore transition through resolver abstraction
         ok_rst, restored, rst_msg, rst_err = self._safe_resolver_call(
@@ -2272,18 +2262,27 @@ class WindowRestoreAction(BaseWindowAction):
                 "status": "ACTION_FAILED", "hwnd": hwnd, "target": target
             }
 
-        ok_post, post_info, post_msg, post_err = self._safe_resolver_call(
-            "get_window_by_hwnd",
-            lambda: self.window_resolver.get_window_by_hwnd(hwnd),
-            failure_stage="unverified_observation",
-        )
+        ok_post, post_info, post_msg, post_err = self._look_again(hwnd)
+        if ok_post and post_info and post_info.display_state == WindowDisplayState.MAXIMIZED \
+                and target_info.display_state == WindowDisplayState.MINIMIZED:
+            # Windows brings a window that was maximized before it was minimized back as maximized. "Restore" promises
+            # the normal size, so that a move or resize can follow.
+            ok_rst, _restored, rst_msg, rst_err = self._safe_resolver_call(
+                "restore_window",
+                lambda: self.window_resolver.restore_window(hwnd),
+                failure_stage="execution_attempted",
+            )
+            if not ok_rst:
+                if isinstance(rst_err, dict):
+                    rst_err.setdefault("hwnd", hwnd)
+                return False, rst_msg or "Resolver failure.", rst_err or {"status": "RESOLVER_ERROR", "hwnd": hwnd, "target": target, "failure_stage": "execution_attempted"}
+            ok_post, post_info, post_msg, post_err = self._look_again(hwnd)
         if not ok_post:
             if isinstance(post_err, dict):
                 post_err.setdefault("hwnd", hwnd)
             return False, post_msg or "Resolver failure.", post_err or {"status": "RESOLVER_ERROR", "hwnd": hwnd, "target": target, "failure_stage": "unverified_observation"}
         final_ds = post_info.display_state.value if post_info else WindowDisplayState.NORMAL.value
-        # A minimized window may come back maximized, so the verifier accepts that. This one was maximized before.
-        if target_info.display_state == WindowDisplayState.MAXIMIZED and final_ds == WindowDisplayState.MAXIMIZED.value:
+        if final_ds == WindowDisplayState.MAXIMIZED.value:
             return False, "The window is still maximized.", {
                 "status": "ACTION_FAILED", "hwnd": hwnd, "display_state": final_ds, "target": target
             }
@@ -2291,6 +2290,13 @@ class WindowRestoreAction(BaseWindowAction):
         return True, f"Restored window HWND {hwnd}.", {
             "status": "SUCCESS", "hwnd": hwnd, "display_state": final_ds, "target": target
         }
+
+    def _look_again(self, hwnd: int):
+        return self._safe_resolver_call(
+            "get_window_by_hwnd",
+            lambda: self.window_resolver.get_window_by_hwnd(hwnd),
+            failure_stage="unverified_observation",
+        )
 
     def get_expected_state(self) -> ExpectedState:
         target = self.parameters.get("target", "")

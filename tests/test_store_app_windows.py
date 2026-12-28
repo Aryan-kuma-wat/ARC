@@ -434,7 +434,7 @@ class TestTheWindowOfAStoreAppThatACommandOpened(StoreAppCase):
         settled = ArcEngine._SETTLED_AFTER
         for name, closes, changes_until, looks in (("it stays as it is", False, 0, settled + 1),
                                                    ("it changes size for a while", False, 7, settled + 8),
-                                                   ("it never stops", False, 999, ArcEngine._NEW_WINDOW_CHECKS + 1),
+                                                   ("it never stops", False, 999, ArcEngine._OLD_WINDOW_CHECKS),
                                                    ("a step that closes", True, 7, 1)):
             with self.subTest(name):
                 desktop = StoreDesktop(calc)
@@ -456,6 +456,52 @@ class TestTheWindowOfAStoreAppThatACommandOpened(StoreAppCase):
         calc = frame(CALC, "CalculatorApp.exe", "Calculator")
         settings = frame(SETTINGS, "SystemSettings.exe", "Settings")
         self.assertEqual(self.wait([calc], CALC, after=[settings])["hwnds"], [])
+
+    def test_the_refusal_says_what_arc_saw(self):
+        calc = frame(CALC, "CalculatorApp.exe", "Calculator")
+        settings = frame(SETTINGS, "SystemSettings.exe", "Settings")
+        unnamed = replace(calc, process_name="ApplicationFrameHost.exe")
+        for why, args in {"open, but not in front ('Settings' is in front)": ([calc, settings], SETTINGS),
+                          "ARC saw no window of it within 15 seconds ('Settings' is in front)": ([settings], SETTINGS),
+                          "did not say which app the window in front belongs to": ([unnamed], CALC),
+                          "several windows that were open before": ([calc, replace(calc, hwnd=11)], CALC, {CALC, 11}),
+                          "already open before this command": ([calc], CALC, {CALC}, (), True),
+                          "did not tell ARC which program it started": ([calc], CALC, None)}.items():
+            with self.subTest(why):
+                got = self.wait(*args)
+                self.assertEqual((got["pids"], got["hwnds"]), ([], []))
+                self.assertIn(why, got["why"])
+
+    def test_an_app_that_needs_more_than_five_seconds_is_waited_for(self):
+        calc = frame(CALC, "CalculatorApp.exe", "Calculator")
+        settings = frame(SETTINGS, "SystemSettings.exe", "Settings")
+        for opened, expected in ((self.OPENED, {"pids": [], "hwnds": [CALC]}), ({"pids": [calc.pid]}, None)):
+            with self.subTest(opened):
+                desktop = StoreDesktop(settings)
+                desktop.set_foreground_hwnd(SETTINGS)
+                identity = {**opened, "windows_before": frozenset({SETTINGS})}
+                slept = []
+
+                def sleep(_seconds):
+                    slept.append(1)
+                    if len(slept) == 100:
+                        desktop.add_window(calc)
+                        desktop.set_foreground_hwnd(CALC)
+
+                with mock.patch("arc_engine.time.sleep", side_effect=sleep):
+                    got = ArcEngine(window_resolver=desktop)._wait_for_opened_window(identity, closes=False)
+                self.assertEqual(got, expected or identity)
+
+    def test_a_hidden_window_of_the_app_does_not_count(self):
+        """Home computer, 0.9.0: Windows kept a second, hidden Settings window, so "maximize it" was always refused."""
+        settings = frame(SETTINGS, "SystemSettings.exe", "Settings")
+        second = replace(settings, hwnd=11)
+        hidden = replace(second, is_visible=False, display_state=WindowDisplayState.HIDDEN, is_foreground=False)
+        before = {SETTINGS, 11}
+        with mock.patch.dict(self.OPENED, store_app_id=StoreDesktop(settings).get_store_app_id(settings)):
+            self.assertEqual(self.wait([settings, hidden], SETTINGS, before)["hwnds"], [SETTINGS])
+            self.assertEqual(self.wait([settings, second], SETTINGS, before)["hwnds"], [], "two that can be seen")
+            self.assertEqual(self.wait([settings, hidden], SETTINGS, before, closes=True)["hwnds"], [])
 
     def test_a_step_that_closes_never_gets_a_window_that_was_already_open(self):
         calc = frame(CALC, "CalculatorApp.exe", "Calculator")
@@ -585,6 +631,19 @@ class TestWhichAppAFrameShows(unittest.TestCase):
         resolver = FakeResolver(windows, {CALC: [11]}, dict.fromkeys((CALC, SETTINGS, 50, NOTEPAD), "Calc!App"))
         ids = {w.hwnd: resolver.get_store_app_id(w) for w in resolver.enumerate_windows()}
         self.assertEqual({h for h, app_id in ids.items() if app_id}, {CALC})
+
+    def test_arcs_own_window_is_known_by_its_handle_or_process_only(self):
+        resolver = FakeResolver({}, {})
+        own = window(50, "ARC.exe", "ARC")
+        for name, console, owner, shown, expected in (
+                ("the console itself", 50, 50, own, True), ("the terminal that owns the console", 60, 50, own, True),
+                ("this process", 0, 0, replace(own, pid=os.getpid()), True), ("same title", 60, 61, own, False),
+                ("no console", 0, 50, own, False), ("no answer", mock.Mock(__int__=None), 50, own, False),
+                ("no window", 50, 50, None, False)):
+            with self.subTest(name):
+                resolver._kernel32.GetConsoleWindow.return_value = console
+                resolver._user32.GetAncestor = lambda hwnd, _flag, owner=owner: owner
+                self.assertIs(resolver.is_own_window(shown), expected)
 
     def test_other_windows_keep_their_owner(self):
         names = self.names({NOTEPAD: ("Notepad", 9, True), 11: (STORE_CORE_CLASS, 77, False),

@@ -145,6 +145,53 @@ class TestM634LiveForegroundIdentityBinding(unittest.TestCase):
             self.assertEqual(wr.get_window_by_hwnd(101).display_state, WindowDisplayState.NORMAL)
             self.assertEqual(wr.get_window_by_hwnd(102).display_state, WindowDisplayState.NORMAL)
 
+    def _typing_in_arc(self, own=103, **allowed):
+        """ARC opened Notepad last, and the user has to be in ARC's window to type the next command."""
+        wr = self._make_desktop()
+        wr.add_window(WindowInfo(
+            hwnd=103, pid=2003, title="C:\\ARC\\ARC.exe", class_name="ConsoleWindowClass",
+            is_visible=True, is_responsive=True, display_state=WindowDisplayState.NORMAL, is_foreground=True,
+        ))
+        wr.is_own_window = lambda window: window.hwnd == own
+        eng = ArcEngine(window_resolver=wr, allow_focus=True, allow_minimize=True, allow_maximize=True,
+                        allow_close=True, allow_move=True)
+        eng.state = ArcEngine.STATE_ACTIVE
+        eng.context_store._context.active_app = eng.context_store._context.last_opened_app = "notepad"
+        return eng, wr
+
+    def test_it_is_the_last_app_while_the_user_types_in_arcs_own_window(self):
+        """Home computer, 0.9.0: "open settings", then "maximize it" was refused because ARC.exe was in front."""
+        for command, call in (("maximize it", ("maximize", 101)), ("minimize it", ("minimize", 101)),
+                              ("move it to 40 50", ("move", 101, 40, 50))):
+            with self.subTest(command), patch.dict(os.environ, _clean_env(), clear=True):
+                eng, wr = self._typing_in_arc()
+                result = eng.process_command_to_result(command)
+                self.assertEqual((result.status, wr.calls), (ExecutionStatus.SUCCESS, [call]), result.message)
+
+    def test_arcs_own_window_in_front_changes_nothing_else(self):
+        def second_notepad(wr):
+            wr.add_window(WindowInfo(
+                hwnd=104, pid=2004, title="notes - Notepad", class_name="Notepad", is_visible=True,
+                is_responsive=True, display_state=WindowDisplayState.NORMAL, is_foreground=False))
+
+        def another_app_last(eng):
+            eng.context_store._context.last_opened_app = "chrome"
+        nothing = lambda _x: None
+        for name, command, own, prepare_windows, prepare_engine, why in (
+                ("another program's window is in front", "maximize it", None, nothing, nothing, "conflicts with"),
+                ("closing would close every window", "close it", 103, nothing, nothing, "closes every window"),
+                ("this window may be ARC's", "minimize the window", 103, nothing, nothing, ""),
+                ("two Notepads", "maximize it", 103, second_notepad, nothing, ""),
+                ("two apps to choose from", "maximize it", 103, nothing, another_app_last, "which item")):
+            with self.subTest(name), patch.dict(os.environ, _clean_env(), clear=True):
+                eng, wr = self._typing_in_arc(own)
+                prepare_windows(wr)
+                prepare_engine(eng)
+                result = eng.process_command_to_result(command)
+                self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
+                self.assertIn(why, result.message.lower())
+                self.assertEqual(wr.calls, [])
+
     def test_02_external_focus_switch_rejects_close_this_window_conflict_safely(self):
         wr = self._make_desktop()
         with patch.dict(os.environ, _clean_env(), clear=True), \
