@@ -147,8 +147,9 @@ class TestSearchAddress(WebTestCase):
         with mock.patch.dict(os.environ, ARC_SEARCH_ENGINE=" Bing "):
             self.assertTrue(WebResolver.search_url("x").startswith("https://www.bing.com/"))
             self.assertTrue(WebResolver.search_url("x", "google").startswith("https://www.google.com/"))
-        with mock.patch.dict(os.environ, ARC_SEARCH_ENGINE="https://evil.example/?q="):
-            self.assert_nothing_runs("search the web for rust")
+        for engine in ("https://evil.example/?q=", "youtube"):  # YouTube is searched only when the user names it
+            with mock.patch.dict(os.environ, ARC_SEARCH_ENGINE=engine):
+                self.assert_nothing_runs("search the web for rust")
 
 
 class TestSearchGrammar(WebTestCase):
