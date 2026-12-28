@@ -151,6 +151,7 @@ class TestHostileAnswers(GoalCase):
                 json.dumps({"status": "PLAN", "steps": [NOTEPAD], "approved": True}),
                 json.dumps({"status": "DONE", "steps": [NOTEPAD]}),
                 plan(*(step("search_web", text=f"text {n}") for n in range(7))), plan(NOTEPAD, NOTEPAD),
+                plan(step("search_web", text="a b"), step("search_web", text="a  B ")),
                 plan("open notepad"), plan(step(["open_app"], name="notepad")),
                 plan(step("open_app", name=None)), plan(step("open_app", name=["notepad"])),
                 plan(step("open_app", name=" "))):
@@ -221,6 +222,18 @@ class TestHostileAnswers(GoalCase):
         os.symlink(os.path.join(outside, "linked plan.txt"), os.path.join(self.documents, "linked plan.txt"))
         self.assert_refused(*[plan(step("open_file", words="linked plan"))] * 2, says="No file")
 
+    def test_hidden_and_temporary_files_are_not_found(self):
+        self.add(".secret plan.txt"), self.add("~$secret plan.docx"), self.add(".hidden", "secret plan.txt")
+        self.assert_refused(*[plan(step("open_file", words="secret plan"))] * 2, says="No file")
+
+    def test_only_a_whole_path_in_quotes_is_taken_as_it_is(self):
+        for text, goal in (('open "C:\\a and b\\c.txt"', "OPEN_FILE"), ('open "/a/not b.txt"', "OPEN_FILE")):
+            intent = self.world.engine.intent_parser.parse(text)
+            self.assertEqual((intent.goal, intent.entities["path_ref"]), (goal, text[6:-1]))
+        for text in ('open "notes.txt"', 'open "\\\\server\\x.txt"', 'open "C:notes.txt"', 'do not open "C:\\a.txt"'):
+            intent = self.world.engine.intent_parser.parse(text)
+            self.assertNotEqual((intent.entities or {}).get("path_ref"), text[text.index('"') + 1:-1], text)
+
     def test_places_are_only_the_approved_folders(self):
         self.add("Reports", "budget.txt")
         for place in ("Windows", os.path.dirname(self.documents), "Documents/Reports", "..", "Documents\\.."):
@@ -229,7 +242,7 @@ class TestHostileAnswers(GoalCase):
                 self.assert_refused(*[plan(step("move_file", words="budget", place=place))] * 2, says="approved folders")
 
     def test_a_new_folder_name_is_never_a_path(self):
-        for name in ("..", "a/b", "../x", "/tmp/x", "a\\b", "C:\\x", "con", "x.", "a:b"):
+        for name in ("..", "Reports/new", "a/b", "../x", "/tmp/x", "a\\b", "C:\\x", "con", "x.", "a:b"):
             with self.subTest(name):
                 self.assert_refused(*[plan(step("create_folder", name=name, place="Documents"))] * 2)
 

@@ -294,8 +294,9 @@ file change from the model.
   files, and why the first answer could not be used. No path, file name, window title or history. There is one second try, and no more.
 
 Limits: the plan can be useless or odd, and the user's reading of it is what catches that. A search can repeat private
-words from the goal, or anything else the model made up. The user sees the text before it is sent. "No file with ..." tells
-the model in the second try that a word is in no file name, and a model could use that to learn a little about file names.
+words from the goal, or anything else the model made up. The user sees the text before it is sent. The reasons in
+the second try tell the model a little about this computer: that no file, or too many, have certain words in their names,
+that a file is already in the folder named, or that no app of that name was found.
 `python eval/run_goal_eval.py --model <name>` tries it with a local model.
 
 ## Owner decisions

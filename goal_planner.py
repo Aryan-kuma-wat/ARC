@@ -251,9 +251,10 @@ class GoalPlanner:
                 value = step[field]
                 if not isinstance(value, str) or len(value) > MOST_TEXT or not value.strip() or not _PLAIN.fullmatch(value):
                     raise refused
+        steps = [{key: " ".join(value.split()) for key, value in step.items()} for step in steps]
         if len({json.dumps(step, sort_keys=True).lower() for step in steps}) != len(steps):
             raise refused
-        return [{key: value.strip() for key, value in step.items()} for step in steps]
+        return steps
 
     @staticmethod
     def _in_order(steps: Sequence[Dict[str, str]], problems: List[str]) -> List[Dict[str, str]]:
@@ -293,6 +294,8 @@ class GoalPlanner:
                 where = "the web" if kind == "search_web" else "youtube"
                 written = [(f"search {where} for \"{step['text']}\"", None)]
             elif kind == "create_folder":
+                if re.search(r"[\\/]", step["name"]):
+                    raise GoalError(f"'{step['name']}' is not the name of one new folder.")
                 written = [(f"create a folder called \"{step['name']}\" in \"{self._place(step['place'])}\"", None)]
             elif kind == "open_file":
                 written = [(f'open "{path}"', path) for path in self._find(step["words"], files_only=False)]
@@ -386,7 +389,7 @@ class GoalPlanner:
         if not paths:
             raise GoalError(f"No file with '{words}' in its name was found in the approved folders.")
         if len(paths) > MOST_CHOICES:
-            raise GoalError(f"{len(paths)} files have '{words}' in their names. Say more of the name.")
+            raise GoalError(f"Too many files have '{words}' in their names. Say more of the name.")
         return paths
 
     def _check_reads_back(self, command: str, kind: Step, step: Mapping[str, str], path: Optional[str]) -> None:
