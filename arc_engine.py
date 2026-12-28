@@ -27,7 +27,7 @@ from execution_engine import ExecutionEngine
 from models import (
     Intent, Plan, ExecutionResult, ResolutionStatus, ProposalStatus,
     ReasoningRequest, ReasoningProposal, ExecutionStatus, FailureCategory,
-    StepExecutionResult, validate_foreground_identity_object, WindowDisplayState,
+    LastUsedWindow, StepExecutionResult, validate_foreground_identity_object, WindowDisplayState,
 )
 from context_store import ContextStore
 from context_resolver import ContextResolver
@@ -660,6 +660,7 @@ class ArcEngine:
     def _normalize_phrasing(self, command: str) -> str:
         """M10.1: rewrite known everyday phrasings into commands ARC already accepts; anything else is returned
         unchanged. Resolvers are read here, not stored, because callers may replace them."""
+        command = re.sub(r"(^\s*|\bthen\s+)(maxim|minim)ise\b", r"\1\2ize", command, flags=re.IGNORECASE)
         return PhraseNormalizer(
             self.app_resolver, self.file_resolver, self.web_resolver,
             is_negated=self._is_negated_command,
@@ -1106,9 +1107,11 @@ class ArcEngine:
                     sel_prompt = self._present_selection(search_results, entity)
                     return StepExecutionResult(message=sel_prompt, success=True, execution_status=ExecutionStatus.SUCCESS)
 
+        windows_before = self._open_window_handles()
         with self.execution_engine.typed_line_scope(typed_line):
             result = self._execute_plan_safely(plan)
         self.context_store.update_from_execution(result, primary_intent)
+        self._remember_last_used_window(result, resolved_intents, windows_before)
         return StepExecutionResult(
             message=result.message,
             success=result.success,
@@ -1591,9 +1594,10 @@ class ArcEngine:
                                          dispatched=False)
                     break
 
-                windows_before = self._open_window_handles() if i in bindings.values() else None
+                windows_before = self._open_window_handles()
                 with self.execution_engine.approval_scope(approval, i):
                     res = self._execute_plan_safely(pre_plan)
+                self._remember_last_used_window(res, pre_intents, windows_before)
                 all_action_results.extend(res.action_results)
                 all_observations.extend(res.observations)
                 all_verification_results.extend(res.verification_results)
@@ -1946,6 +1950,34 @@ class ArcEngine:
                     WindowMoveAction, WindowResizeAction):
             return "window"
         return None
+
+    def _remember_last_used_window(self, result: Any, intents: Any, windows_before: Optional[frozenset]) -> None:
+        """
+        Keep what "it" means for the next command. Any step that ran replaces it, also one that leaves no certain
+        window (a website, a file, a close, a step that failed), so that "it" never means something older.
+        """
+        if not getattr(result, "action_results", None):
+            return  # refused before anything ran
+        context = self.context_store.get_context()
+        context.last_used_window = None
+        intent = intents[0] if intents and len(intents) == 1 else None
+        identity = self._launch_identity_from_result(result)
+        if intent is None or identity is None:
+            return
+        if intent.goal in (IntentParser.INTENT_OPEN_APP, IntentParser.INTENT_OPEN_TARGET):
+            app = intent.entities.get("target_app") or intent.entities.get("target")
+            if isinstance(app, str) and app.strip():
+                context.last_used_window = LastUsedWindow(
+                    app=app.strip(), launched_pids=tuple(identity["pids"]),
+                    store_app_id=identity.get("store_app_id"), windows_before=windows_before)
+        elif intent.goal in self._WINDOW_ACTION_FAMILY and identity["hwnds"]:
+            try:
+                window = self.window_resolver.get_window_by_hwnd(identity["hwnds"][0])
+            except Exception:
+                return
+            if window is not None:
+                context.last_used_window = LastUsedWindow(
+                    hwnd=window.hwnd, pid=window.pid, process_name=window.process_name)
 
     @staticmethod
     def _launch_identity_from_result(res: Any) -> Optional[Dict[str, Any]]:
@@ -2890,6 +2922,7 @@ class ArcEngine:
             )
         result = self._execute_plan_safely(plan)
         self.context_store.update_from_execution(result, intent)
+        self._remember_last_used_window(result, [intent], None)
         return StepExecutionResult(
             message=result.message,
             success=result.success,

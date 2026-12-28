@@ -42,6 +42,7 @@ from models import (
     ExecutionStatus,
     FailureCategory,
     Intent,
+    LastUsedWindow,
     ProposalStatus,
     ResolutionStatus,
     WindowDisplayState,
@@ -156,7 +157,7 @@ class TestM634LiveForegroundIdentityBinding(unittest.TestCase):
         eng = ArcEngine(window_resolver=wr, allow_focus=True, allow_minimize=True, allow_maximize=True,
                         allow_close=True, allow_move=True)
         eng.state = ArcEngine.STATE_ACTIVE
-        eng.context_store._context.active_app = eng.context_store._context.last_opened_app = "notepad"
+        eng.context_store._context.last_used_window = LastUsedWindow(app="notepad")  # its window is not known
         return eng, wr
 
     def test_it_is_the_last_app_while_the_user_types_in_arcs_own_window(self):
@@ -176,7 +177,8 @@ class TestM634LiveForegroundIdentityBinding(unittest.TestCase):
                     continue  # that is Notepad
                 with self.subTest(command, remembered=remembered), patch.dict(os.environ, _clean_env(), clear=True):
                     eng, wr = self._typing_in_arc()
-                    eng.context_store._context.active_app = eng.context_store._context.last_opened_app = remembered
+                    if not remembered:
+                        eng.context_store._context.last_used_window = None
                     result = eng.process_command_to_result(command)
                     self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
                     self.assertEqual(wr.calls, [], result.message)
@@ -206,15 +208,14 @@ class TestM634LiveForegroundIdentityBinding(unittest.TestCase):
                 hwnd=104, pid=2004, title="notes - Notepad", class_name="Notepad", is_visible=True,
                 is_responsive=True, display_state=WindowDisplayState.NORMAL, is_foreground=False))
 
-        def another_app_last(eng):
-            eng.context_store._context.last_opened_app = "chrome"
+        def another_app_used(eng):
+            eng.context_store._context.active_app = "notepad"
         nothing = lambda _x: None
         for name, command, own, prepare_windows, prepare_engine, why in (
-                ("another program's window is in front", "maximize it", None, nothing, nothing, "conflicts with"),
+                ("another program's window is in front", "maximize it", None, nothing, another_app_used, "conflicts with"),
                 ("closing would close every window", "close it", 103, nothing, nothing, "closes every window"),
                 ("this window may be ARC's", "minimize the window", 103, nothing, nothing, ""),
-                ("two Notepads", "maximize it", 103, second_notepad, nothing, ""),
-                ("two apps to choose from", "maximize it", 103, nothing, another_app_last, "which item")):
+                ("two Notepads", "maximize it", 103, second_notepad, nothing, "")):
             with self.subTest(name), patch.dict(os.environ, _clean_env(), clear=True):
                 eng, wr = self._typing_in_arc(own)
                 prepare_windows(wr)

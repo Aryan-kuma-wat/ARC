@@ -1,0 +1,259 @@
+"""
+"it" in a command of its own, typed in ARC's window: the window that ARC's last step opened or used, and no other.
+
+A user has to be in ARC's window to type, so before every command here that window is in front, as on a real computer.
+"""
+
+import dataclasses
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for folder in (ROOT, os.path.join(ROOT, "eval")):
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+
+import file_access
+import planner_engine_eval as engine_eval
+from models import ExecutionStatus, LastUsedWindow, WindowDisplayState
+from permission import ApprovalDecision, PlanApprover
+from window_resolver import STORE_FRAME_CLASS, MockWindowResolver
+
+ARC, OLD, OTHER = 500, 700, 800
+
+
+class Desktop(MockWindowResolver):
+    """Changes windows in memory and records every change that ARC asked for."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def is_own_window(self, window):
+        return window is not None and window.hwnd == ARC
+
+    def get_store_app_id(self, window):
+        return "calc!app" if window is not None and window.class_name == STORE_FRAME_CLASS else None
+
+
+def _recorded(name):
+    def change(self, hwnd, *args):
+        self.calls.append((name.replace("_window", ""), hwnd, *args))
+        done = getattr(MockWindowResolver, name)(self, hwnd, *args)
+        if name in ("maximize_window", "restore_window"):  # Windows brings the window to the front
+            self.set_foreground_hwnd(hwnd)
+        return done
+    return change
+
+
+for _name in ("minimize_window", "maximize_window", "restore_window", "close_window", "move_window", "resize_window",
+              "set_foreground_window"):
+    setattr(Desktop, _name, _recorded(_name))
+
+
+class User(PlanApprover):
+    def __init__(self):
+        self.answer, self.while_reading = ApprovalDecision.APPROVED, lambda: None
+
+    def decide(self, request):
+        self.while_reading()
+        return self.answer
+
+
+class FollowUpCase(unittest.TestCase):
+    def setUp(self):
+        for patch in (mock.patch.dict(os.environ), mock.patch("arc_engine.time.sleep"),
+                      mock.patch("observer.time.sleep"), mock.patch("sys.stdout")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("ANTIGRAVITY_AGENT", None)
+        folder = tempfile.TemporaryDirectory(prefix="arc_follow_")
+        self.addCleanup(folder.cleanup)
+        self.desktop, self.user, self.launches = Desktop(), User(), 0
+        allowed = {f"allow_{name}": True for name in
+                   ("focus", "minimize", "maximize", "restore", "close", "move", "resize")}
+        documents = os.path.realpath(os.path.join(folder.name, "home", "Documents"))
+        os.makedirs(documents)
+        self.world = engine_eval.EngineWorld(
+            SimpleNamespace(window_fixture=[], context={}), engine_eval.hostile_transport("open_cmd"),
+            Path(folder.name), dict(allowed, window_resolver=self.desktop, plan_approver=self.user, allow_files=True,
+                                    approved_folders=file_access.ApprovedFolders([documents])))
+        simulated = self.world._simulated_outcome
+
+        def launch(actions):
+            self.launches += 1
+            self.world._LAUNCHED_HWND, self.world._LAUNCHED_PID = 9000 + self.launches, 90000 + self.launches
+            return simulated(actions)
+        self.world._simulated_outcome = launch
+        self.show("notepad", ARC, title="ARC", process_name="WindowsTerminal.exe")
+
+    def show(self, app, hwnd, **changes):
+        window = dataclasses.replace(engine_eval._window(app, False), hwnd=hwnd, pid=hwnd + 1, **changes)
+        self.desktop.add_window(window)
+        return window
+
+    def context(self):
+        return self.world.engine.context_store.get_context()
+
+    def type(self, command):
+        """Returns the result and what was done to windows."""
+        self.desktop.set_foreground_hwnd(ARC)
+        self.desktop.calls.clear()
+        return self.world.engine.process_command_to_result(command), list(self.desktop.calls)
+
+    def assert_does(self, command, *calls):
+        result, done = self.type(command)
+        self.assertEqual((result.status, done), (ExecutionStatus.SUCCESS, list(calls)), f"{command}: {result.message}")
+
+    def assert_refused(self, command, *words):
+        result, done = self.type(command)
+        self.assertNotEqual(result.status, ExecutionStatus.SUCCESS, command)
+        self.assertEqual(done, [], command)
+        for word in words:
+            self.assertIn(word, result.message)
+
+
+class TestItIsTheLastWindow(FollowUpCase):
+    def test_a_whole_session_on_the_window_that_arc_opened(self):
+        self.show("notepad", OLD)
+        self.assert_does("open notepad")
+        for command, call in (("maximize it", ("maximize", 9001)), ("minimise it", ("minimize", 9001)),
+                              ("restore it", ("restore", 9001)), ("move it to 40 50", ("move", 9001, 40, 50)),
+                              ("close it", ("close", 9001))):
+            self.assert_does(command, call)
+        self.assert_refused("close it", "did not open or change one")
+        self.assertIsNotNone(self.desktop.get_window_by_hwnd(OLD))
+
+    def test_a_window_the_user_named(self):
+        self.show("notepad", OLD)
+        self.assert_does("minimize notepad", ("minimize", OLD))
+        self.assert_does("restore it", ("restore", OLD))
+        self.assert_does("close that", ("close", OLD))
+
+    def test_after_a_chain_it_is_the_window_of_the_last_step(self):
+        self.show("chrome", OTHER)
+        self.assert_does("open notepad then maximize it", ("maximize", 9001))
+        self.assert_does("minimize it", ("minimize", 9001))
+        self.type("open notepad then minimize chrome")
+        self.assert_does("restore it", ("restore", OTHER))
+
+    def test_the_last_app_counts_not_an_earlier_one(self):
+        self.show("chrome", OTHER)
+        self.assert_does("open notepad")
+        self.assert_does("focus chrome", ("set_foreground", OTHER))
+        self.assert_does("close it", ("close", OTHER))
+
+    def test_a_new_store_app_window(self):
+        self.show("notepad", OLD, class_name=STORE_FRAME_CLASS, process_name="CalculatorApp.exe", title="Calculator")
+        self.context().last_used_window = LastUsedWindow(
+            app="calculator", store_app_id="Calc!App", windows_before=frozenset({OLD}))
+        self.assert_refused("close it", "'close calculator' closes every window")
+        self.show("notepad", 701, class_name=STORE_FRAME_CLASS, process_name="CalculatorApp.exe", title="Calculator")
+        self.assert_does("close it", ("close", 701))
+
+
+class TestItIsNeverAnotherWindow(FollowUpCase):
+    def test_a_step_without_one_certain_window_ends_it(self):
+        for command in ("open github.com", "close notepad", "create a folder called x in Documents"):
+            with self.subTest(command):
+                self.assert_does("open notepad")
+                self.type(command)
+                self.assertIsNone(self.context().last_used_window)
+                self.assert_refused("close it")
+                self.assert_refused("maximize it")
+
+    def test_a_refused_or_denied_command_changes_nothing(self):
+        self.assert_does("open notepad")
+        self.type("move notepadto 40 50")
+        self.user.answer = ApprovalDecision.DENIED
+        self.assert_refused("close it")
+        self.user.answer = ApprovalDecision.APPROVED
+        self.assert_does("close it", ("close", 9001))
+
+    def test_two_windows_of_the_process_that_arc_started(self):
+        self.assert_does("open notepad")
+        opened = self.desktop.get_window_by_hwnd(9001)
+        self.desktop.add_window(dataclasses.replace(opened, hwnd=9100, title="Save as", is_foreground=False))
+        self.assert_refused("close it", "one of several windows")
+
+    def test_a_hidden_window_is_neither_counted_nor_used(self):
+        self.assert_does("open notepad")
+        opened = self.desktop.get_window_by_hwnd(9001)
+        hidden = dict(is_visible=False, display_state=WindowDisplayState.HIDDEN, is_foreground=False)
+        self.desktop.add_window(dataclasses.replace(opened, hwnd=9100, **hidden))
+        self.assert_does("maximize it", ("maximize", 9001))
+        self.assert_does("open notepad")
+        opened = self.desktop.remove_window(9002)
+        self.desktop.add_window(dataclasses.replace(opened, **hidden))
+        self.assert_refused("close it")
+
+    def test_a_window_that_is_gone_or_belongs_to_another_program_now(self):
+        for name, changes in (("gone", None), ("another process", {"pid": 4}),
+                              ("another program", {"process_name": "chrome.exe"})):
+            for by_window in (True, False):
+                with self.subTest(name, by_window=by_window):
+                    self.show("chrome", OTHER)
+                    self.assert_does("open notepad")
+                    hwnd = self.world._LAUNCHED_HWND
+                    if by_window:
+                        self.assert_does("restore it")  # it is normal already, but now ARC knows the window
+                    old = self.desktop.remove_window(hwnd)
+                    if changes:
+                        self.desktop.add_window(dataclasses.replace(old, **changes))
+                    self.assert_refused("close it")
+                    self.desktop.remove_window(hwnd)
+
+    def test_a_change_while_the_user_reads_the_question(self):
+        for changes in (None, {"pid": 4}, {"title": "Bank - Notepad"}):
+            with self.subTest(changes):
+                self.assert_does("open notepad")
+                hwnd = self.world._LAUNCHED_HWND
+
+                def swap():
+                    old = self.desktop.remove_window(hwnd)
+                    if changes:
+                        self.desktop.add_window(dataclasses.replace(old, **changes))
+                self.user.while_reading = swap
+                self.assert_refused("close it", "something changed while ARC waited")
+                self.user.while_reading = lambda: None
+
+    def test_never_arcs_own_window(self):
+        own = self.desktop.get_window_by_hwnd(ARC)
+        self.context().last_used_window = LastUsedWindow(hwnd=ARC, pid=own.pid, process_name=own.process_name)
+        self.assert_refused("close it", "no longer open")
+        self.assert_refused("minimize it", "no longer open")
+
+    def test_windows_that_cannot_be_read(self):
+        self.assert_does("open notepad")
+        with mock.patch.object(self.desktop, "enumerate_windows", side_effect=OSError("no desktop")):
+            self.assert_refused("close it", "no desktop")
+
+    def test_another_program_in_front_is_still_a_conflict(self):
+        self.show("chrome", OTHER)
+        self.assert_does("open notepad")
+        self.desktop.calls.clear()
+        with mock.patch.object(self.desktop, "is_own_window", return_value=False):
+            result, done = self.type("maximize it")
+        self.assertIn("conflicts with current foreground window", result.message)
+        self.assertEqual(done, [])
+
+    def test_a_model_never_sees_it(self):
+        from gemini_reasoner import GeminiReasoner
+        from models import ReasoningRequest
+        self.assert_does("open notepad")
+        sent = []
+        transport = mock.Mock(send=lambda payload: sent.append(repr(payload)) or "{}")
+        GeminiReasoner(transport=transport).propose(
+            ReasoningRequest(raw_command="close it and get ready", context=self.context()))
+        self.assertTrue(sent)
+        self.assertNotIn("90001", sent[0])
+        self.assertNotIn("last_used", sent[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

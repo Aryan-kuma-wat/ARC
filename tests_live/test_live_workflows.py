@@ -12,6 +12,7 @@ files in Documents, Downloads and the home folder, changes ARC's settings, and e
 
 import csv
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -22,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tests_live.arc_terminal import ArcTerminal
+from tests_live.arc_terminal import REPO_ROOT, ArcTerminal
 from tests_live.process_watch import Allowed, ProcessWatch, _snapshot, wrong_programs
 from tests_live.test_live_windows_launch import LIVE_ENABLED, LIVE_SKIP_REASON, _kill, _wait_until
 
@@ -537,6 +538,40 @@ class TestWindows(WorkflowCase):
                        creationflags=subprocess.CREATE_NEW_CONSOLE)
         # Windows Server 2025 and Windows 11 can show a console inside Windows Terminal, which then owns it.
         self.assertIn((folder / "answer.txt").read_text(), ("True []", "True ['CASCADIA_HOSTING_WINDOW_CLASS']"))
+
+    def type_in_arcs_window(self, *commands):
+        """What was on the screen, and what ARC printed, after each command typed in ARC's own window."""
+        folder = self.make(DOCUMENTS / "typed-in-arc")
+        (folder / "commands.json").write_text(json.dumps(commands), encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k != "ANTIGRAVITY_AGENT"}
+        subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", str(folder / "commands.json"),
+                        str(folder / "result.json")], cwd=REPO_ROOT, env=env, timeout=240, check=True,
+                       creationflags=subprocess.CREATE_NEW_CONSOLE)
+        steps = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+        for command, step in zip(("(start)", *commands), steps, strict=True):
+            print(f"\n[typed in ARC's window] {command}\n{step['printed']}")
+            self.assertTrue(step["in_front"], f"ARC's window must be in front after {command!r}")
+        return [{int(hwnd): state for hwnd, state in step["windows"].items()} for step in steps[1:]]
+
+    def test_it_is_the_window_arc_used_last_when_typed_in_arcs_own_window(self):
+        mine = self.start_notepad()
+        at_start = window_states()[mine.hwnd]
+        after = self.type_in_arcs_window("open notepad", "maximize it", "minimize it", "restore it",
+                                         "move it to 40 50", "close it")
+        new = [hwnd for hwnd, state in after[0].items() if "Notepad" in state[0] and hwnd != mine.hwnd]
+        self.assertEqual(len(new), 1)
+        states = [step.get(new[0]) for step in after]
+        self.assertEqual([state[1:3] for state in states[:5]],
+                         [[False, False], [False, True], [True, False], [False, False], [False, False]])
+        self.assertEqual(states[4][3:], [40, 50])
+        self.assertIsNone(states[5], "close it")
+        self.assertEqual(window_states()[mine.hwnd], at_start, "the Notepad that ARC did not open")
+
+    def test_it_is_a_new_store_app_window_when_typed_in_arcs_own_window(self):
+        self.may_show |= {"Settings"}
+        after = self.type_in_arcs_window("open settings", "maximize it", "minimize it", "restore it", "close it")
+        states = [[state[1:3] for state in step.values() if state[0] == "Settings"] for step in after]
+        self.assertEqual(states[1:], [[[False, True]], [[True, False]], [[False, False]], []])
 
     def test_negative_close_of_another_app_needs_permission(self):
         """The spec's negative case is about a close that is not authorized: window controls off."""

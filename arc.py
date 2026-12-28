@@ -55,7 +55,7 @@ OFFLINE_DISCLOSURE = (
 )
 
 
-VERSION = "0.9.1"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
+VERSION = "0.9.2"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
 VERSION_COMMANDS = ("version", "--version")
 HELP_COMMANDS = ("help", "?", "what can you do")
 HELP = """Type what you want, for example:
