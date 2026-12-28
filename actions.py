@@ -1843,6 +1843,11 @@ class BaseWindowAction(Action, ABC):
         """At least one window fits the target now, or that cannot be told."""
         return self._resolve_target(self._safe_target_value())[3] != "WINDOW_NOT_FOUND"
 
+    def open_window(self) -> Optional[int]:
+        """The handle of the one window that fits the target now, or None. Only for looking: every action checks again."""
+        found, _message, hwnd, _status, _candidates = self._resolve_target(self._safe_target_value())
+        return hwnd if found else None
+
     def _resolve_target(self, target: str) -> Tuple[bool, str, Optional[int], Optional[str], List[int]]:
         """
         Internal target resolution helper.

@@ -675,8 +675,28 @@ class ArcEngine:
             self.app_resolver, self.file_resolver, self.web_resolver,
             is_negated=self._is_negated_command,
             is_malformed=lambda text: self._is_malformed_command(text)[0],
-            work_area=lambda: self.window_resolver.get_work_area() if self.window_resolver is not None else None,
+            work_area=self._work_area_for,
         )
+
+    def _work_area_for(self, target: str) -> Optional[Tuple[int, int, int, int]]:
+        """
+        The usable part of the screen that the window ``target`` is on, or of the main screen if that window is not
+        there yet or not certain. It only decides the numbers of a move: which window moves is resolved later.
+        """
+        resolver = self.window_resolver
+        if resolver is None:
+            return None
+        hwnd = None
+        if target != "it":
+            hwnd = WindowFocusAction(target, resolver).open_window()
+        else:
+            front = resolver.get_foreground_window()
+            last = self.context_store.get_context().last_used_window
+            if front is not None and resolver.is_own_window(front) is not True:
+                hwnd = front.hwnd
+            elif last is not None:
+                hwnd = last.hwnd or (WindowFocusAction(last.app, resolver).open_window() if last.app else None)
+        return (resolver.get_work_area(hwnd) if hwnd else None) or resolver.get_work_area()
 
     def _did_you_mean(self, command: str, result: ExecutionResult) -> str:
         """An extra line for a command that was not understood, so that nothing ran. The suggestion is never run."""

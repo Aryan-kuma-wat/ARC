@@ -352,6 +352,8 @@ class TestItInAChain(FollowUpCase):
                     self.assertEqual(done, [])
                 except RuntimeError:
                     self.assertIsNotNone(why)
+            if why:  # what ran is not known, so not even the window from before is "it"
+                self.assertIsNone(self.context().last_used_window)
             self.assertNotEqual(getattr(self.context().last_used_window, "hwnd", None), OLD)
         self.type("close it")
         self.assertIsNotNone(self.desktop.get_window_by_hwnd(OLD))
@@ -416,7 +418,9 @@ class TestEverydayWindowWords(FollowUpCase):
 class TestHalfOfTheScreen(FollowUpCase):
     def setUp(self):
         super().setUp()
-        self.desktop.get_work_area = lambda: (0, 30, 1921, 1040)  # the taskbar is at the top
+        # The main screen has its taskbar at the top. The second screen is to its left.
+        self.screens = {}  # window -> the screen it is on, if that is not the main one
+        self.desktop.get_work_area = lambda hwnd=None: self.screens.get(hwnd, (0, 30, 1921, 1040))
         self.show("chrome", OTHER)
         self.type("open notepad")
 
@@ -433,6 +437,30 @@ class TestHalfOfTheScreen(FollowUpCase):
         self.assert_does("put chrome and notepad side by side", ("move", OTHER, 0, 30), ("resize", OTHER, 960, 1040),
                          ("move", 9001, 960, 30), ("resize", 9001, 960, 1040))
 
+    def test_a_window_stays_on_its_screen(self):
+        second = (-1600, 0, 1600, 860)
+        left, right = ("move", 9001, -1600, 0), ("move", 9001, -800, 0)
+        size = ("resize", 9001, 800, 860)
+        self.screens[9001] = second
+        self.assert_does("put notepad on the left", left, size)
+        self.assert_does("snap it right", right, size)
+        self.assert_does("put notepad and chrome side by side", left, size,
+                         ("move", OTHER, -800, 0), ("resize", OTHER, 800, 860))
+        self.assert_does("put chrome and notepad side by side", ("move", OTHER, 0, 30), ("resize", OTHER, 960, 1040),
+                         ("move", 9001, 960, 30), ("resize", 9001, 960, 1040))
+
+    def test_the_screen_of_a_window_that_is_not_there_is_the_main_one(self):
+        self.screens[OLD] = (-1600, 0, 1600, 860)
+        area = self.world.engine._work_area_for
+        self.assertEqual(area("calculator"), (0, 30, 1921, 1040))
+        self.context().last_used_window = None
+        self.desktop.set_foreground_hwnd(ARC)
+        self.assertEqual(area("it"), (0, 30, 1921, 1040))
+        self.show("notepad", OLD)  # two Notepads
+        self.assertEqual(area("notepad"), (0, 30, 1921, 1040))
+        self.desktop.set_foreground_hwnd(OLD)  # "it" is the window in front, if that is not ARC's
+        self.assertEqual(area("it"), (-1600, 0, 1600, 860))
+
     def test_nothing_moves_when_a_window_is_not_certain(self):
         for command in ("put foo on the left", "put notes.txt on the left", "put chrome and foo side by side",
                         "don't put it on the left", "put chrome on the left when I say so", "put chrome in the left folder"):
@@ -443,7 +471,7 @@ class TestHalfOfTheScreen(FollowUpCase):
         self.assert_refused("put chrome and notepad side by side")
 
     def test_nothing_moves_when_the_screen_is_not_known(self):
-        for area in (lambda: None, lambda: (0, 0, 100, 100), mock.Mock(side_effect=OSError("no desktop"))):
+        for area in (lambda _hwnd=None: None, lambda _hwnd=None: (0, 0, 100, 100), mock.Mock(side_effect=OSError("no desktop"))):
             self.desktop.get_work_area = area
             self.assert_refused("put notepad on the left")
 
@@ -458,6 +486,15 @@ class TestHalfOfTheScreen(FollowUpCase):
                 return ok
             return SimpleNamespace(_user32=SimpleNamespace(SystemParametersInfoW=read))
         read = WindowsApiResolver.get_work_area
+
+        def monitor(handle, ok):
+            def info(_monitor, answer):
+                answer._obj.rcWork.left, answer._obj.rcWork.right, answer._obj.rcWork.bottom = -1600, 0, 860
+                return ok
+            return SimpleNamespace(_user32=SimpleNamespace(MonitorFromWindow=lambda _h, _d: handle, GetMonitorInfoW=info))
+        self.assertEqual(read(monitor(7, 1), 9001), (-1600, 0, 1600, 860))
+        self.assertIsNone(read(monitor(0, 1), 9001))
+        self.assertIsNone(read(monitor(7, 0), 9001))
         self.assertEqual(read(answer(1, 0, 40, 1920, 1080)), (0, 40, 1920, 1040))
         self.assertIsNone(read(answer(0, 0, 40, 1920, 1080)))
         self.assertIsNone(read(answer(1, 5, 5, 5, 5)))
