@@ -29,6 +29,8 @@ one dispatch call (`Executor.execute_website`). They can be steps in a chain wit
 - **The prompt** shows the search engine, the search text, the site, the full address and the browser.
 - **Default engine [D]:** DuckDuckGo. `ARC_SEARCH_ENGINE` changes it to `google` or `bing`. Any other value stops searches
   instead of falling back.
+- **YouTube (M40)** is searched only when the user names it ("search youtube for cats", "search cats on youtube"). It
+  cannot be the default. The address is `https://www.youtube.com/results?search_query=`, with the same rules for the text.
 - **Only the user's own words are sent.** `WEB_SEARCH` has no `PLANNER_GOAL_SPECS` entry, and `ArcEngine` rejects a
   proposal that contains it from any reasoner. A model could otherwise put a file name or window title in a search.
 - **"find X online" (M9.2.2)** is a web search too, but "find" is also how people ask for their own things. So it is

@@ -96,6 +96,19 @@ class TestAcceptedPhrasings(EngineTestCase):
             "open notepad, calculator, and chrome": [NOTEPAD, CALC, CHROME],
             "I need chrome, notepad and calculator": [CHROME, NOTEPAD, CALC],
             "dev setup: vs code and github.com": [CODE, GITHUB],
+            "open notepad & calculator": [NOTEPAD, CALC],
+            "open notepad, chrome + calculator": [NOTEPAD, CHROME, CALC],
+            "open notepad and also calculator": [NOTEPAD, CALC],
+        })
+
+    def test_spoken_to_arc_by_name_and_program_names(self):
+        self.assert_runs({
+            "arc open notepad": [NOTEPAD],
+            "hey arc, open notepad": [NOTEPAD],
+            "Arc, please open calculator": [CALC],
+            "run notepad.exe": [NOTEPAD],
+            "notepad.exe": [NOTEPAD],
+            "arc maximize notepad": [("WindowMaximize", "existing notepad.exe")],
         })
 
     def test_files_and_folders(self):
@@ -143,6 +156,15 @@ class TestNothingRunsWhenAWordIsUnexplained(EngineTestCase):
             "open notepad, close chrome and calculator", "close chrome, notepad and calculator",
             "open notepad, calculator, chrome, vs code, github.com and youtube",
             "work setup: open notepad, then delete notes.txt",
+            "open notepad & foo", "open notepad & delete notes.txt", "open notepad & close chrome", "close chrome & notepad",
+            "open notepad + calculator + chrome + vs code + github.com + youtube",
+        ])
+
+    def test_arcs_name_and_program_names_hide_nothing(self):
+        self.assert_nothing_runs([
+            "arc close chrome", "arc uninstall chrome", "arc delete notes.txt", "arc notepad", "don't arc open notepad",
+            "arc don't open notepad", "evil.exe", "run evil.exe", "run documents/notepad.exe", "run c:/x/notepad.exe",
+            "run notepad.exe.exe", "delete notepad.exe",
         ])
 
     def test_verb_missing_after_a_close_or_window_step(self):

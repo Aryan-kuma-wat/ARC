@@ -210,6 +210,9 @@ unchanged and gets the same answer as before.
 | "bring it back", "maximize that window", "unmaximize it" | M35 | Rewritten to `focus it`, `maximize it`, `restore it` | "it" is bound to one window as when typed; other targets need an exact app name |
 | "move notepad to 40, 50" or "40x50" | M35 | The comma or x between the two numbers of a move is dropped | Only between the numbers after "to"; any other comma is still refused |
 | "put notepad on the left", "put chrome and notepad side by side" | M36 | Rewritten to `restore`, `move` and `resize` steps for half of the screen that the (first) window is on, or of the main screen if that is not certain; taskbar left out | "it" or exact app names only. No new action: each step gets every check, the question shows the exact numbers, and several windows of the app are refused before anything runs |
+| "open notepad & calculator", "open notepad and also calculator" | M40 | `&`, `+`, "plus" and "and also" join a list like "and" | All or nothing, as above. "open notepad, calculator" stays refused and is only suggested |
+| "arc, open notepad", "hey arc open notepad" | M40 | "arc" is dropped, only before a listed request word | Closes, file changes and unknown verbs after "arc" are not rewritten |
+| "run notepad.exe", "notepad.exe" | M40 | ".exe" is dropped | Only an exact app name, never a path. The app is found as for "open notepad" |
 | "open my Documents folder please" | rejected since M9.2.1 | Politeness words are dropped | The folder is named exactly |
 
 Politeness ("could you ... please") may also surround the focus, minimize, maximize, move and resize commands ARC already has, and "restore it".
@@ -232,7 +235,11 @@ A command that ARC did not understand, so that nothing ran, can get one more lin
 **ARC never runs a guess by itself.** Since M39 the user can answer it with `y` (section 13). So the rules above stay as
 they are: closes are not rewritten, "hide notepad" is not a command.
 
-A suggestion needs a known verb and "it" or a known app in every step, and at most one typing mistake per word (two in
+Since M40 "search cats" or "search for cats" suggests "search the web for cats", because it could also mean the user's
+files. It is not suggested for text that starts with "my", names a file, or is about a file or folder. Nothing is sent
+unless the user says yes and then approves the search.
+
+Any other suggestion needs a known verb and "it" or a known app in every step, and at most one typing mistake per word (two in
 names of eight letters or more). A tie between two names, a negated command, or a command that was understood but
 failed gives none.
 
