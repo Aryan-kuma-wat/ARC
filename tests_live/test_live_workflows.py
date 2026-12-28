@@ -528,13 +528,14 @@ class TestWindows(WorkflowCase):
     def test_arc_knows_the_console_it_runs_in(self):
         """"maximize it" depends on this, because the user types it in ARC's own window."""
         folder = self.make(DOCUMENTS / "own-window")
-        script = ("import ctypes, sys, time; from windows_resolver import WindowsApiResolver as R; r = R(); time.sleep(2)\n"
+        script = ("import ctypes, os, sys, time; from windows_resolver import WindowsApiResolver as R; r = R(); time.sleep(2)\n"
                   "own = r.get_window_by_hwnd(ctypes.windll.kernel32.GetConsoleWindow())\n"
-                  "others = [w for w in r.enumerate_windows() if w.hwnd != own.hwnd and r.is_own_window(w)]\n"
-                  "open(sys.argv[1], 'w').write(f'{r.is_own_window(own)} {len(others)}')")
+                  "others = [w.title for w in r.enumerate_windows() "
+                  "if w.pid != os.getpid() and w.hwnd != own.hwnd and r.is_own_window(w)]\n"
+                  "open(sys.argv[1], 'w').write(f'{r.is_own_window(own)} {others}')")
         subprocess.run([sys.executable, "-c", script, str(folder / "answer.txt")], timeout=60, check=True,
                        creationflags=subprocess.CREATE_NEW_CONSOLE)
-        self.assertEqual((folder / "answer.txt").read_text(), "True 0")
+        self.assertEqual((folder / "answer.txt").read_text(), "True []")
 
     def test_negative_close_of_another_app_needs_permission(self):
         """The spec's negative case is about a close that is not authorized: window controls off."""

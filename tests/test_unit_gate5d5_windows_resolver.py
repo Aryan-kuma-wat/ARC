@@ -119,10 +119,13 @@ class TestWindowsApiResolverInterface(unittest.TestCase):
         self.assertFalse(succ_max)
         self.assertEqual(data_max["status"], "ACTION_FAILED")
 
+        # A window at its normal size needs no restore (M33), so this one is maximized.
+        mock_user32.IsZoomed.return_value = 1
         action_res = WindowRestoreAction(target="101", window_resolver=resolver)
         succ_res, msg_res, data_res = action_res.execute()
         self.assertFalse(succ_res)
         self.assertEqual(data_res["status"], "ACTION_FAILED")
+        mock_user32.ShowWindow.assert_not_called()
 
 
 class TestWindowsApiResolverControlledQueries(unittest.TestCase):
