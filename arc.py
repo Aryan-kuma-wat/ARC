@@ -55,7 +55,7 @@ OFFLINE_DISCLOSURE = (
 )
 
 
-VERSION = "0.9.3"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
+VERSION = "0.9.4"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
 VERSION_COMMANDS = ("version", "--version")
 HELP_COMMANDS = ("help", "?", "what can you do")
 HELP = """Type what you want, for example:
@@ -244,7 +244,10 @@ def handle_sites_command(command, engine):
 
 WINDOWS_HELP = (
     "With window controls on, ARC can focus, minimize, maximize, restore, move, resize and close windows.\n"
-    "It still shows every such step and asks first.\n"
+    "It still shows every such step and asks first. For example:\n"
+    "  maximize notepad then minimize it\n"
+    "  put chrome and notepad side by side\n"
+    "Turn them on or off:\n"
     "  windows on\n"
     "  windows off"
 )

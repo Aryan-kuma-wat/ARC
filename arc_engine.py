@@ -675,6 +675,7 @@ class ArcEngine:
             self.app_resolver, self.file_resolver, self.web_resolver,
             is_negated=self._is_negated_command,
             is_malformed=lambda text: self._is_malformed_command(text)[0],
+            work_area=lambda: self.window_resolver.get_work_area() if self.window_resolver is not None else None,
         )
 
     def _did_you_mean(self, command: str, result: ExecutionResult) -> str:
@@ -1575,6 +1576,7 @@ class ArcEngine:
                                                  FailureCategory.ACTION_VALIDATION_FAILED, step_before,
                                                  dispatched=False)
                             return _chain_stop(ExecutionStatus.FAILED, FailureCategory.ACTION_VALIDATION_FAILED)
+                        self._note_window_behind_arc(expected_identity)
                     selection_before = getattr(self, "pending_selection", None)
                     with self.execution_engine.approval_scope(approval, i, expected_identity):
                         step_res = self._execute_single_action_structured(action_cmd, step_index=i,
@@ -1811,7 +1813,12 @@ class ArcEngine:
         ARC cannot follow a Store app by process, because Windows starts it and one shared program owns its window. Its
         window is accepted if it is in front, Windows says that it shows the app that ARC opened, and it is new. A
         window that was open before is accepted only after about five seconds, if it is still the app's only one: until
-        then a new one may be on its way. Windows can keep further, hidden windows of the app; those don't count. A step that ``closes`` something never gets such a window.
+        then a new one may be on its way. Windows can keep further, hidden windows of the app; those don't count. A step
+        that ``closes`` something never gets such a window.
+
+        The app can also open behind ARC's own window, because Windows lets only some programs come to the front (seen
+        with Settings on a home computer). Then its one new window, or else its only one, counts as if it were in front.
+        That applies only while the window in front is certain to be ARC's own.
 
         A Store app that is still starting puts its window back to the size it had before, which undoes a step that ran
         too early (seen with Settings on Windows). So any other step waits until the new window stays as it is for
@@ -1830,18 +1837,25 @@ class ArcEngine:
                 front = self.window_resolver.get_foreground_window()
                 if front is not None and front.pid in pids:
                     return identity
-                if pids and look_number >= self._OLD_WINDOW_CHECKS and any(
-                        w.pid in pids and w.is_visible for w in self.window_resolver.enumerate_windows()):
-                    return identity  # its window is open behind another one; the step's own checks decide
+                behind_arc = front is not None and self.window_resolver.is_own_window(front) is True
+                if pids and look_number >= self._OLD_WINDOW_CHECKS:
+                    its = [w.hwnd for w in self.window_resolver.enumerate_windows()
+                           if w.pid in pids and w.is_visible and w.title.strip()]
+                    if its:  # open behind another window; the step's own checks decide
+                        return {"pids": [], "hwnds": its} if behind_arc and len(its) == 1 else identity
                 if front is not None and app_id and not pids and before is not None:
-                    shown = [w.hwnd for w in self.window_resolver.enumerate_windows()
-                             if w.is_visible and (self.window_resolver.get_store_app_id(w) or "").lower() == app_id.lower()]
+                    windows = [w for w in self.window_resolver.enumerate_windows()
+                               if w.is_visible and (self.window_resolver.get_store_app_id(w) or "").lower() == app_id.lower()]
+                    shown = [w.hwnd for w in windows]
+                    if behind_arc:
+                        only = [w for w in windows if w.hwnd not in before] or windows
+                        front = only[0] if len(only) == 1 else front
                     if front.hwnd in shown and front.hwnd not in before:
                         new = {"pids": [], "hwnds": [front.hwnd]}
                         look = (front.hwnd, front.display_state, front.x, front.y, front.width, front.height)
                         unchanged = unchanged + 1 if look == last_look else 0
                         last_look = look
-                        if closes or unchanged >= self._SETTLED_AFTER:
+                        if (closes and not behind_arc) or unchanged >= self._SETTLED_AFTER:
                             return new
                     if shown == [front.hwnd]:
                         shown_again = front.hwnd
@@ -1856,6 +1870,22 @@ class ArcEngine:
         if shown_again is not None and not closes:
             return {"pids": [], "hwnds": [shown_again]}
         return {**identity, "why": self._why_no_window(app_id, front, shown, before)}
+
+    def _note_window_behind_arc(self, identity: Dict[str, Any]) -> None:
+        """
+        With ARC's own window in front, "it" is the window noted as used last (ContextResolver). So the one window that
+        an earlier step of this chain opened or used is noted, and the step's own checks look at it again.
+        """
+        hwnds = identity.get("hwnds") or []
+        if len(hwnds) != 1:
+            return
+        try:
+            window = self.window_resolver.get_window_by_hwnd(hwnds[0])
+        except Exception:
+            window = None
+        if window is not None:
+            self.context_store.get_context().last_used_window = LastUsedWindow(
+                app=None, hwnd=window.hwnd, pid=window.pid, process_name=window.process_name)
 
     def _why_no_window(self, app_id: Any, front: Any, shown: list, before: Any) -> str:
         """What the last look at the windows showed, for the user. Not used when ARC knows the process."""

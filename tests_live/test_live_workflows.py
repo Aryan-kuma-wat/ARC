@@ -11,6 +11,7 @@ files in Documents, Downloads and the home folder, changes ARC's settings, and e
 """
 
 import csv
+import ctypes.wintypes
 import io
 import json
 import os
@@ -547,6 +548,9 @@ class TestWindows(WorkflowCase):
         subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", str(folder / "commands.json"),
                         str(folder / "result.json")], cwd=REPO_ROOT, env=env, timeout=240, check=True,
                        creationflags=subprocess.CREATE_NEW_CONSOLE)
+        # Windows Terminal can show that console, and its window goes away a moment after the program in it has ended.
+        self.assertTrue(_wait_until(lambda: not [w for w in windows() if w.title == sys.executable
+                                                 and w.hwnd not in self.windows_before], 20), "the console stayed open")
         steps = json.loads((folder / "result.json").read_text(encoding="utf-8"))
         for command, step in zip(("(start)", *commands), steps, strict=True):
             print(f"\n[typed in ARC's window] {command}\n{step['printed']}")
@@ -579,6 +583,14 @@ class TestWindows(WorkflowCase):
         self.assertEqual(states[3][3:], [60, 70])
         self.assertIsNone(states[4], "maximize it then close it")
         self.assertEqual(window_states()[mine.hwnd], at_start, "the Notepad that ARC did not open")
+
+    def test_half_of_the_screen_when_typed_in_arcs_own_window(self):
+        area = ctypes.wintypes.RECT()
+        ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0)
+        middle = area.left + (area.right - area.left) // 2
+        after = self.type_in_arcs_window("open notepad", "maximize it", "put notepad on the right", "snap it left")
+        states = [[state[1:] for state in step.values() if "Notepad" in state[0]] for step in after]
+        self.assertEqual(states[2:], [[[False, False, middle, area.top]], [[False, False, area.left, area.top]]])
 
     def test_it_is_a_new_store_app_window_when_typed_in_arcs_own_window(self):
         self.may_show |= {"Settings"}
