@@ -548,6 +548,9 @@ class TestWindows(WorkflowCase):
         subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", str(folder / "commands.json"),
                         str(folder / "result.json")], cwd=REPO_ROOT, env=env, timeout=240, check=True,
                        creationflags=subprocess.CREATE_NEW_CONSOLE)
+        # Windows Terminal can show that console, and its window goes away a moment after the program in it has ended.
+        self.assertTrue(_wait_until(lambda: not [w for w in windows() if w.title == sys.executable
+                                                 and w.hwnd not in self.windows_before], 20), "the console stayed open")
         steps = json.loads((folder / "result.json").read_text(encoding="utf-8"))
         for command, step in zip(("(start)", *commands), steps, strict=True):
             print(f"\n[typed in ARC's window] {command}\n{step['printed']}")
