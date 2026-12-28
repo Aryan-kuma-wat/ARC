@@ -7,14 +7,17 @@ A command-driven desktop automation system.
 
 import difflib
 import json
+import re
 import sys
 import time
 from activity_report import ApprovalMemory, plain_line, what_i_did
 from arc_engine import ArcEngine
+from chain_parser import ChainParser
 from execution_memory import KEEP_DAYS, ExecutionMemory, MemoryStoreError, make_record
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
 from gemini_reasoner import GeminiReasoner
 from goal_planner import GoalError, GoalPlanner, goal_in
+from models import ExecutionStatus
 from offered_replies import Reply
 from reasoning_transport import MissingKeyError, OllamaTransport, TransportError, gemini_key_is_set, local_model_name
 from recovery import steps_left
@@ -141,6 +144,26 @@ def format_trace_output(traces, as_json=False):
 
 def _is_help(command):
     return " ".join(command.lower().split()) in HELP_COMMANDS
+
+
+_SIDE_BY_SIDE_LAST = re.compile(
+    r"(?P<first>.+?),?\s+then\s+(?P<last>(?:put|place|snap|arrange)\s+(?P<left>[^\",]+?)\s+and\s+(?P<right>[^\",]+?)\s+"
+    r"side[\s-]by[\s-]side)[.!]?", re.IGNORECASE)
+
+
+def _went_on(status):
+    return status in (ExecutionStatus.SUCCESS, ExecutionStatus.PARTIAL)
+
+
+def every_step_went_on(command, traces):
+    """
+    True if every step of ``command`` ran and worked at least partly. A chain that stopped can be PARTIAL as a whole,
+    and a step that ARC held has no trace of its own, so the steps in the chain's trace are what counts (audit M46).
+    """
+    chains = [t.chain_steps for t in traces if t.chain_steps is not None]
+    if len(ChainParser.parse_chain(command)) > 1 and len(chains) != 1:
+        return False
+    return bool(traces) and all(_went_on(t.status) for t in traces) and all(_went_on(s["status"]) for c in chains for s in c)
 
 
 _SUGGEST_AT = 3  # exactly, so that ARC says it once
@@ -317,7 +340,8 @@ def handle_windows_command(command, setting, approver):
 ROUTINES_HELP = (
     "Say 'run <name>' to run one. ARC shows the plan and asks every time.\n"
     "  routines add <name>: <command>\n"
-    "  routines remove <name>"
+    "  routines remove <name>\n"
+    "For example: routines add my work: open Documents in vs code then open youtube in chrome"
 )
 
 
@@ -360,9 +384,9 @@ def handle_routines_command(command, history, engine):
 
 
 def routine_named(command, history):
-    """The command behind "run <name>", or None. The result is never looked up again, so routines cannot nest."""
+    """The command behind "run <name>" or "start <name>", or None. The result is never looked up again, so routines cannot nest."""
     words = command.split(None, 1)
-    if len(words) != 2 or words[0].lower() != "run":
+    if len(words) != 2 or words[0].lower() not in ("run", "start"):
         return None
     try:
         return history.routines().get(normal_name(words[1]))
@@ -554,7 +578,29 @@ class Session:
                 except (GoalError, TransportError) as exc:
                     return str(exc), []
         self.memory.always_ask = behind is not None  # the user did not type what it opens
-        report, traces = run_command(self.engine, self.memory, behind or command, self.history, reply)
+        two = _SIDE_BY_SIDE_LAST.fullmatch(behind or command) if reply is None else None
+        if two and all(map(self.engine.app_resolver.is_exact_app_name, two.group("left", "right"))):
+            return self._run_then_place(*two.group("first", "last"), two.group("left", "right"), can_continue)
+        return self._run_one(behind or command, can_continue, reply)
+
+    def _run_then_place(self, first, last, apps, can_continue):
+        """
+        "open brave then open claude then put them side by side" (M46). Where a window can go is known only once it is
+        open, so the last step is a command of its own: planned after the others worked, shown and asked about like any other.
+        """
+        if not self.window_setting.on:
+            return "To put windows side by side, type 'windows on' first.\nNothing was changed.", []
+        report, traces = self._run_one(first, can_continue)
+        if self.offer or self.left or not self.memory.approved or not every_step_went_on(first, traces):
+            return f"{report}\nNot done: {last}, because the steps before it did not all work.", traces
+        missing = self.engine.wait_for_windows(apps)
+        if missing:
+            return f"{report}\nNot done: {last}. ARC sees no window of {' or '.join(missing)}.", traces
+        placed, more = self._run_one(last, can_continue)
+        return f"{report}\nThen: {last}\n{placed}", traces + more
+
+    def _run_one(self, command, can_continue, reply=None):
+        report, traces = run_command(self.engine, self.memory, command, self.history, reply)
         offer = self.engine.take_offer()
         if can_continue and offer is not None:
             self.offer = offer

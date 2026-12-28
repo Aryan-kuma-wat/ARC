@@ -155,6 +155,9 @@ def _left_out(action: BaseWindowAction) -> Tuple[Tuple[str, Any], ...]:
     """The app's hidden windows that also matched. The user may mean one of them, for example one in the tray."""
     titles = getattr(action, "hidden_titles_left_out", ())
     shown = tuple(("Hidden, not included", title[:80]) for title in titles[:3])
+    untitled = getattr(action, "untitled_left_out", 0)
+    if untitled:
+        shown += (("Not included", f"{untitled} without a title"),)
     return shown + ((("Also hidden", f"{len(titles) - 3} more"),) if len(titles) > 3 else ())
 
 
@@ -169,7 +172,10 @@ def _geometry(params: Dict[str, Any]) -> Tuple[Tuple[str, Any], ...]:
 def describe_action(action: Any) -> PlanStep:
     """What a validated action will do, from the fields it will actually use at dispatch."""
     if isinstance(action, AppLaunchAction):
-        return PlanStep("Open app", (("App", action.parameters["app_name"]), ("Program", action.resolved_path)))
+        folder = action.resolved_folder
+        return PlanStep("Open folder in an app" if folder else "Open app",
+                        ((("Folder", folder),) if folder else ())
+                        + (("App", action.parameters["app_name"]), ("Program", action.resolved_path)))
     if isinstance(action, CreateFilePrepareAction):
         return PlanStep("Open app to start a new file",
                         (("App", action.parameters["target_app"]), ("Program", action.resolved_path)))
@@ -252,7 +258,7 @@ def is_exact_open(typed: Any, actions: Sequence[Any]) -> bool:
     verb, target = request
     action = actions[0]
     if type(action) is AppLaunchAction:
-        return (verb in _APP_VERBS and target.lower() == action.parameters["app_name"].strip().lower()
+        return (verb in _APP_VERBS and not action.resolved_folder and target.lower() == action.parameters["app_name"].strip().lower()
                 and action.app_resolver.resolves_exactly(target) is True)
     if type(action) is WebOpenAction and verb in _SITE_VERBS:
         browser = action.parameters["browser_name"]

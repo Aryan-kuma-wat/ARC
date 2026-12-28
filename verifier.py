@@ -315,6 +315,17 @@ class Verifier:
                     matched_conditions=matched_conditions,
                     unmatched_conditions=["launch_delta_unavailable"],
                 )
+            if delta.get("new_pid") is not True and delta.get("was_open_window") is True:
+                return VerificationResult(
+                    verified=True,
+                    status=ExecutionStatus.PARTIAL,
+                    category=None,
+                    details=(f"'{expected_state.process_name}' was already running and has a window. "
+                             "ARC can't tell whether this step did anything more."),
+                    telemetry_available=True,
+                    matched_conditions=matched_conditions,
+                    unmatched_conditions=["no_new_process"],
+                )
             if delta.get("new_pid") is not True:
                 return VerificationResult(
                     verified=False,

@@ -49,6 +49,7 @@ from close_authorization import dispatch_close_operation, verify_close_authoriza
 from executor import (
     Executor,
     SUPPORTED_FILE_EXTENSIONS,
+    _is_unc_or_device_path,
     canonicalize_open_target,
     is_valid_uwp_app_id,
     read_shortcut_target_path,
@@ -135,6 +136,8 @@ _ALLOWED_UWP_PACKAGE_PREFIXES: Dict[str, frozenset] = {
     "windowscamera.exe": frozenset({"microsoft.windowscamera_8wekyb3d8bbwe!"}),
     # Launch only: the new Outlook is olk.exe, so "outlook" in a window command still means the classic one.
     "outlook.exe": frozenset({"microsoft.outlookforwindows_8wekyb3d8bbwe!"}),
+    # The second id is the older installer's. It has no publisher hash, and a program that runs as the user could claim it.
+    "claude.exe": frozenset({"claude_pzs8sxrjxfjjc!", "com.squirrel.anthropicclaude.claude"}),
     "spotify.exe": frozenset({"spotifyab.spotifymusic_zpdnekdrzrea0!"}),
 }
 
@@ -167,7 +170,8 @@ def _known_app_target_binding_error(
         if not is_valid_uwp_app_id(cleaned[4:].strip()):
             return f"Resolved Store app id '{cleaned}' is malformed."
         prefixes = frozenset().union(*(_ALLOWED_UWP_PACKAGE_PREFIXES.get(img, frozenset()) for img in expected))
-        if any(app_id.startswith(pfx) for pfx in prefixes):
+        # A package id ends with "!" and any app in the package fits. Anything else is one app's whole id.
+        if any(app_id.startswith(pfx) if pfx.endswith("!") else app_id == pfx for pfx in prefixes):
             return None
         return f"Resolved Store app '{cleaned}' is not an allowed package for '{app_name}'."
     if lower.endswith(".lnk"):
@@ -327,10 +331,17 @@ class Action(ABC):
 
 
 class AppLaunchAction(Action):
-    """Action to launch an application"""
+    """Action to launch an application, or VS Code with one folder (M46). No other app and no other argument."""
 
-    def __init__(self, app_name: str, app_resolver: Optional[AppResolver] = None, executor: Optional[Executor] = None, app_closer: Optional[AppCloser] = None):
-        super().__init__(name="AppLaunch", parameters={"app_name": app_name}, risk_level=RiskLevel.LOW)
+    def __init__(self, app_name: str, app_resolver: Optional[AppResolver] = None, executor: Optional[Executor] = None,
+                 app_closer: Optional[AppCloser] = None, folder: Optional[str] = None,
+                 file_resolver: Optional[FileResolver] = None):
+        super().__init__(name="AppLaunch", parameters={"app_name": app_name, **({"folder": folder} if folder else {})},
+                         risk_level=RiskLevel.LOW)
+        self.file_resolver = file_resolver
+        self.resolved_folder: Optional[str] = None
+        self._constructed_folder = folder or None
+        self._constructed_resolved_folder: Optional[str] = None
         self.app_resolver = app_resolver or AppResolver()
         self.executor = executor
         self.app_closer = app_closer
@@ -345,9 +356,27 @@ class AppLaunchAction(Action):
             self._constructed_app_name,
             self._constructed_resolved_path,
             self._constructed_exec_identity,
+            self._constructed_folder,
+            self._constructed_resolved_folder,
             id(self.executor),
             id(self.app_resolver),
         )
+
+    def _folder_now(self) -> Tuple[Optional[str], str]:
+        """(the real path of the folder to open or None, why not)."""
+        if self.parameters.get("folder") != self._constructed_folder:
+            return None, "The folder to open was modified after construction."
+        if self._constructed_folder is None:
+            return None, ""
+        if _expected_launch_images(self._constructed_app_name) != frozenset({"code.exe"}):
+            return None, "ARC can open a folder only in VS Code."
+        found = (self.file_resolver or FileResolver()).resolve(self._constructed_folder)
+        if not found or not os.path.isdir(found):
+            return None, f"Could not find the folder '{self._constructed_folder}'."
+        ok, real, reason = canonicalize_open_target(found)
+        if ok and _is_unc_or_device_path(real):
+            return None, "ARC can open only a folder on this computer in VS Code."
+        return (real, "") if ok else (None, reason)
 
     def _trusted_roots_for_resolver(self) -> Optional[Tuple[str, ...]]:
         roots = getattr(self.app_resolver, "_trusted_roots", None)
@@ -449,6 +478,12 @@ class AppLaunchAction(Action):
             and not self._constructed_exec_identity.matches(exec_id)
         ):
             return False, "Application executable identity changed after initial validation."
+        folder, folder_error = self._folder_now()
+        if folder_error:
+            return False, folder_error
+        if self._constructed_resolved_folder is not None and folder != self._constructed_resolved_folder:
+            return False, "The folder to open changed after initial validation."
+        self.resolved_folder = self._constructed_resolved_folder = folder
         self.resolved_path = canonical_resolved
         self._constructed_resolved_path = canonical_resolved
         self._constructed_exec_identity = exec_id
@@ -493,11 +528,16 @@ class AppLaunchAction(Action):
             if not self._constructed_exec_identity.matches(live_id):
                 return False, "Application executable on disk changed before dispatch.", {}
 
+        folder, folder_error = self._folder_now()
+        if folder_error or folder != self._constructed_resolved_folder or folder != self.resolved_folder:
+            return False, folder_error or "The folder to open changed after validation.", {}
+
         try:
             self.executor.last_launch_pid = None  # M8.2: never report a PID left over from an earlier launch
         except Exception:
             pass
-        success, message = self.executor.execute_app(self._constructed_resolved_path)
+        with_folder = {"folder": folder} if folder else {}
+        success, message = self.executor.execute_app(self._constructed_resolved_path, **with_folder)
         if success:
             result_data: Dict[str, Any] = {"app_path": self._constructed_resolved_path, "app_name": app_name}
             launched_pid = getattr(self.executor, "last_launch_pid", None)
@@ -1425,6 +1465,8 @@ class BaseWindowAction(Action, ABC):
     - Reject stale handles.
     """
 
+    _UNTITLED_CAN_BE_LEFT_OUT = True
+
     def __init__(
         self,
         name: str,
@@ -1921,7 +1963,12 @@ class BaseWindowAction(Action, ABC):
             w.title for w in matches
             if visible and not w.is_visible and w.title.strip() and w.class_name not in _HELPER_WINDOW_CLASSES
         )
-        matches = visible or matches
+        # Browsers draw their bubbles ("Restore pages?") as visible windows without a title (M46, seen with Brave). Next to
+        # a window that has one, such a window is not what a name means. The prompt says that it was left out. Never for
+        # a close, which can lose work: there ARC still asks which one.
+        titled = [w for w in visible if w.title.strip()] if self._UNTITLED_CAN_BE_LEFT_OUT else []
+        self.untitled_left_out = len(visible) - len(titled) if titled else 0
+        matches = titled or visible or matches
 
         if not matches:
             return False, f"Window not found matching target '{target_clean}'.", None, "WINDOW_NOT_FOUND", []
@@ -2366,6 +2413,7 @@ class WindowCloseAction(BaseWindowAction):
     - Never closes the window that ARC runs in (as AppCloser refuses the programs ARC may run in).
     """
 
+    _UNTITLED_CAN_BE_LEFT_OUT = False
     _OWN_WINDOW = "ARC does not close the window it runs in. Type 'exit' to end ARC."
 
     def __init__(

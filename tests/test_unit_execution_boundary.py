@@ -412,7 +412,7 @@ class TestWebExecutionBoundary(unittest.TestCase):
             executor = Executor(trusted_roots=(tmpdir,))
             success, msg = executor.execute_website("https://example.com/search?q=test", browser_path)
             self.assertTrue(success, msg)
-            mock_popen.assert_called_once_with([browser_path, "--new-window", "https://example.com/search?q=test"],
+            mock_popen.assert_called_once_with([browser_path, "https://example.com/search?q=test"],
                                                **outside_terminal(""))
 
 
