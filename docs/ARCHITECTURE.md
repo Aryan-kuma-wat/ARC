@@ -111,8 +111,8 @@ ARC keeps its settings in `%LOCALAPPDATA%\ARC`. Nothing there is encrypted.
   website, or the active app. Of a file only its own name is sent, and of an
   address only the site. The history, file contents and environment variables are not sent. The key goes only in the
   request's header.
-- A whole goal sends the goal, the names of approved folders and why a first answer could not be used, never a path or
-  file name.
+- A whole goal sends the goal, the names of approved folders, which words of the goal are in file names, and why a first
+  answer could not be used, never a path or a file name.
 - With `--local`: the same text goes to Ollama at `127.0.0.1`. Ollama's cloud models are refused.
 
 Websites that ARC opens are loaded by your browser, not by ARC.

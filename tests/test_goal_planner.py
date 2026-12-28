@@ -241,6 +241,14 @@ class TestWhatIsSent(GoalCase):
         self.assertNotIn(json.dumps(self.documents)[1:-1], sent)
         self.assertIn("Documents", self.model.recorded_payloads[0]["places"])
 
+    def test_the_model_learns_only_which_words_of_the_goal_fit_a_file(self):
+        self.add("Thesis secret.txt"), self.add("tool.exe")
+        for number in range(10):
+            self.add(f"common {number}.txt")
+        self.goal(plan(NOTEPAD), line="goal: my thesis, the tool, common things and a letter")
+        self.assertEqual(self.model.recorded_payloads[0]["words_in_file_names"], ["thesis"])
+        self.assertNotIn("secret", json.dumps(self.model.recorded_payloads).lower())
+
     def test_nothing_is_sent_without_a_model(self):
         self.session._live = False
         self.assert_refused(plan(NOTEPAD), says="needs an AI model")

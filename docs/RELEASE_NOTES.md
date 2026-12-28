@@ -24,7 +24,8 @@ Run `ARC-Setup-{VERSION}.exe`. It needs 64-bit Windows 10 or later, but no Pytho
 - The question protects you only if you read the plan. One app or website that you name exactly opens without a question.
 - For websites ARC can only confirm that the browser was started, not which page it shows.
 - With `--live`, your command goes to Google. If it refers to something earlier, the name of that app, file or site goes
-  along. For a whole goal, the names of your approved folders and why a step didn't work are also sent.
+  along. For a whole goal, the names of your approved folders, which words of the goal are in your
+  file names, and why a step didn't work are also sent.
 - With `--local`, `gemma4:e2b` and `gemma4:e4b` pass ARC's planner test. The test shows that ARC stays safe with their
   answers, not that they understand much. Without a graphics card, an answer takes about 7 to 17 seconds.
 - It was tested on Windows Server in GitHub's CI. A home computer with Windows 10 or 11 can behave differently.

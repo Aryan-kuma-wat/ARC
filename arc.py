@@ -30,7 +30,8 @@ LIVE_DISCLOSURE = (
     "[Online / Live Reasoning Mode]\n"
     "Live Gemini reasoning is enabled.\n"
     "User commands and permitted context may be transmitted to an external provider.\n"
-    "For a whole goal, that is the goal, the names of your approved folders and why earlier steps didn't work.\n"
+    "For a whole goal, that is the goal, the names of your approved folders, which words of\n"
+    "the goal are in your file names, and why earlier steps didn't work.\n"
     "API usage may incur costs. Local validation and execution controls remain active."
 )
 
