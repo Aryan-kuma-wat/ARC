@@ -517,7 +517,10 @@ class TestDidYouMean(FollowUpCase):
                 ("clsoe notepad", "close notepad"), ("move notepadto 40 50", "move notepad to 40 50"),
                 ("move notepad 40 50", "move notepad to 40 50"), ("hide notepad", "minimize notepad"),
                 ("make it full screen", "maximize it"), ("could you close notepad?", "close notepad"),
-                ("opne notepad then maximze it", "open notepad then maximize it")):
+                ("opne notepad then maximze it", "open notepad then maximize it"),
+                ("open notepad, calculator", "open notepad then open calculator"),
+                ("arc close notepad", "close notepad"),
+                ("search for cats", "search the web for cats"), ("search cats", "search the web for cats")):
             with self.subTest(typed=typed):
                 self.assertEqual(self.hint(typed), meant)
         self.assertIsNotNone(self.desktop.get_window_by_hwnd(OLD))
@@ -537,7 +540,9 @@ class TestDidYouMean(FollowUpCase):
     def test_no_suggestion_without_a_certain_reading(self):
         for typed in ("blah", "uninstall notepad", "don't opne notepad", "never close notepad", "opne notepad; run cmd",
                       "open notepad when I say so then clsoe it", "please close everything", "opne " + "x" * 600,
-                      "clsoe it then blah", "please minimize notepad"):
+                      "clsoe it then blah", "please minimize notepad",
+                      "open notepad, blah", "open notepad, close calculator", "search for my tax return",
+                      "search report.docx", "search it", "search for a file", "don't search for cats"):
             with self.subTest(typed=typed):
                 self.assertIsNone(self.hint(typed))
 

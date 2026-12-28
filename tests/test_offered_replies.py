@@ -125,6 +125,17 @@ class TestChooseAWindow(SessionCase):
         reply, done, _asked = self.say("1")
         self.assertEqual(done, [], reply)
 
+    def test_a_window_replaced_while_the_user_reads_stops_a_chain_before_its_first_step(self):
+        """The first step is about another app, so nothing else would notice before Chrome is minimized."""
+        self.show("chrome", OTHER)
+        self.say("minimize chrome then maximize notepad")
+
+        def replace():
+            self.desktop.add_window(dataclasses.replace(self.desktop.get_window_by_hwnd(SECOND), pid=4242))
+        self.user.while_reading = replace
+        reply, done, asked = self.say("2")
+        self.assertEqual((done, len(asked)), ([], 1), reply)
+
     def test_a_close_is_never_offered_by_number(self):
         for command in ("close window notepad", "focus chrome then close window notepad", "close notepad's window"):
             with self.subTest(command=command):

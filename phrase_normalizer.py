@@ -24,7 +24,7 @@ from app_resolver import AppResolver
 from chain_parser import ChainParser
 from file_resolver import FileResolver
 from intent_parser import IntentParser
-from web_command_parser import parse_search_command
+from web_command_parser import NOT_A_FIND_QUERY, parse_search_command
 from web_resolver import WebResolver
 
 MAX_COMMAND_CHARS = 500
@@ -44,12 +44,19 @@ _POLITE_START = _rx(
     r"(?:(?:i\s+(?:want|need|would\s+like)|i['’]d\s+like)\s+(?:you\s+)?to\s+)?"
     r"(?:(?:please|kindly|just)\s+)*"
 )
+# "arc, open notepad". Without one of these words after it, "arc" can be a name.
+_TO_ARC = _rx(
+    r"^(?:(?:hey|hi|hello|ok|okay)\b,?\s+)?arc\b,?\s+"
+    r"(?=(?:please|can|could|open|launch|start|run|show|go|bring|put|focus|switch|minimi[sz]e|maximi[sz]e|restore|"
+    r"move|resize|search|google|look|find)\s)"
+)
 _POLITE_END = _rx(r"(?:,?\s+(?:please|right\s+now|now|for\s+me|thanks|thank\s+you))+$")
 _LABEL = _rx(
     r"^(?:(?:start|begin|do|open)\s+)?(?:(?:my|the)\s+)?(?:work|dev|workspace)\s+set\s?up(?:\s+please)?\s*:\s*"
 )
 
 _SEPARATOR = r"(?:and\s+then|after\s+that|and|then)"
+_ALSO = _rx(r"\s+(?:&|\+|and\s+also|plus)\s+")
 _LIST_COMMA = _rx(rf",\s*(?!{_SEPARATOR}\s)")
 _LIST_SPLIT = _rx(rf"\s*,\s*{_SEPARATOR}\s+|\s*,\s*|\s+{_SEPARATOR}\s+")
 _LAST_SEPARATOR = _rx(rf"(?:,\s*|\s){_SEPARATOR}\s+[^,]+$")
@@ -90,6 +97,7 @@ _SITE_NOUN = _rx(r"\s+(?:website|web\s+site|site|web\s?page|home\s?page|bookmark
 _APP_NOUN = _rx(r"\s+(?:app|application|program)$")
 _FOLDER_NOUN = _rx(r"\s+(?:folder|directory)$")
 _FILE_NOUN = _rx(r"\s+file$")
+_PROGRAM = _rx(r"^(?P<app>[^\s/\\:]+)\.exe$")
 _BARE_SITE = _rx(r"^(?:https?://|www\.)?(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|io|co|ai|dev)(?:/\S*)?$")
 _ITS_IN = r"(?:(?:it|that)(?:['’]s|\s+is)|its|which\s+is)\s+"
 _COMMA_ITS_IN = _rx(rf",\s+{_ITS_IN}")
@@ -109,6 +117,7 @@ _SIDE_BY_SIDE = _rx(r"^(?:put|place|snap|arrange)\s+(?P<a>.+?)\s+and\s+(?P<b>.+?
 MIN_WORK_AREA = (640, 480)  # half of a smaller screen, or of a wrong answer, is no place for a window
 # suggest(): verbs worth correcting, and wordings that ARC does not take as a command because they can mean more.
 _VERBS = ("open", "launch", "start", "close", "minimize", "maximize", "restore", "focus", "move", "resize")
+_SEARCH_WHAT = _rx(r"^search\s+(?:for\s+)?(?P<x>.+)$")  # on this computer or on the web?
 _HIDE = _rx(r"^hide\s+(?P<x>.+)$")
 _FULL_SCREEN = _rx(r"^(?:make\s+(?P<a>.+?)\s+(?:full\s?screen|bigger)|full\s?screen\s+(?P<b>.+))$")
 _TARGET_AND_NUMBERS = _rx(r"^(?P<x>.+?)\s*(?:to)?\s+(?P<n>-?\d+)\s*(?:,|x|by|\s)\s*(?P<m>-?\d+)$")
@@ -167,7 +176,7 @@ class PhraseNormalizer:
 
     def _normalize_words(self, command: str) -> str:
         typed = re.sub(r"[.!?]$", "", command.strip())
-        text = _POLITE_START.sub("", typed, count=1)
+        text = _POLITE_START.sub("", _TO_ARC.sub("", typed, count=1), count=1)
         polite_start = text != typed
         # "now" or "for me" at the end of a web search may be part of the search text: its own grammar decides.
         ends_in_search = any(map(parse_search_command, ChainParser.parse_chain(text)[-1:]))
@@ -185,8 +194,9 @@ class PhraseNormalizer:
         # "resume.pdf, it's in Documents": the comma belongs to the file, not to a list.
         if not ChainParser.is_chained_command(text) and _COMMA_ITS_IN.search(text):
             return self._rewrite_step(text, after_open=labelled) or command
-        if _LIST_COMMA.search(text):
-            return self._rewrite_list(text, labelled) or command
+        listed = _ALSO.sub(" and ", text)
+        if _LIST_COMMA.search(text) or listed != text:
+            return self._rewrite_list(listed, labelled) or command
         if self._is_malformed(text):
             return command
 
@@ -210,9 +220,9 @@ class PhraseNormalizer:
             return command
         return " then ".join(result)
 
-    def _rewrite_list(self, text: str, labelled: bool) -> Optional[str]:
+    def _rewrite_list(self, text: str, labelled: bool, without_and: bool = False) -> Optional[str]:
         """"open A, B and C": all or nothing, and every item must be something to open."""
-        if not _LAST_SEPARATOR.search(text):
+        if not (without_and or _LAST_SEPARATOR.search(text)):
             return None
         items = _LIST_SPLIT.split(text)
         if len(items) > MAX_LIST_ITEMS or self._folder_may_belong_to_file(items):
@@ -258,6 +268,8 @@ class PhraseNormalizer:
         match = _OPEN_VERB.match(step)
         if match:
             return self._open(match.group("x"), exact_app=False)
+        if _PROGRAM.match(step):
+            return self._open(step, exact_app=True)
         for pattern in _OPEN_HINTS + ((_CONTINUATION,) if after_open else ()):
             match = pattern.match(step)
             if match:
@@ -296,7 +308,13 @@ class PhraseNormalizer:
                 or self._is_negated(command):
             return None
         text = re.sub(r"[.!?]$", "", command.strip())
-        text = _POLITE_END.sub("", _POLITE_START.sub("", text, count=1))
+        text = _POLITE_END.sub("", _POLITE_START.sub("", re.sub(r"^arc,?\s+", "", text, flags=re.IGNORECASE), count=1))
+        if _LIST_COMMA.search(text):  # "open notepad, calculator"
+            return self._rewrite_list(text, labelled=False, without_and=True)
+        search = _SEARCH_WHAT.match(text)
+        if search:
+            online = f"search the web for {search.group('x')}"
+            return None if NOT_A_FIND_QUERY.fullmatch(search.group("x")) or not parse_search_command(online) else online
         steps = [" ".join(step.split()).rstrip(",") for step in ChainParser.parse_chain(text)]
         meant = [self._meant(step) for step in steps]
         if not meant or None in meant:
@@ -357,7 +375,8 @@ class PhraseNormalizer:
         site, _, browser = name.rpartition(" in ")
         if browser.lower() in self._apps.BROWSER_NAMES and self._is_site(site):
             return f"open {self._readable_site(site)} in {browser}"
-        app = _APP_NOUN.sub("", name)
+        program = _PROGRAM.match(name)
+        app = program.group("app") if program else _APP_NOUN.sub("", name)
         if self._apps.is_exact_app_name(app):
             return f"open {app}"
         if self._is_site(name):

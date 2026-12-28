@@ -1,8 +1,8 @@
 """
 ARC web search grammar - Milestone M12
 
-Reads "search the web for X", "look up X online", "find X on the internet", "google X" and close variants into an Intent. The search text keeps
-the letter case the user typed. Anything that does not fit returns None, so IntentParser handles it as before.
+Reads "search the web for X", "look up X online", "find X on the internet", "search X on YouTube", "google X" and close
+variants into an Intent. The search text keeps the letter case the user typed. Anything that does not fit returns None, so IntentParser handles it as before.
 "search for X" alone does not fit: it could mean the user's own files, and those words must not go to a website.
 Double quotes around the whole search text keep words such as "and" in it (see ChainParser).
 """
@@ -14,7 +14,7 @@ from models import Intent
 
 SEARCH_GOALS = frozenset({"WEB_SEARCH"})
 
-_ENGINE = r"(?:google|bing|duck\s?duck\s?go)"
+_ENGINE = r"(?:google|bing|duck\s?duck\s?go|you\s?tube)"
 _ON_ENGINE = rf"(?:on|with|using)\s+(?P<engine>{_ENGINE})"
 _ON_WEB = r"(?:online|on\s+(?:the\s+)?(?:web|internet))"
 
@@ -28,7 +28,7 @@ _PATTERNS = (
     _pattern(rf"(?:search\s+(?:(?:the\s+)?(?:web|internet)|online)|(?:do\s+a\s+)?web\s+search)\s+for\s+(?P<text>.+?)"
              rf"(?:\s+{_ON_ENGINE})?"),
     _pattern(rf"search\s+(?:on\s+)?(?P<engine>{_ENGINE})\s+for\s+(?P<text>.+)"),
-    _pattern(rf"(?:search\s+for|look\s+up)\s+(?P<text>.+?)\s+(?:{_ON_WEB}|{_ON_ENGINE})"),
+    _pattern(rf"(?:search(?:\s+for)?|look\s+up)\s+(?P<text>.+?)\s+(?:{_ON_WEB}|{_ON_ENGINE})"),
     _FIND,
     _pattern(r"(?P<engine>google)\s+(?P<text>.+)"),
 )
@@ -44,7 +44,7 @@ _NOT_A_QUERY = re.compile(
     r"pages?|apps?|windows?|one|ones|thing))?)", re.IGNORECASE)
 
 # "Find" is also how people ask for their own things, so a search needs text that is plainly about something else.
-_NOT_A_FIND_QUERY = re.compile(
+NOT_A_FIND_QUERY = re.compile(
     r"(?:my|our|me|us|you|him|her|out|where|if|whether)(?:\s.*)?|(?:(?:a|the|this|that)\s+)?(?:files?|folders?|documents?)(?:\s.*)?|"
     r".*\.\w{1,10}|.*\s(?:is|are|was|were)", re.IGNORECASE)
 
@@ -60,7 +60,7 @@ def parse_search_command(command: str) -> Optional[Intent]:
             query = query[1:-1].strip()
         elif pattern is _PATTERNS[-1] and _GOOGLE_PRODUCT.fullmatch(query):
             return None
-        elif _NOT_A_QUERY.fullmatch(query) or (pattern is _FIND and _NOT_A_FIND_QUERY.fullmatch(query)):
+        elif _NOT_A_QUERY.fullmatch(query) or (pattern is _FIND and NOT_A_FIND_QUERY.fullmatch(query)):
             return None
         if not query:
             return None
