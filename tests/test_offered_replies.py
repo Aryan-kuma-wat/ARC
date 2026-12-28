@@ -65,6 +65,18 @@ class SessionCase(FollowUpCase):
         return reply
 
 
+class TestSmallThingsFromRealUse(SessionCase):
+    def test_a_mistyped_word_of_arcs_own_is_named_and_runs_nothing(self):
+        for word, meant in (("versiom", "version"), ("hlep", "help"), ("histroy", "history")):
+            self.assert_nothing(word, f"ARC has a command '{meant}'.")
+        for line in ("versiom 2", "zzqq", "delete report.txt"):
+            self.assertNotIn("ARC has a command '", self.assert_nothing(line))
+
+    def test_undo_gets_one_plain_answer(self):
+        for line in ("undo", "Undo that!"):
+            self.assertEqual(self.assert_nothing(line), "ARC can't undo a step. Nothing was changed.")
+
+
 class TestChooseAWindow(SessionCase):
     def setUp(self):
         super().setUp()

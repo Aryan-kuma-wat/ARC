@@ -5,6 +5,7 @@ Clean Terminal Interface - V1
 A command-driven desktop automation system.
 """
 
+import difflib
 import json
 import sys
 import time
@@ -13,7 +14,9 @@ from arc_engine import ArcEngine
 from execution_memory import KEEP_DAYS, ExecutionMemory, MemoryStoreError, make_record
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
 from gemini_reasoner import GeminiReasoner
-from reasoning_transport import OllamaTransport, TransportError, gemini_key_is_set, local_model_name
+from goal_planner import GoalError, GoalPlanner, goal_in
+from offered_replies import Reply
+from reasoning_transport import MissingKeyError, OllamaTransport, TransportError, gemini_key_is_set, local_model_name
 from recovery import steps_left
 from saved_sites import SavedSiteError, SavedSites, normal_name
 from permission import ApprovalDecision, ConsoleApprover, PermissionRequest, PlanStep, show_text
@@ -28,6 +31,8 @@ LIVE_DISCLOSURE = (
     "[Online / Live Reasoning Mode]\n"
     "Live Gemini reasoning is enabled.\n"
     "User commands and permitted context may be transmitted to an external provider.\n"
+    "For a whole goal, that is the goal, the names of your approved folders, which words of\n"
+    "the goal are in your file names, and why earlier steps didn't work.\n"
     "API usage may incur costs. Local validation and execution controls remain active."
 )
 
@@ -54,8 +59,15 @@ OFFLINE_DISCLOSURE = (
     "ARC is running in offline direct execution mode. No external network requests will be made."
 )
 
+NO_MODEL_FOR_GOALS = (
+    "Planning a whole goal needs an AI model, and ARC has none now. Nothing was changed.\n"
+    "  arc --live     asks Google's Gemini. It needs a key in GEMINI_API_KEY, and your goal is sent to Google.\n"
+    "  arc --local    asks a model that Ollama runs on this computer. Its name goes in ARC_LOCAL_MODEL.\n"
+    "Without one, type the steps yourself, such as 'open notepad then open github.com'."
+)
 
-VERSION = "0.9.6"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
+
+VERSION = "0.9.7"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
 VERSION_COMMANDS = ("version", "--version")
 HELP_COMMANDS = ("help", "?", "what can you do")
 HELP = """Type what you want, for example:
@@ -66,6 +78,7 @@ HELP = """Type what you want, for example:
   search youtube for piano music
   create a folder called Reports in Documents
   move report.docx from Downloads to Documents
+  goal: get me ready to work on my resume      (needs an AI model: start ARC with --live or --local)
 One well-known app, Store app or website that you name exactly opens at once. For everything else ARC shows you the
 exact plan first, and nothing runs unless you say yes.
 
@@ -84,6 +97,8 @@ Other commands:
 # Whole lines only, so that a greeting in front of a request never hides the request.
 GREETINGS = ("hello", "hi", "hey", "hello there", "hi there", "good morning", "good afternoon", "good evening")
 THANKS = ("thanks", "thank you", "thank you very much", "thanks a lot")
+UNDO = ("undo", "undo it", "undo that", "undo this")
+SESSION_WORDS = ("help", "version", "trace", "folders", "sites", "routines", "history", "windows", "continue", "exit", "quit")
 GREETING_REPLY = (
     "Hello. I'm ARC. I open and close apps, open websites, and work with your files on this computer.\n"
     "Try 'open calculator', or type 'help' for more examples."
@@ -91,11 +106,20 @@ GREETING_REPLY = (
 
 
 def small_talk(command):
-    """The reply to a line that is only a greeting or a thank you, or None. No model is asked, and nothing runs."""
+    """The reply to a line that is only a greeting, a thank you or "undo", or None. No model is asked, and nothing runs."""
     said = " ".join(command.lower().replace(",", " ").rstrip(" .!").split()).removesuffix(" arc")
     if said in GREETINGS:
         return GREETING_REPLY
+    if said in UNDO:
+        return "ARC can't undo a step. Nothing was changed."
     return "You're welcome." if said in THANKS else None
+
+
+def mistyped_word(line):
+    """A hint if the line is one word with a small typing mistake in one of ARC's own commands. It runs nothing."""
+    word = line.strip().lower()
+    close = [] if word in SESSION_WORDS or " " in word else difflib.get_close_matches(word, SESSION_WORDS, n=1, cutoff=0.75)
+    return f"\nARC has a command '{close[0]}'. Type it to use it." if close else ""
 
 
 def _trace_ids(engine):
@@ -523,6 +547,12 @@ class Session:
             behind = before.command
         else:
             behind = routine_named(command, self.history)
+            goal = goal_in(command, self.engine.knows) if behind is None else None
+            if goal is not None:
+                try:
+                    behind = self._plan(goal, can_continue)
+                except (GoalError, TransportError) as exc:
+                    return str(exc), []
         self.memory.always_ask = behind is not None  # the user did not type what it opens
         report, traces = run_command(self.engine, self.memory, behind or command, self.history, reply)
         offer = self.engine.take_offer()
@@ -535,6 +565,20 @@ class Session:
             self.left = None
         return (explain_windows_off(report, traces, self.window_setting)
                 + (offer_to_continue(self.left) if self.left else "")), traces
+
+    def _plan(self, goal, can_choose):
+        """The command for a whole goal (M45). Raises GoalError with what to tell the user if there is none yet."""
+        if not (self._live or self._local_model):
+            raise GoalError(NO_MODEL_FOR_GOALS)
+        planner = GoalPlanner(self.engine.reasoner.transport, self.engine, self.folders, self.window_setting.on)
+        try:
+            plan = planner.plan(goal)
+        except MissingKeyError:
+            raise GoalError(NO_MODEL_FOR_GOALS) from None
+        if plan.command is None:
+            self.offer = plan.offer if can_choose else None
+            raise GoalError(plan.offer.text if can_choose else "Several files fit this goal. Say more of the name.")
+        return plan.command
 
     def answer(self, command):
         """The reply to one line that the user typed in an interactive session."""
@@ -552,6 +596,8 @@ class Session:
         if reply is None:
             # Audit J3: run_command returns the traces even if the command raised, so 'trace' is never stale.
             reply, self.traces = self.run(command, can_continue=True)
+            if reply.endswith("Nothing was changed."):
+                reply += mistyped_word(command)
         return reply
 
 

@@ -252,7 +252,7 @@ class TestPathsThatAreRefused(FileTestCase):
                                (0x8000001B, True), (0, True)):
             with self.subTest(hex(tag)):
                 st = SimpleNamespace(st_mode=0o100644, st_file_attributes=0x400, st_reparse_tag=tag)
-                self.assertEqual(file_access._redirects(st), redirects)
+                self.assertEqual(file_access.is_redirect(st), redirects)
 
     def test_approved_folder_replaced_by_a_link(self):
         engine = self.engine()

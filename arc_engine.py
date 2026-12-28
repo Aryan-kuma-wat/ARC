@@ -767,6 +767,18 @@ class ArcEngine:
     def _with_z(command: str) -> str:
         return re.sub(r"(^\s*|\bthen\s+)(maxim|minim)ise\b", r"\1\2ize", command, flags=re.IGNORECASE)
 
+    def reads_as(self, command: str) -> Optional[Intent]:
+        """What the fixed rules read in ``command`` if it is exactly one step, else None. Nothing runs and no model is asked."""
+        if (ChainParser.is_chained_command(command) or self._normalize_phrasing(command) != command
+                or self._is_malformed_command(command)[0]):
+            return None
+        return self.intent_parser.parse(command)
+
+    def knows(self, line: str) -> bool:
+        """True if the fixed rules know every step of ``line``, so that no model is needed. Nothing runs."""
+        steps = ChainParser.parse_chain(self._normalize_phrasing(line))
+        return bool(steps) and all(self._is_direct_command(self.intent_parser.parse(step)) for step in steps)
+
     def _phrases(self) -> PhraseNormalizer:
         """Resolvers are read here, not stored, because callers may replace them."""
         return PhraseNormalizer(
