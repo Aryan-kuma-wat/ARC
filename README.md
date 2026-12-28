@@ -30,15 +30,17 @@ Many assistants report success as soon as a command is sent. ARC is built around
 - Open installed apps, including Microsoft Store apps
 - Open files and folders
 - Open websites in your default browser, by address or by a name you saved
-- Search the web with DuckDuckGo, Google or Bing
+- Search the web with DuckDuckGo, Google or Bing, or search YouTube
 - Create folders, and copy, move or rename files, only inside folders you approved. ARC never deletes or replaces a file
 - Run several steps from one command
+- Follow up on what you just did, such as `maximize it` after `open notepad`
+- Ask "Did you mean ...?" when a command looks mistyped. Type `y` to use the suggestion. ARC never runs it by itself
 - Tell you in plain language what it did after each command, and show the technical details with `trace`
 - Offer the steps that are left when a command stops partway. Type `continue` to see the plan for them
 - Keep a history of what it did, if you type `history on`
 - Run a command by a name you gave it, such as `run morning setup`
 
-ARC can also focus, minimize, maximize, restore, move, resize and close windows. This is off until you type `windows on`, and ARC still asks before every step. `windows off` turns it off again.
+ARC can also focus, minimize, maximize, restore, move, resize and close windows, and put a window on half of the screen or two side by side. If several windows fit, ARC lists them and you choose one by its number. This is off until you type `windows on`, and ARC still asks before every step. `windows off` turns it off again.
 
 ## How it works
 
@@ -63,6 +65,7 @@ Common commands are parsed by fixed rules. With `--live`, requests the rules can
 | `intent_parser.py`, `chain_parser.py` | Turn text into intents |
 | `gemini_reasoner.py` | Optional language model proposals |
 | `planner.py`, `plan_validator.py` | Build and check the plan |
+| `offered_replies.py` | Lets you answer a "Did you mean" question with `y`, or choose a window by its number |
 | `permission.py` | Shows the validated plan and asks for approval, except for one app or website named exactly |
 | `execution_engine.py` | Validates, rechecks and runs each step |
 | `web_resolver.py`, `web_command_parser.py`, `saved_sites.py` | Website addresses, web searches and saved sites |
@@ -137,7 +140,7 @@ pip install pytest
 python -m pytest -q
 ```
 
-GitHub Actions runs more than 1,500 tests on Windows for each pull request. A separate job launches real apps on a disposable machine. Don't run `tests_live/` or the `test_*.py` files in the root folder on your own computer unless you want them to open apps.
+GitHub Actions runs more than 2,100 tests on Windows for each pull request. A separate job launches real apps on a disposable machine. Don't run `tests_live/` or the `test_*.py` files in the root folder on your own computer unless you want them to open apps.
 
 ## What's next
 
