@@ -37,6 +37,7 @@ revalidation -> Phase 2 -> observer -> verifier. There is no second route.
 - **The model can never add one.** There is no goal, action or entity for it, and the model's output only ever becomes
   `Intent`s. The model also cannot propose a file action in M11: the four goals are absent from `PLANNER_GOAL_SPECS`,
   and `ArcEngine` rejects any proposal that contains one. Only words the user typed, read by a fixed grammar, can plan one.
+  **M45:** a plan for a whole goal is the one exception ([PLANNER_DESIGN.md](PLANNER_DESIGN.md#14-whole-goals-m45)).
   The M10.1 phrase rules never produce or change a file step.
 - First start offers Documents, Downloads and Desktop together, once. **[D]** asked on 2026-12-24; this is the
   recommended option.
@@ -75,7 +76,7 @@ Out of scope: code already running as the user, or in ARC's Python process. It c
 | Traversal, UNC, device path, data stream, reserved name | Section 3 step 1 |
 | Junction or symlink that leaves the approved folder | Every part is checked, then containment is checked again on the real path |
 | Case tricks and short names | Compared after canonicalization |
-| Model or file text adds a folder or a file action | No such capability exists for the model; proposals with file goals are rejected |
+| Model or file text adds a folder or a file action | No such capability exists for the model; proposals with file goals are rejected. In a whole goal (M45) it can only pick create, copy or move into an approved folder, and the user must approve |
 | ARC changes its own code, settings or folder list | Protected places cannot be approved or touched |
 | Overwrite, including a file that appears at the last moment | The operating system refuses atomically (`MoveFileExW` without replace, `mkdir`, exclusive create). ARC's own check only gives a better message |
 | Item swapped between the prompt and the action | Device, file id, size and time of the source, and device and id of the destination folder, are bound in Phase 1 and compared after the answer and again just before the call |

@@ -95,7 +95,7 @@ def split_path(ref: Any) -> Tuple[str, List[str]]:
     return base, names
 
 
-def _redirects(st: os.stat_result) -> bool:
+def is_redirect(st: os.stat_result) -> bool:
     """True for anything that leads elsewhere: symlinks, junctions, and every reparse point except cloud files."""
     if stat.S_ISLNK(st.st_mode):
         return True
@@ -111,7 +111,7 @@ def identity(path: str) -> Identity:
         st = os.lstat(path)
     except OSError as exc:
         raise FileAccessError(f"'{path}' could not be read ({exc.strerror or exc}).") from exc
-    if _redirects(st):
+    if is_redirect(st):
         raise FileAccessError(f"'{path}' is a link, and ARC does not follow links when it changes files.")
     if stat.S_ISDIR(st.st_mode):
         return ("folder", int(st.st_dev), int(st.st_ino))
@@ -387,7 +387,7 @@ class ApprovedFolders:
         for name in names:
             path = os.path.join(path, name)
             try:
-                if _redirects(os.lstat(path)):
+                if is_redirect(os.lstat(path)):
                     raise FileAccessError(f"'{path}' is a link, and ARC does not follow links when it changes files.")
             except (FileNotFoundError, NotADirectoryError):
                 return None

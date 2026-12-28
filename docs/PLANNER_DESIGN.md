@@ -68,7 +68,7 @@ on the provider side, but it is **not trusted**: the local parser re-validates e
   takes the user's typed query and ARC builds the URL. File goals (W7) take a user-typed reference that the resolver maps inside
   approved roots.
 - A new action enters the schema when it gets a `PLANNER_GOAL_SPECS` entry. The W7 (M11) file actions and
-  `WebSearch` have none on purpose: the model cannot propose a file change or send text to a search engine, and `_reconcile_target_integrity` rejects one from any reasoner
+  `WebSearch` have none on purpose (whole goals, section 14, are separate): the model cannot propose a file change or send text to a search engine, and `_reconcile_target_integrity` rejects one from any reasoner
   ([FILE_ACTIONS_DESIGN.md](FILE_ACTIONS_DESIGN.md), [BROWSER_ACTIONS_DESIGN.md](BROWSER_ACTIONS_DESIGN.md)).
 
 ## 5. Reject rules (all before Phase 1, zero side effects)
@@ -268,6 +268,35 @@ so all steps are planned, shown and approved together, and each may act only on 
 **Popup windows.** Windows draws menus and tooltips of modern apps as windows titled "PopupHost", and a tooltip can stay
 "visible" after it is gone. A window with exactly that title and one of two system classes is never a target. A program
 that imitates both can only make its own window impossible to name.
+
+## 14. Whole goals (M45)
+
+**Owner decision, 2026-12-28:** a goal such as "set me up to work on my resume" may become a full plan, and for that the
+AI may also suggest searches and file changes. The user approves each plan.
+
+`goal_planner.py` handles lines that start with `goal:`, and lines such as "help me ...", "set me up ..." or "plan my ..."
+if the fixed rules don't know them. Everything else keeps the rules above: a normal request still can't get a search or a
+file change from the model.
+
+1. The model answers with 1 to 6 steps from a closed list, each with exactly its own text fields. One unexpected key, step,
+   type or character refuses the whole answer. No step closes, deletes, renames, runs a program with arguments or changes
+   a setting.
+2. ARC writes one command from fixed sentences. Its own parser must read each sentence back as exactly that step with
+   exactly those values, and the joined command as exactly those steps. Otherwise there is no plan.
+3. The command takes the normal path: every step is checked first, the user sees the real programs, paths, addresses and
+   search texts, and must say yes, even for one app.
+
+- **Files.** The model gives words, never a path. ARC looks for them in the approved folders, skips links, and opens only
+  the file types it always allowed. If several files fit, the user picks one by number.
+- **Websites** are main pages only, so that no address can carry text out.
+- **Windows.** Only the window of an app that the same plan opens. ARC puts that step right after the app.
+- **What is sent:** the goal, the names of approved folders, which of the goal's words are in the names of one to nine
+  files, and why the first answer could not be used. No path, file name, window title or history. There is one second try, and no more.
+
+Limits: the plan can be useless or odd, and the user's reading of it is what catches that. A search can repeat private
+words from the goal, or anything else the model made up. The user sees the text before it is sent. "No file with ..." tells
+the model in the second try that a word is in no file name, and a model could use that to learn a little about file names.
+`python eval/run_goal_eval.py --model <name>` tries it with a local model.
 
 ## Owner decisions
 

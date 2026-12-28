@@ -690,7 +690,8 @@ class ActionRegistry:
 
         if goal == "OPEN_APP":
             app_name = entities.get("target_app") or entities.get("target") or ""
-            return [AppLaunchAction(app_name=app_name, app_resolver=app_res, executor=exec_dep, app_closer=app_cls)]
+            return [AppLaunchAction(app_name=app_name, app_resolver=app_res, executor=exec_dep, app_closer=app_cls,
+                                    folder=entities.get("folder"), file_resolver=file_res)]
 
         elif goal == "OPEN_FILE":
             path_ref = entities.get("path_ref") or entities.get("target") or ""

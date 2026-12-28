@@ -16,6 +16,11 @@ from actions import (
     is_tab_reference_text,
 )
 
+_OPEN_IN_EDITOR = re.compile(
+    r'open\s+(?:(?:the|my)\s+)?(?:folder\s+)?(?:"(?P<quoted>[^"]+)"|(?P<plain>[^"]+?))\s+(?:folder\s+)?in\s+'
+    r'(?P<app>vs\s?code|visual\s+studio\s+code)', re.IGNORECASE)
+_OPEN_QUOTED_PATH = re.compile(r'open\s+"((?:[a-z]:[\\/]|/)[^"]+)"', re.IGNORECASE)
+
 
 class IntentParser:
     """Parse user commands and extract structured Intent objects"""
@@ -201,6 +206,20 @@ class IntentParser:
             return Intent(goal=self.INTENT_UNKNOWN, raw_command=raw_cmd)
 
         normalized = s.rstrip(".,;!? \t").lower()
+
+        # "open C:\\projects\\arc in vs code" (M46)
+        in_editor = _OPEN_IN_EDITOR.fullmatch(s.rstrip(".! \t"))
+        if in_editor:
+            return Intent(goal=self.INTENT_OPEN_APP,
+                          entities={"target_app": in_editor["app"].lower(), "folder": in_editor["quoted"] or in_editor["plain"]},
+                          required_actions=["app_open"], raw_command=raw_cmd)
+
+        # An exact path in quotes names one file or folder, whatever words are in it (M45)
+        quoted_path = _OPEN_QUOTED_PATH.fullmatch(s)
+        if quoted_path:
+            path = quoted_path.group(1)
+            return Intent(goal=self.INTENT_OPEN_FILE, entities={"target": path, "path_ref": path},
+                          constraints={"browser_target": False}, required_actions=["file_open"], raw_command=raw_cmd)
 
         # 1. Deterministic unsupported negation detection (Fail-closed)
         if self.negation_pattern.search(normalized):

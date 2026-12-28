@@ -9,7 +9,7 @@ import os
 import re
 import time
 import urllib.parse
-from typing import Optional, Tuple, List, Dict, Any
+from typing import Optional, Sequence, Tuple, List, Dict, Any
 
 from intent_parser import IntentParser
 from app_resolver import AppResolver
@@ -766,6 +766,18 @@ class ArcEngine:
     @staticmethod
     def _with_z(command: str) -> str:
         return re.sub(r"(^\s*|\bthen\s+)(maxim|minim)ise\b", r"\1\2ize", command, flags=re.IGNORECASE)
+
+    def reads_as(self, command: str) -> Optional[Intent]:
+        """What the fixed rules read in ``command`` if it is exactly one step, else None. Nothing runs and no model is asked."""
+        if (ChainParser.is_chained_command(command) or self._normalize_phrasing(command) != command
+                or self._is_malformed_command(command)[0]):
+            return None
+        return self.intent_parser.parse(command)
+
+    def knows(self, line: str) -> bool:
+        """True if the fixed rules know every step of ``line``, so that no model is needed. Nothing runs."""
+        steps = ChainParser.parse_chain(self._normalize_phrasing(line))
+        return bool(steps) and all(self._is_direct_command(self.intent_parser.parse(step)) for step in steps)
 
     def _phrases(self) -> PhraseNormalizer:
         """Resolvers are read here, not stored, because callers may replace them."""
@@ -1948,6 +1960,29 @@ class ArcEngine:
             return WindowFocusAction(name, self.window_resolver).is_target_open()
         except Exception:
             return True
+
+    def wait_for_windows(self, apps: Sequence[str], seconds: float = 20.0) -> List[str]:
+        """
+        Looks until every app in ``apps`` has a window, and returns those that still have none. Read-only: a command that
+        follows finds its windows itself and asks as usual.
+        """
+        missing = list(apps)
+        for look in range(int(seconds / self._APPS_INTERVAL)):
+            if look:
+                time.sleep(self._APPS_INTERVAL)
+            missing = [app for app in apps if not self._has_window(app)]
+            if not missing:
+                break
+        return missing
+
+    def _has_window(self, app: str) -> bool:
+        try:
+            wanted = WindowFocusAction(app, self.window_resolver)
+            return wanted.open_window() is not None or bool(wanted.fitting_windows())
+        except Exception:
+            return False
+
+    _APPS_INTERVAL = 0.5
 
     def _open_window_handles(self) -> Optional[frozenset]:
         try:
