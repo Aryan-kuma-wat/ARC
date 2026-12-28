@@ -5,6 +5,7 @@ Clean Terminal Interface - V1
 A command-driven desktop automation system.
 """
 
+import difflib
 import json
 import sys
 import time
@@ -96,6 +97,8 @@ Other commands:
 # Whole lines only, so that a greeting in front of a request never hides the request.
 GREETINGS = ("hello", "hi", "hey", "hello there", "hi there", "good morning", "good afternoon", "good evening")
 THANKS = ("thanks", "thank you", "thank you very much", "thanks a lot")
+UNDO = ("undo", "undo it", "undo that", "undo this")
+SESSION_WORDS = ("help", "version", "trace", "folders", "sites", "routines", "history", "windows", "continue", "exit", "quit")
 GREETING_REPLY = (
     "Hello. I'm ARC. I open and close apps, open websites, and work with your files on this computer.\n"
     "Try 'open calculator', or type 'help' for more examples."
@@ -103,11 +106,20 @@ GREETING_REPLY = (
 
 
 def small_talk(command):
-    """The reply to a line that is only a greeting or a thank you, or None. No model is asked, and nothing runs."""
+    """The reply to a line that is only a greeting, a thank you or "undo", or None. No model is asked, and nothing runs."""
     said = " ".join(command.lower().replace(",", " ").rstrip(" .!").split()).removesuffix(" arc")
     if said in GREETINGS:
         return GREETING_REPLY
+    if said in UNDO:
+        return "ARC can't undo a step. Nothing was changed."
     return "You're welcome." if said in THANKS else None
+
+
+def mistyped_word(line):
+    """A hint if the line is one word with a small typing mistake in one of ARC's own commands. It runs nothing."""
+    word = line.strip().lower()
+    close = [] if word in SESSION_WORDS else difflib.get_close_matches(word, SESSION_WORDS, n=1, cutoff=0.8)
+    return f"\nARC has a command '{close[0]}'. Type it to use it." if close else ""
 
 
 def _trace_ids(engine):
@@ -584,6 +596,8 @@ class Session:
         if reply is None:
             # Audit J3: run_command returns the traces even if the command raised, so 'trace' is never stale.
             reply, self.traces = self.run(command, can_continue=True)
+            if reply.startswith("I didn't understand"):
+                reply += mistyped_word(command)
         return reply
 
 
