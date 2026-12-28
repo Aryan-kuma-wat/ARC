@@ -37,7 +37,7 @@ from verifier import Verifier
 from window_resolver import STORE_CORE_CLASS, STORE_FRAME_CLASS, MockWindowResolver
 from windows_resolver import WindowsApiResolver
 
-HOST = 2464  # one ApplicationFrameHost.exe for every Store app
+HOST = 2465  # one ApplicationFrameHost.exe for every Store app. Windows PIDs are multiples of 4, so never the test's own
 CALC, SETTINGS, UNKNOWN, NOTEPAD = 10, 20, 30, 40
 
 
