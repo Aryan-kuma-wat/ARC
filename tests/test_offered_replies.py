@@ -171,6 +171,16 @@ class TestChooseAWindow(SessionCase):
         self.assert_nothing("maximize notepad", "Ambiguous target")
         self.assert_nothing("1")
 
+    def test_hidden_windows_are_never_a_choice(self):
+        """WhatsApp has eight hidden helper windows before its own one appears (seen on windows-latest)."""
+        for hwnd in (SECOND + 1, SECOND + 2):
+            self.show("notepad", hwnd, title="Default IME", is_visible=False)
+        self.assertNotIn("Default IME", self.assert_nothing("maximize notepad", "2 windows fit"))
+        for hwnd in (OLD, SECOND):
+            self.desktop.remove_window(hwnd)
+        self.assertNotIn("Default IME", self.assert_nothing("maximize notepad", "'notepad' has no window on the screen."))
+        self.assert_nothing("1")
+
     def test_a_refusal_for_another_reason_offers_nothing(self):
         for command in ("do not maximize notepad", "maximize notepad then blah blah", "maximize notepad then close tab"):
             with self.subTest(command=command):

@@ -130,7 +130,11 @@ _ALLOWED_UWP_PACKAGE_PREFIXES: Dict[str, frozenset] = {
     "mspaint.exe": frozenset({"microsoft.paint_8wekyb3d8bbwe!"}),
     "notepad.exe": frozenset({"microsoft.windowsnotepad_8wekyb3d8bbwe!"}),
     "snippingtool.exe": frozenset({"microsoft.screensketch_8wekyb3d8bbwe!"}),
-    "teams.exe": frozenset({"msteams_8wekyb3d8bbwe!"}),
+    "ms-teams.exe": frozenset({"msteams_8wekyb3d8bbwe!"}),
+    "whatsapp.root.exe": frozenset({"5319275a.whatsappdesktop_cv1g1gvanyjgm!"}),
+    "windowscamera.exe": frozenset({"microsoft.windowscamera_8wekyb3d8bbwe!"}),
+    # Launch only: the new Outlook is olk.exe, so "outlook" in a window command still means the classic one.
+    "outlook.exe": frozenset({"microsoft.outlookforwindows_8wekyb3d8bbwe!"}),
     "spotify.exe": frozenset({"spotifyab.spotifymusic_zpdnekdrzrea0!"}),
 }
 
@@ -1921,6 +1925,14 @@ class BaseWindowAction(Action, ABC):
 
         if not matches:
             return False, f"Window not found matching target '{target_clean}'.", None, "WINDOW_NOT_FOUND", []
+        if len(matches) > 1 and not visible:
+            return (
+                False,
+                f"'{target_clean}' has no window on the screen. If it is still starting, wait a moment and try again.",
+                None,
+                "NO_VISIBLE_WINDOW",
+                [],
+            )
         if len(matches) > 1:
             hwnds = [m.hwnd for m in matches]
             cand_desc = ", ".join(f"{m.title!r} (HWND {m.hwnd})" for m in matches)

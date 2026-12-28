@@ -42,6 +42,8 @@ Many assistants report success as soon as a command is sent. ARC is built around
 
 ARC can also focus, minimize, maximize, restore, move, resize and close windows, and put a window on half of the screen or two side by side. If several windows fit, ARC lists them and you choose one by its number. This is off until you type `windows on`, and ARC still asks before every step. `windows off` turns it off again.
 
+Window commands know common apps by name, such as Notepad, Calculator, the usual browsers, Word, WhatsApp and Teams. They don't yet find the new Outlook, or the older Calculator that Windows Server has. ARC then refuses and changes nothing.
+
 ## How it works
 
 ```mermaid

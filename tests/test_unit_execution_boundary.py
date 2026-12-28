@@ -1021,6 +1021,23 @@ class TestResolverAuthenticityImageBinding(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertIsNotNone(actions_mod._known_app_target_binding_error("notepad", bad))
 
+    def test_store_apps_with_a_known_program_are_pinned_to_their_publisher(self):
+        # Program names and package ids were read from the real apps on windows-latest (M43).
+        import actions as actions_mod
+        for name, package in (
+            ("whatsapp", "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"),
+            ("teams", "MSTeams_8wekyb3d8bbwe!MSTeams"),
+            ("microsoft teams", "MSTeams_8wekyb3d8bbwe!MSTeams"),
+            ("camera", "Microsoft.WindowsCamera_8wekyb3d8bbwe!App"),
+            ("outlook", "Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows"),
+        ):
+            with self.subTest(name=name):
+                family, _, app = package.partition("!")
+                evil = f"{family.rpartition('_')[0]}_evilpublisher!{app}"
+                self.assertIsNone(actions_mod._known_app_target_binding_error(name, "uwp:" + package))
+                self.assertIsNotNone(actions_mod._known_app_target_binding_error(name, "uwp:" + evil))
+                self.assertIsNotNone(actions_mod._known_app_target_binding_error(name, "C:/trusted/more.com"))
+
     def test_chain_with_com_substitution_has_zero_side_effects(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             real_tmp = os.path.realpath(tmpdir)
