@@ -327,7 +327,8 @@ def _discard_typeahead() -> None:
 
 class ConsoleApprover(PlanApprover):
     """
-    Shows the plan in the terminal and waits for y or yes. Enter, anything else, Ctrl+C or EOF denies.
+    Shows the plan in the terminal and waits for y or yes. Enter, n, Ctrl+C or EOF denies. After anything else, such as
+    a mistyped "gy", it asks again, twice at most, and then denies.
     With ``open_without_asking``, an exact open is announced instead of asked.
     """
 
@@ -346,13 +347,18 @@ class ConsoleApprover(PlanApprover):
             print(opens)
             return ApprovalDecision.APPROVED
         print("\n" + shown)
-        try:
-            self._discard_typeahead()
-            answer = self._input("Run this plan? [y/N] ")
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return ApprovalDecision.DENIED
-        return ApprovalDecision.APPROVED if answer.strip().lower() in ("y", "yes") else ApprovalDecision.DENIED
+        for question in ("Run this plan? [y/N] ", *["Type y for yes or n for no: "] * 2):
+            try:
+                self._discard_typeahead()
+                answer = self._input(question).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return ApprovalDecision.DENIED
+            if answer in ("y", "yes"):
+                return ApprovalDecision.APPROVED
+            if answer in ("", "n", "no"):
+                return ApprovalDecision.DENIED
+        return ApprovalDecision.DENIED
 
 
 # ---- whole-chain approval ------------------------------------------------------------------------------
@@ -363,12 +369,14 @@ class ApprovedStep:
     """
     What the user approved for one chain step.
       - ``snapshots``: the exact validated actions (a step planned before the chain started).
-      - ``capability`` + ``params``: a window action on the window an earlier step opened or used.
+      - ``capability`` + ``params``: a window action on the window an earlier step opened or used, or with ``hwnd`` on that
+        one window, which was shown.
       - neither: nothing yet. The step asks again once its target is known.
     """
     snapshots: Optional[Tuple[Any, ...]] = None
     capability: Optional[str] = None
     params: Dict[str, Any] = field(default_factory=dict)
+    hwnd: Optional[int] = None
 
 
 class ChainApproval:
@@ -403,6 +411,7 @@ class ChainApproval:
             return False, f"Step {step} is no longer the action you approved, so it was not run."
         if {k: v for k, v in action.parameters.items() if k != "target"} != approved.params:
             return False, f"Step {step} has a different position or size than you approved, so it was not run."
-        if bound.hwnd not in (identity.get("hwnds") or []) and bound.pid not in (identity.get("pids") or []):
+        wanted = bound.hwnd in (identity.get("hwnds") or []) or bound.pid in (identity.get("pids") or [])
+        if not wanted or approved.hwnd not in (None, bound.hwnd):
             return False, f"Step {step} would act on a different window than you approved, so it was not run."
         return True, ""

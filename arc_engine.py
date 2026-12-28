@@ -45,7 +45,8 @@ from reasoning_transport import (
 from permission import PlanApprover, typed_open
 from phrase_normalizer import PhraseNormalizer
 from plan_validator import PlanValidator
-from window_resolver import IWindowResolver, WindowResolverError, is_starting_store_app
+from window_resolver import IWindowResolver, WindowResolverError, is_app_popup, is_starting_store_app
+from offered_replies import MOST_WINDOWS, Offer, Reply, window_offer, yes_offer
 from actions import (
     is_positional_or_relational_window_target,
     is_raw_numeric_window_target,
@@ -230,6 +231,10 @@ class ArcEngine:
 
         # The line the user typed, before any rewriting, while process_command runs it
         self._typed_line: Optional[str] = None
+
+        # M39: what the next line may answer, and the reply that is being run
+        self._offer: Optional[Offer] = None
+        self._reply: Optional[Reply] = None
 
         # Request-scoped temporary handoff for reasoning proposals and preflight failures
         self._request_proposals: Optional[Dict[int, ReasoningProposal]] = None
@@ -629,9 +634,13 @@ class ArcEngine:
         before = self._engine_trace_ids() if depth == 0 else None
         self._trace_wrap_depth = depth + 1
         self._typed_line = command if depth == 0 else None
+        self._offer = None
         try:
             result = self._process_command_impl(command)
-            message = result.message + (self._did_you_mean(command, result) if depth == 0 else "")
+            message = result.message
+            if depth == 0:
+                message += self._did_you_mean(command, result)
+                self._offer = self._offer or self._which_window(command, result)
         finally:
             self._trace_wrap_depth = depth
             self._typed_line = None
@@ -645,10 +654,12 @@ class ArcEngine:
         before = self._engine_trace_ids() if depth == 0 else None
         self._trace_wrap_depth = depth + 1
         self._typed_line = command if depth == 0 else None
+        self._offer = None
         try:
             result = self._process_command_impl(command)
             if depth == 0 and isinstance(result, ExecutionResult):
                 result.message += self._did_you_mean(command, result)
+                self._offer = self._offer or self._which_window(command, result)
         finally:
             self._trace_wrap_depth = depth
             self._typed_line = None
@@ -659,6 +670,93 @@ class ArcEngine:
             if trace_id is not None and result.trace_id is None:
                 result.trace_id = trace_id
         return result
+
+    # ---- M39: replies to ARC's own questions (offered_replies.py) ----------------------------------------
+
+    def take_offer(self) -> Optional[Offer]:
+        """What the next line may answer. It can be taken once."""
+        offer, self._offer = self._offer, None
+        return offer
+
+    def process_reply(self, reply: Reply) -> str:
+        """Run the command that the user picked. It gets every check that a typed one gets."""
+        self.pending_selection = None  # a number now answers the newer question
+        self._reply = reply
+        try:
+            return self.process_command(reply.command)
+        finally:
+            self._reply = None
+
+    def _chosen_window(self, intent: Intent) -> Optional[LastUsedWindow]:
+        """The window that the user chose for the app in this step. Never for a close, which means every window."""
+        if self._reply is None or getattr(intent, "goal", None) not in self._ABOUT_IT:
+            return None
+        return self._reply.windows.get(str((intent.entities or {}).get("target")).lower())
+
+    def _resolve_intent(self, intent: Intent, window: Optional[LastUsedWindow] = None):
+        """The intent with its real target: ``window`` or the one the user chose, if any, else what the context says."""
+        window = window or self._chosen_window(intent)
+        if window is not None:
+            return self.context_resolver.bind_window(intent, window, self.window_resolver)
+        return self.context_resolver.resolve(
+            intent, self.context_store.get_context(), window_resolver=self.window_resolver)
+
+    def _window_known_before(self, steps: List[Intent]) -> Optional[LastUsedWindow]:
+        """
+        The window of the last of ``steps``, if it is certain before the chain starts: one the user chose, or, while every
+        step so far says "it" and ARC's own window is in front, the one that ARC's last command used. Such a step is
+        planned and shown now, so that "maximize it then minimize it" asks once. Never for a close.
+        """
+        chosen = self._chosen_window(steps[-1])
+        if chosen is not None:
+            return chosen
+        if any(step.goal not in self._ABOUT_IT or (step.entities or {}).get("target") not in ("it", "that") for step in steps):
+            return None
+        last = self.context_store.get_context().last_used_window
+        try:
+            front = self.window_resolver.get_foreground_window()
+            if last is None or last.hwnd is None or self.window_resolver.is_own_window(front) is not True:
+                return None
+            _intent, found = self._resolve_intent(steps[-1], last)
+        except Exception:  # the step then asks for itself, with its own checks
+            return None
+        return last if found.status is ResolutionStatus.RESOLVED else None
+
+    def _if_in_front(self, window: Optional[LastUsedWindow]) -> Optional[LastUsedWindow]:
+        """For a later "close it", which still needs the window that the earlier step used to be in front."""
+        try:
+            front = self.window_resolver.get_foreground_window() if window is not None else None
+        except (WindowResolverError, OSError, RuntimeError):  # the step then looks for itself and refuses
+            return None
+        return window if front is not None and front.hwnd == window.hwnd else None
+
+    def _which_window(self, command: str, result: ExecutionResult) -> Optional[Offer]:
+        """
+        The windows to choose from, if the command was refused only because several fit the app in one of its steps.
+        Never for a step that closes something.
+        """
+        if (result.status != ExecutionStatus.FAILED or result.action_results or not isinstance(command, str)
+                or "Ambiguous target: " not in result.message):
+            return None
+        try:
+            for step in ChainParser.parse_chain(self._normalize_phrasing(command)):
+                intent = self.intent_parser.parse(step)
+                app = (intent.entities or {}).get("target") or (intent.entities or {}).get("target_app")
+                if not isinstance(app, str) or self._chosen_window(intent) is not None:
+                    continue
+                windows = WindowFocusAction(
+                    app, self.window_resolver, match_mode=getattr(intent, "match_mode", "process")).fitting_windows()
+                if not windows:
+                    continue
+                if intent.goal not in self._ABOUT_IT or len(windows) > MOST_WINDOWS:
+                    return None
+                chosen = self._reply.windows if self._reply else {}
+                return window_offer(app, windows, [
+                    Reply(command, {**chosen, app.lower(): LastUsedWindow(
+                        app=app, hwnd=w.hwnd, pid=w.pid, process_name=w.process_name)}) for w in windows])
+        except Exception:  # only the offer is lost, and the refusal still reaches the user
+            pass
+        return None
 
     def _normalize_phrasing(self, command: str) -> str:
         """M10.1: rewrite known everyday phrasings into commands ARC already accepts; anything else is returned
@@ -675,11 +773,34 @@ class ArcEngine:
             self.app_resolver, self.file_resolver, self.web_resolver,
             is_negated=self._is_negated_command,
             is_malformed=lambda text: self._is_malformed_command(text)[0],
-            work_area=lambda: self.window_resolver.get_work_area() if self.window_resolver is not None else None,
+            work_area=self._work_area_for,
         )
 
+    def _work_area_for(self, target: str) -> Optional[Tuple[int, int, int, int]]:
+        """
+        The usable part of the screen that the window ``target`` is on, or of the main screen if that window is not
+        there yet or not certain. It only decides the numbers of a move: which window moves is resolved later.
+        """
+        resolver = self.window_resolver
+        if resolver is None:
+            return None
+        hwnd = None
+        chosen = self._reply.windows.get(target.lower()) if self._reply else None
+        if chosen is not None:
+            hwnd = chosen.hwnd
+        elif target != "it":
+            hwnd = WindowFocusAction(target, resolver).open_window()
+        else:
+            front = resolver.get_foreground_window()
+            last = self.context_store.get_context().last_used_window
+            if front is not None and resolver.is_own_window(front) is not True:
+                hwnd = front.hwnd
+            elif last is not None:
+                hwnd = last.hwnd or (WindowFocusAction(last.app, resolver).open_window() if last.app else None)
+        return (resolver.get_work_area(hwnd) if hwnd else None) or resolver.get_work_area()
+
     def _did_you_mean(self, command: str, result: ExecutionResult) -> str:
-        """An extra line for a command that was not understood, so that nothing ran. The suggestion is never run."""
+        """An extra line for a command that was not understood, so that nothing ran. It runs only if the user says yes."""
         if (result.status != ExecutionStatus.FAILED or result.action_results or not isinstance(command, str)
                 or result.failure_category not in self._NOT_UNDERSTOOD):
             return ""
@@ -687,7 +808,10 @@ class ArcEngine:
             meant = self._phrases().suggest(self._with_z(command))
         except Exception:  # only a hint is lost
             return ""
-        return f"\nDid you mean '{meant}'?" if meant else ""
+        if not meant:
+            return ""
+        self._offer = yes_offer(meant)
+        return f"\nDid you mean '{meant}'?"
 
     _NOT_UNDERSTOOD = (None, FailureCategory.ACTION_VALIDATION_FAILED, FailureCategory.REASONING_FAILED,
                        FailureCategory.UNKNOWN)
@@ -814,6 +938,10 @@ class ArcEngine:
             is_goals_valid, goal_err = self._validate_intents_supported([intent])
             if not is_goals_valid:
                 return False, goal_err
+            if self._chosen_window(intent) is not None:
+                intent, found = self._resolve_intent(intent)
+                if found.status is not ResolutionStatus.RESOLVED:
+                    return False, found.clarification_message or "Context resolution required."
             plan = self.planner.create_plan([intent])
             is_valid, val_msg, val_status, val_cat = self.plan_validator.validate_plan(plan)
             if not is_valid:
@@ -861,11 +989,7 @@ class ArcEngine:
             # Deterministic entity resolution on proposed intents during preflight
             resolved_intents = []
             for i_obj in proposal.proposed_intents:
-                r_intent, res_result = self.context_resolver.resolve(
-                    i_obj,
-                    self.context_store.get_context(),
-                    window_resolver=self.window_resolver,
-                )
+                r_intent, res_result = self._resolve_intent(i_obj)
                 if res_result.status in [ResolutionStatus.AMBIGUOUS, ResolutionStatus.UNAVAILABLE]:
                     msg = res_result.clarification_message or "Context resolution required."
                     fail_res = StepExecutionResult(
@@ -929,14 +1053,15 @@ class ArcEngine:
         return False, message
 
     def _execute_single_action_structured(self, command: str, step_index: int = 1,
-                                          expected_identity: Optional[Dict[str, Any]] = None
-                                          ) -> StepExecutionResult:
+                                          expected_identity: Optional[Dict[str, Any]] = None,
+                                          window: Optional[LastUsedWindow] = None) -> StepExecutionResult:
         """
         Execute a single action returning structured StepExecutionResult.
 
         ``expected_identity`` (M8.2, chains only): {"pids", "hwnds"} of what the step this contextual step
         refers to launched or acted on. When given, the resolved target must be a foreground-bound window
-        with one of those HWNDs or PIDs, or the step is rejected before planning.
+        with one of those HWNDs or PIDs, or the step is rejected before planning. ``window`` is that window, if it was
+        certain before the chain started.
         """
         intent = self.intent_parser.parse(command)
         goal = intent.goal
@@ -1029,11 +1154,7 @@ class ArcEngine:
         resolved_intents = []
         for i_obj in intents_to_plan:
             try:
-                r_intent, res_result = self.context_resolver.resolve(
-                    i_obj,
-                    self.context_store.get_context(),
-                    window_resolver=self.window_resolver,
-                )
+                r_intent, res_result = self._resolve_intent(i_obj, window)
             except (WindowResolverError, OSError, RuntimeError) as exc:
                 diag = f"{type(exc).__name__}: {exc}"
                 return StepExecutionResult(
@@ -1323,6 +1444,8 @@ class ArcEngine:
 
             # Phase 2: Pre-Execution Preparation (all steps validated, resolved, planned preflight)
             prepared_steps = []
+            step_intents: List[Intent] = []
+            known_windows: Dict[int, LastUsedWindow] = {}  # M39: steps whose window is certain already
             for i, action_cmd in enumerate(actions, 1):
                 act_intent = self.intent_parser.parse(action_cmd)
                 goal = act_intent.goal if act_intent else None
@@ -1361,7 +1484,11 @@ class ArcEngine:
                     )
                 is_contextual = bool(target_entity and self.context_resolver._is_contextual_reference(target_entity))
 
-                if is_contextual and self._is_direct_command(act_intent):
+                step_intents.append(act_intent)
+                window = self._window_known_before(step_intents)
+                if window is not None:
+                    known_windows[i] = window
+                elif is_contextual and self._is_direct_command(act_intent):
                     # Contextual reference in chain: deferred planning to Phase 3 after predecessor updates context
                     prepared_steps.append((action_cmd, None, [act_intent]))
                     continue
@@ -1404,11 +1531,7 @@ class ArcEngine:
                 resolved_intents = []
                 for i_obj in intents_to_plan:
                     try:
-                        r_intent, res_result = self.context_resolver.resolve(
-                            i_obj,
-                            self.context_store.get_context(),
-                            window_resolver=self.window_resolver,
-                        )
+                        r_intent, res_result = self._resolve_intent(i_obj, window)
                     except Exception as exc:
                         diag = f"{type(exc).__name__}: {exc}"
                         results = [(action_cmd, f"Window resolution failed due to resolver error ({diag}).")]
@@ -1504,11 +1627,22 @@ class ArcEngine:
 
             # Phase 2d (M10): the user approves the whole chain once, before its first step.
             approval, (_ok, perm_status, perm_category, perm_msg) = self.execution_engine.request_chain_approval(
-                prepared_steps, bindings
+                prepared_steps, bindings, {number: window.hwnd for number, window in known_windows.items()}
             )
             if approval is None:
                 return ExecutionResult(status=perm_status, message=perm_msg, failure_category=perm_category,
                                        error=perm_msg)
+
+            for i, window in known_windows.items():  # looked up again now, and once more by each step
+                _intent, found = self._resolve_intent(prepared_steps[i - 1][2][0], window)
+                if found.status is not ResolutionStatus.RESOLVED:
+                    results = [(prepared_steps[i - 1][0], found.clarification_message or "Its window changed.")]
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILED,
+                        message=self._format_partial_failure(results, total_actions, failed_step_index=i)
+                        + "\nNothing was run: the chain was rejected before its first step.",
+                        failure_category=FailureCategory.ACTION_VALIDATION_FAILED,
+                    )
 
             # Phase 3: Sequential Execution (reached ONLY when 100% of steps are prepared and approved)
             self._chain_context = ExecutionContext()
@@ -1550,8 +1684,8 @@ class ArcEngine:
                 step_before = self._engine_trace_ids()
 
                 # If plan was deferred because it was contextual (e.g. "close it")
-                if pre_plan is None:
-                    if partial_seen:
+                if pre_plan is None or i in known_windows:
+                    if partial_seen and i not in known_windows:
                         held_msg = ("Not run: this step depends on an earlier step that could only be partly "
                                     "verified.")
                         executed_results.append((action_cmd, held_msg))
@@ -1562,7 +1696,10 @@ class ArcEngine:
                     goal_of_step = getattr(pre_intents[0], "goal", None) if pre_intents else None
                     context = self.context_store.get_context()
                     used_before = context.last_used_window
-                    if i in bindings:
+                    window = known_windows.get(i) or self._if_in_front(known_windows.get(bindings.get(i)))
+                    if window is not None:
+                        expected_identity = {"pids": [], "hwnds": [window.hwnd]}
+                    elif i in bindings:
                         antecedent = bindings[i]
                         expected_identity = self._wait_for_opened_window(
                             launch_identity.get(antecedent), closes=goal_of_step not in self._WINDOW_ACTION_FAMILY)
@@ -1584,7 +1721,8 @@ class ArcEngine:
                     try:
                         with self.execution_engine.approval_scope(approval, i, expected_identity):
                             step_res = self._execute_single_action_structured(action_cmd, step_index=i,
-                                                                              expected_identity=expected_identity)
+                                                                              expected_identity=expected_identity,
+                                                                              window=window)
                     finally:
                         if not getattr(getattr(step_res, "execution_result", None), "action_results", None):
                             # The step did not run, so a window noted only for it is not what a later "it" means.
@@ -1848,7 +1986,7 @@ class ArcEngine:
                 behind_arc = front is not None and self.window_resolver.is_own_window(front) is True
                 if pids and look_number >= self._OLD_WINDOW_CHECKS:
                     its = [w.hwnd for w in self.window_resolver.enumerate_windows()
-                           if w.pid in pids and w.is_visible and w.title.strip()]
+                           if w.pid in pids and w.is_visible and w.title.strip() and not is_app_popup(w)]
                     if its:  # open behind another window; the step's own checks decide
                         return {"pids": [], "hwnds": its} if behind_arc and len(its) == 1 else identity
                 if front is not None and app_id and not pids and before is not None:
@@ -2073,7 +2211,8 @@ class ArcEngine:
         for _ in range(self._OPENED_WINDOW_CHECKS):
             found = []
             for w in self.window_resolver.enumerate_windows():
-                if w.hwnd in before or not w.is_visible or not w.title.strip() or not w.process_name:
+                if w.hwnd in before or not w.is_visible or not w.title.strip() or not w.process_name \
+                        or is_app_popup(w):
                     continue
                 if app_id:
                     if (self.window_resolver.get_store_app_id(w) or "").lower() == app_id:

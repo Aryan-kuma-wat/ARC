@@ -584,9 +584,38 @@ class TestWindows(WorkflowCase):
         self.assertIsNone(states[4], "maximize it then close it")
         self.assertEqual(window_states()[mine.hwnd], at_start, "the Notepad that ARC did not open")
 
+    def test_the_user_chooses_one_of_two_windows_by_its_number(self):
+        both = {self.start_notepad().hwnd, self.start_notepad().hwnd}
+        after = self.type_in_arcs_window("maximise notepad", "2", "opne notepad", "n", "minimze it", "y")
+        shown = [[step[hwnd][1:3] for hwnd in both] for step in after]
+        self.assertEqual(shown[0], [[False, False]] * 2)
+        for states, one in zip(shown[1:], [[False, True]] * 4 + [[True, False]], strict=True):
+            self.assertEqual(sorted(states), sorted([[False, False], one]))
+        self.assertEqual({hwnd for hwnd, state in after[-1].items() if "Notepad" in state[0]}, both)
+
     def test_half_of_the_screen_when_typed_in_arcs_own_window(self):
+        self.check_half_of_the_screen()
+
+    def test_half_of_a_screen_with_125_percent_scaling(self):
+        """Windows then gives ARC scaled numbers for the screen and the windows."""
+        def scale(step):  # SPI_SETLOGICALDPIOVERRIDE, not documented: steps from the recommended scaling
+            ctypes.windll.user32.SystemParametersInfoW(0x9F, step, None, 1)
+            time.sleep(3)
+        width = self.usable_screen().right
+        self.addCleanup(scale, 0)
+        scale(1)
+        if self.usable_screen().right >= width:
+            self.skipTest("this computer does not scale its screen")
+        self.windows_before = window_states()  # Windows moved them
+        self.check_half_of_the_screen()
+
+    def usable_screen(self):
         area = ctypes.wintypes.RECT()
         ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0)
+        return area
+
+    def check_half_of_the_screen(self):
+        area = self.usable_screen()
         middle = area.left + (area.right - area.left) // 2
         after = self.type_in_arcs_window("open notepad", "maximize it", "put notepad on the right", "snap it left")
         states = [[state[1:] for state in step.values() if "Notepad" in state[0]] for step in after]

@@ -36,7 +36,9 @@ from models import (
     ExpectedWindowState, EphemeralForegroundIdentity, validate_foreground_identity_object,
     ExecutableIdentity, compute_executable_identity,
 )
-from window_resolver import IWindowResolver, WindowResolverError, is_starting_store_app, require_window_resolver
+from window_resolver import (
+    IWindowResolver, WindowResolverError, is_app_popup, is_starting_store_app, require_window_resolver,
+)
 
 _T_RES = TypeVar("_T_RES")
 from app_resolver import AppResolver
@@ -1843,6 +1845,19 @@ class BaseWindowAction(Action, ABC):
         """At least one window fits the target now, or that cannot be told."""
         return self._resolve_target(self._safe_target_value())[3] != "WINDOW_NOT_FOUND"
 
+    def open_window(self) -> Optional[int]:
+        """The handle of the one window that fits the target now, or None. Only for looking: every action checks again."""
+        found, _message, hwnd, _status, _candidates = self._resolve_target(self._safe_target_value())
+        return hwnd if found else None
+
+    def fitting_windows(self) -> List[WindowInfo]:
+        """The windows to choose from when several fit the target now, else nothing. Only for looking."""
+        _found, _message, _hwnd, status, candidates = self._resolve_target(self._safe_target_value())
+        if status != "AMBIGUOUS_TARGET":
+            return []
+        windows = [self.window_resolver.get_window_by_hwnd(hwnd) for hwnd in candidates]
+        return [] if None in windows else windows
+
     def _resolve_target(self, target: str) -> Tuple[bool, str, Optional[int], Optional[str], List[int]]:
         """
         Internal target resolution helper.
@@ -1882,6 +1897,8 @@ class BaseWindowAction(Action, ABC):
         matches: List[WindowInfo] = []
         mode = self._constructed_match_mode if getattr(self, "_match_mode", "process") == self._constructed_match_mode else "process"
         for win in windows_list:
+            if is_app_popup(win):
+                continue
             ok_proc, proc_val, proc_msg, _ = self._safe_resolver_call(
                 "get_process_name", lambda w=win: self.window_resolver.get_process_name(w)
             )

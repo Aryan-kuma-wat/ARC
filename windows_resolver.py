@@ -36,6 +36,7 @@ from window_resolver import (
 _DWMWA_CLOAKED = 14
 _GA_ROOTOWNER = 3
 _SPI_GETWORKAREA = 0x30
+_MONITOR_DEFAULTTONULL = 0
 _VT_LPWSTR = 31
 
 
@@ -55,6 +56,11 @@ class _PROPVARIANT(ctypes.Structure):
 _IID_IPROPERTYSTORE = _GUID(0x886D8EEB, 0x8CF2, 0x4446, (ctypes.c_ubyte * 8)(0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99))
 _PKEY_APPUSERMODEL_ID = _PROPERTYKEY(
     _GUID(0x9F4C2855, 0x9F79, 0x4B39, (ctypes.c_ubyte * 8)(0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3)), 5)
+
+
+class _MonitorInfo(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
 
 
 class WindowsApiResolver(IWindowResolver):
@@ -187,14 +193,21 @@ class WindowsApiResolver(IWindowResolver):
         except Exception:
             return False
 
-    def get_work_area(self) -> Optional[Tuple[int, int, int, int]]:
-        """Read-only. The main screen only: a window on another screen is not placed there."""
+    def get_work_area(self, hwnd: Optional[int] = None) -> Optional[Tuple[int, int, int, int]]:
+        """
+        Read-only. A minimized window counts for the screen that it would come back to. Numbers are in the same units as
+        GetWindowRect and SetWindowPos, also on a scaled screen.
+        """
         try:
-            area = wintypes.RECT()
-            if not self._user32.SystemParametersInfoW(_SPI_GETWORKAREA, 0, ctypes.byref(area), 0):
-                return None
+            info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
+            if hwnd is None:
+                found = self._user32.SystemParametersInfoW(_SPI_GETWORKAREA, 0, ctypes.byref(info.rcWork), 0)
+            else:
+                monitor = self._user32.MonitorFromWindow(hwnd, _MONITOR_DEFAULTTONULL)
+                found = monitor and self._user32.GetMonitorInfoW(monitor, ctypes.byref(info))
+            area = info.rcWork
             width, height = area.right - area.left, area.bottom - area.top
-            return (area.left, area.top, width, height) if width > 0 and height > 0 else None
+            return (area.left, area.top, width, height) if found and width > 0 and height > 0 else None
         except Exception:
             return None
 
@@ -449,6 +462,14 @@ class WindowsApiResolver(IWindowResolver):
         try:
             self._user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
             self._user32.SystemParametersInfoW.restype = wintypes.BOOL
+        except (AttributeError, TypeError):
+            pass
+
+        try:
+            self._user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+            self._user32.MonitorFromWindow.restype = wintypes.HANDLE
+            self._user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MonitorInfo)]
+            self._user32.GetMonitorInfoW.restype = wintypes.BOOL
         except (AttributeError, TypeError):
             pass
 
