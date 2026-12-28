@@ -15,10 +15,11 @@ from executor import windows_program
 from file_access import FileAccessError, identity
 from models import ExpectedState, ExpectedWindowState, WindowDisplayState, WindowInfo
 from window_resolver import EXPLORER, STORE_FRAME_HOST, IWindowResolver, WindowResolverError, is_store_frame, shows_app
+from windows_resolver import running_processes
 
 
-# tasklist can take several seconds while an app is starting. Giving up early loses the evidence, and a step that
-# cannot be confirmed stops a chain.
+# For the second way to list programs, used when Windows does not give the list directly. tasklist can take several
+# seconds while an app is starting. Giving up early loses the evidence, and a step that cannot be confirmed stops a chain.
 TASKLIST_TIMEOUT_S = 10
 _Process = subprocess.Popen  # bound at import, so that a patched subprocess.Popen is not taken for a class
 
@@ -74,7 +75,10 @@ class Observer:
             proc_clean = process_name.lower().strip()
             if not proc_clean.endswith('.exe') and not 'shell:' in proc_clean:
                 proc_clean += '.exe'
-            
+
+            running = running_processes()
+            if running is not None:
+                return any(image == proc_clean for _pid, image in running)
             result = subprocess.run(
                 [windows_program('tasklist.exe'), '/FI', f'IMAGENAME eq {proc_clean}'],
                 capture_output=True,
@@ -151,7 +155,10 @@ class Observer:
             return None
 
     def _get_running_processes(self) -> Optional[List[Tuple[int, str]]]:
-        """Query running processes as [(pid, image_name_lower), ...] using tasklist CSV."""
+        """Query running processes as [(pid, image_name_lower), ...], from Windows directly or else with tasklist."""
+        running = running_processes()
+        if running is not None:
+            return running
         try:
             res = subprocess.run(
                 [windows_program("tasklist.exe"), "/FO", "CSV", "/NH"],

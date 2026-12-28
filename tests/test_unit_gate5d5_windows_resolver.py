@@ -9,6 +9,8 @@ READ-ONLY SECURITY BOUNDARY ENFORCED:
 - Controlled deterministic ctypes mocking & live Windows platform guards
 """
 
+import ctypes
+import os
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
@@ -30,7 +32,7 @@ from window_resolver import (
     MockWindowResolver,
     resolve_unique_window,
 )
-from windows_resolver import WindowsApiResolver
+from windows_resolver import WindowsApiResolver, running_processes
 from actions import (
     WindowFocusAction,
     WindowMinimizeAction,
@@ -416,6 +418,58 @@ class TestArcEngineDependencyInjection(unittest.TestCase):
         custom_res = MockWindowResolver()
         engine = ArcEngine(window_resolver=custom_res)
         self.assertIs(engine.window_resolver, custom_res)
+
+
+class TestRunningProcesses(unittest.TestCase):
+    """The list of running programs that decides whether a launch is confirmed. Half a list must never count."""
+
+    def read(self, programs, last_error=18, snapshot=5):
+        left = list(programs)
+
+        def step(_snapshot, entry):
+            if not left:
+                return 0
+            entry._obj.th32ProcessID, entry._obj.szExeFile = left.pop(0)
+            return 1
+        kernel32 = MagicMock()
+        kernel32.CreateToolhelp32Snapshot.return_value = snapshot
+        kernel32.Process32FirstW.side_effect = kernel32.Process32NextW.side_effect = step
+        with patch("ctypes.get_last_error", return_value=last_error, create=True):
+            return running_processes(kernel32), kernel32.CloseHandle.call_count
+
+    def test_every_program_is_read_in_lower_case(self):
+        self.assertEqual(self.read([(4, "System"), (70, "Notepad.exe")]), ([(4, "system"), (70, "notepad.exe")], 1))
+
+    def test_a_list_that_ended_early_or_is_empty_is_no_list(self):
+        self.assertEqual(self.read([(4, "System")], last_error=5), (None, 1))
+        self.assertEqual(self.read([]), (None, 1))
+        for bad in (0, None, ctypes.c_void_p(-1).value):
+            self.assertEqual(self.read([(4, "System")], snapshot=bad), (None, 0))
+
+    def test_the_observer_uses_it_and_starts_tasklist_only_without_it(self):
+        answer = MagicMock(returncode=0, stdout='"Chrome.exe","9","Console","1","1 K"\n')
+        with patch("observer.subprocess.run", return_value=answer) as run:
+            with patch("observer.running_processes", return_value=[(70, "notepad.exe")]):
+                self.assertEqual(Observer()._get_running_processes(), [(70, "notepad.exe")])
+                self.assertTrue(Observer()._check_process_running_once("Notepad"))
+                self.assertFalse(Observer()._check_process_running_once("pad.exe"))
+                run.assert_not_called()
+            with patch("observer.running_processes", return_value=None), \
+                    patch("observer.windows_program", side_effect=lambda name: name), \
+                    patch("observer.subprocess.CREATE_NO_WINDOW", 0, create=True):
+                self.assertEqual(Observer()._get_running_processes(), [(9, "chrome.exe")])
+                self.assertTrue(Observer()._check_process_running_once("chrome.exe"))
+                self.assertEqual(run.call_count, 2)
+
+    @unittest.skipUnless(os.name == "nt", "needs Windows")
+    def test_the_real_list_has_this_program_and_agrees_with_tasklist(self):
+        listed = dict(running_processes())
+        self.assertEqual(listed[os.getpid()], os.path.basename(sys.executable).lower())
+        with patch("observer.running_processes", return_value=None):
+            slow = dict(Observer()._get_running_processes())
+        both = listed.keys() & slow.keys() - {0}  # Windows has two names for process 0
+        self.assertGreater(len(both), 10)
+        self.assertEqual({pid: listed[pid] for pid in both}, {pid: slow[pid] for pid in both})
 
 
 if __name__ == "__main__":
