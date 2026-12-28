@@ -17,6 +17,7 @@ from dataclasses import replace
 from typing import Any, List, Optional, Sequence, Tuple
 
 from models import ExecutionStatus, ExecutionTrace
+from app_closer import NOTHING_TO_CLOSE
 from permission import (
     DENIED_MESSAGE, ApprovalDecision, PermissionRequest, PlanApprover, PlanStep, UnshowablePlanError, show_text,
 )
@@ -167,6 +168,8 @@ def _chain_rows(chain: ExecutionTrace, traces: Sequence[ExecutionTrace], approve
 
 def _render(rows: Sequence[_Row]) -> str:
     lines = ["What I did:"]
+    rows = [(what, status, dispatched and not (status is ExecutionStatus.FAILED and (why or "").endswith(NOTHING_TO_CLOSE)),
+             why) for what, status, dispatched, why in rows]
     for number, (what, status, dispatched, why) in enumerate(rows, 1):
         lines.append(f"  {number}. {what}: {_outcome(status, dispatched)}")
         # The engine's words are about one step. Whether the whole command changed anything is said below.

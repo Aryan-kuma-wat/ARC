@@ -420,6 +420,30 @@ class TestTheWindowOfAStoreAppThatACommandOpened(StoreAppCase):
                 expected = 11 if "old one" in name else CALC
                 self.assertEqual(self.wait(*args), {"pids": [], "hwnds": [expected]})
 
+    def test_an_app_that_opens_behind_arcs_own_window(self):
+        """Home computer, 0.9.2: Settings opened behind ARC.exe, so "open settings then maximize it" was refused."""
+        calc = frame(CALC, "CalculatorApp.exe", "Calculator")
+        second = replace(calc, hwnd=11)
+        arc = WindowInfo(hwnd=5, pid=55, title="ARC.exe", class_name="ConsoleWindowClass", is_visible=True,
+                         is_responsive=True, display_state=WindowDisplayState.NORMAL, is_foreground=True)
+        for name, windows, before, closes, own, expected in (
+                ("its new window", [calc], set(), False, True, [CALC]),
+                ("its new window, to close it", [calc], set(), True, True, [CALC]),
+                ("a new one next to an old one", [calc, second], {CALC}, True, True, [11]),
+                ("its only window, open before", [calc], {CALC}, False, True, [CALC]),
+                ("the same, to close it", [calc], {CALC}, True, True, []),
+                ("two new ones", [calc, second], set(), False, True, []),
+                ("two old ones", [calc, second], {CALC, 11}, False, True, []),
+                ("the window in front is not ARC's", [calc], set(), False, False, [])):
+            with self.subTest(name):
+                desktop = StoreDesktop(arc, *windows)
+                desktop.set_foreground_hwnd(5)
+                desktop.is_own_window = lambda window, own=own: own and window.hwnd == 5
+                with mock.patch("arc_engine.time.sleep"):
+                    got = ArcEngine(window_resolver=desktop)._wait_for_opened_window(
+                        {**self.OPENED, "windows_before": frozenset(before)}, closes=closes)
+                self.assertEqual(got["hwnds"], expected)
+
     def test_a_window_that_was_already_open_is_not_taken_while_a_new_one_may_come(self):
         """Audit of M26, MEDIUM-1. At the first look the old window is still the only one."""
         calc = frame(CALC, "CalculatorApp.exe", "Calculator")

@@ -325,6 +325,26 @@ class TestItInAChain(FollowUpCase):
                          ("restore", 9001), ("move", 9001, 40, 50), ("close", 9001))
         self.assertIsNotNone(self.desktop.get_window_by_hwnd(OLD))
 
+    def opened_behind(self, front):
+        """From now on, a window that ARC opens is behind ``front``."""
+        sleep = mock.patch("arc_engine.time.sleep", side_effect=lambda _s: self.desktop.set_foreground_hwnd(front))
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def test_an_app_that_opens_behind_arcs_window(self):
+        self.show("notepad", OLD)
+        self.opened_behind(ARC)
+        self.assert_does("open notepad then maximize it then minimize it", ("maximize", 9001), ("minimize", 9001))
+        self.assert_does("open notepad then close it", ("close", 9002))
+        self.assertIsNotNone(self.desktop.get_window_by_hwnd(OLD))
+
+    def test_an_app_that_opens_behind_another_window_is_left_alone(self):
+        self.show("chrome", OTHER)
+        self.opened_behind(OTHER)
+        result, done = self.type("open notepad then maximize it")
+        self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
+        self.assertEqual(done, [])
+
     def test_another_window_in_front_after_the_first_step_is_refused(self):
         for later in ("minimize it", "close it"):
             with self.subTest(later=later):

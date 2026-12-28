@@ -15,6 +15,10 @@ from executor import windows_program
 from window_resolver import EXPLORER, IWindowResolver, is_store_frame, shows_app
 
 
+# How a close ends that asked nothing of any window. activity_report then says "not done", not "tried".
+NOTHING_TO_CLOSE = " isn't open: it has no open window that ARC can find. Nothing was closed."
+
+
 class AppCloser:
     """Ask Windows applications to close. Never ends a process by force."""
 
@@ -152,7 +156,7 @@ class AppCloser:
 
         targets = [w for w in self.window_resolver.enumerate_windows() if belongs(w)]
         if not any(w.is_visible for w in targets):
-            return False, f"{app_name.title()} has no open window that ARC can find. Nothing was closed."
+            return False, f"{app_name.title()}{NOTHING_TO_CLOSE}"
 
         asked: List[int] = []
         store = any(is_store_frame(w) for w in targets)

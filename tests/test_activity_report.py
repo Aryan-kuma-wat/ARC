@@ -26,6 +26,7 @@ if EVAL_DIR not in sys.path:
 
 import arc
 import planner_engine_eval as engine_eval
+from app_closer import NOTHING_TO_CLOSE
 from activity_report import ApprovalMemory, what_i_did
 from models import ExecutionStatus, FailureCategory, VerificationResult
 from permission import ApprovalDecision, PermissionRequest, PlanApprover, PlanStep
@@ -82,6 +83,19 @@ class TestHonestWording(unittest.TestCase):
         self.assertIn("ARC did not see it work", report)
         self.assertIn("Why: Error opening notepad: denied", report)
         self.assertNotIn(NOTHING, report)
+
+    def test_a_close_with_nothing_to_close_was_not_tried(self):
+        """Home computer, 0.9.2: "close settings" without Settings said "tried, but ARC did not see it work"."""
+        close = PlanStep("Close EVERY window of an app", (("App", "settings"),))
+        why = f"Settings{NOTHING_TO_CLOSE}"
+        trace = single(["AppClose"], [None], S.FAILED, FailureCategory.EXECUTION_FAILED)
+        report = what_i_did([trace], approved(close), why)
+        self.assertIn('Close EVERY window of an app "settings": not done.\n       Why: Settings isn\'t open', report)
+        self.assertIn(NOTHING, report)
+        # Only ARC's own sentence about a failed step counts, not a success or another reason.
+        done = single(["AppClose"], [S.SUCCESS], S.SUCCESS, details=why)
+        self.assertIn(DONE, what_i_did([done], approved(close), why))
+        self.assertIn("ARC did not see it work", what_i_did([trace], approved(close), "Windows did not accept the request."))
 
     def test_unchecked_step_in_a_successful_trace_is_unknown(self):
         report = what_i_did([single(["AppLaunch"], [None], S.SUCCESS)], approved(APP), "ok")
