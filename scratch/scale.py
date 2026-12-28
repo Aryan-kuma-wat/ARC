@@ -23,15 +23,25 @@ def show(label):
     u.EnumWindows(each, 0)
 def ps(c):
     r = subprocess.run(["powershell", "-NoProfile", "-Command", c], capture_output=True, text=True, timeout=240); print(r.stdout[-2500:], r.stderr[-1500:], flush=True)
-ps("winget install --id 9WZDNCRFHVN5 --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity | Select -Last 1; Get-AppxPackage *Calculator* | fl Name,Version")
 
-
-import json, pathlib
-docs = pathlib.Path.home() / "Documents"; docs.mkdir(exist_ok=True); (docs / "report.txt").write_text("demo")
-json.dump(["folders", "folders add " + str(docs), "windows on", "open notepad", "open calculator", "put notepad and calculator side by side", "maximise notpad", "y", "restore it",
-  "create a folder called ARC Demo in Documents", "copy report.txt from Documents to ARC Demo in Documents", "copy report.txt from Documents to Documents/ARC Demo",
-  "search youtube for lofi music", "open calculator then delete report.txt", "move report.txt from Documents to C:\\Windows", "close notepad", "trace",
-  "routines add morning setup: open notepad then open github.com", "run morning setup", "history on", "history"], open("c.json", "w"))
-subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", "c.json", "r.json"], timeout=400, creationflags=16)
-for step in json.load(open("r.json")): print(step["printed"]); print("   ", [v for v in step["windows"].values()], flush=True)
-print(sorted(str(p.relative_to(docs)) for p in docs.rglob("*")))
+def windows(old):
+    out = {}
+    @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def each(h, _):
+        t = ctypes.create_unicode_buffer(200); u.GetWindowTextW(h, t, 200); c = ctypes.create_unicode_buffer(200); u.GetClassNameW(h, c, 200)
+        p = w.DWORD(); u.GetWindowThreadProcessId(h, ctypes.byref(p))
+        if t.value and u.IsWindowVisible(h): out[h] = (t.value, c.value, name(p.value))
+        return True
+    u.EnumWindows(each, 0)
+    return {h: v for h, v in out.items() if h not in old}
+sys.path.insert(0, os.getcwd())
+for label, wid, src in (("whatsapp", "9NKSQGP7F2NH", "msstore"), ("teams", "Microsoft.Teams", "winget"), ("outlook", "9NRX63209R7B", "msstore"),
+                        ("telegram", "Telegram.TelegramDesktop", "winget"), ("spotify", "9NCBCSZSJRSB", "msstore")):
+    print("=====", label, flush=True); old = windows({})
+    try:
+        ps(f"winget install --id {wid} --source {src} --accept-package-agreements --accept-source-agreements --disable-interactivity | Select -Last 1; Get-StartApps | ? Name -match '{label}' | fl Name,AppID")
+        subprocess.run(["powershell", "-NoProfile", "-Command", f"$a=(Get-StartApps | ? Name -match '{label}' | Select -First 1).AppID; if($a){{Start-Process ('shell:AppsFolder\\'+$a)}}"], timeout=60)
+    except Exception as e: print("failed", e)
+    time.sleep(20)
+    for v in windows(old).values(): print("  WINDOW", v, flush=True)
+    ps(f"Get-Process | ? {{$_.Name -match '{label}|olk'}} | Select -Unique Name,Path | ft -Wrap")
