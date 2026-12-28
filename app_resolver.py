@@ -747,6 +747,16 @@ class AppResolver:
             for index in (self._get_app_index(), self._get_uwp_index()) for key in index
         )
 
+    def closest_app_name(self, typed: str) -> Optional[str]:
+        """The one app name that ``typed`` is a small typing mistake of, or None. Only for asking "Did you mean ...?"."""
+        if self._is_unsafe_query(typed):
+            return None
+        from phrase_normalizer import closest
+        names = {*self.CANONICAL_APP_ALIASES, *self._BUILTIN_APP_EXECUTABLES, *self.BROWSER_NAMES}
+        names.update(key.lower().strip().removesuffix(".lnk").strip()
+                     for index in (self._get_app_index(), self._get_uwp_index()) for key in index)
+        return closest(" ".join(typed.lower().split()), names)
+
     def resolves_exactly(self, app_name: str) -> bool:
         """
         True only when resolve() finds the very app that ``app_name`` names, so opening it needs no question

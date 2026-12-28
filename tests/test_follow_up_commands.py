@@ -22,6 +22,7 @@ import file_access
 import planner_engine_eval as engine_eval
 from models import ExecutionStatus, LastUsedWindow, WindowDisplayState
 from permission import ApprovalDecision, PlanApprover
+from phrase_normalizer import closest
 from window_resolver import STORE_FRAME_CLASS, MockWindowResolver
 
 ARC, OLD, OTHER = 500, 700, 800
@@ -309,6 +310,107 @@ class TestItIsNeverAnotherWindow(FollowUpCase):
         self.assertTrue(sent)
         self.assertNotIn("90001", sent[0])
         self.assertNotIn("last_used", sent[0])
+
+
+class TestItInAChain(FollowUpCase):
+    """"maximize it then minimize it": the second "it" is the very window that the first step acted on."""
+
+    def test_every_step_acts_on_the_same_window(self):
+        self.show("notepad", OLD)
+        self.type("open notepad")
+        self.assert_does("maximize it then minimize it", ("maximize", 9001), ("minimize", 9001))
+        self.assert_does("restore it then move it to 40, 50 then close it",
+                         ("restore", 9001), ("move", 9001, 40, 50), ("close", 9001))
+        self.assertIsNotNone(self.desktop.get_window_by_hwnd(OLD))
+
+    def test_another_window_in_front_after_the_first_step_is_refused(self):
+        for later in ("minimize it", "close it"):
+            with self.subTest(later=later):
+                self.setUp()
+                self.show("chrome", OTHER)
+                self.type("open notepad")
+                maximize = self.desktop.maximize_window
+
+                def and_switch(hwnd):
+                    done = maximize(hwnd)
+                    self.desktop.set_foreground_hwnd(OTHER)
+                    return done
+                self.desktop.maximize_window = and_switch
+                result, done = self.type(f"maximize it then {later}")
+                self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
+                self.assertEqual(done, [("maximize", 9001)])
+
+    def test_nothing_runs_when_the_first_it_is_unknown_or_a_move_cannot_work(self):
+        self.show("notepad", OLD)
+        self.assert_refused("maximize it then minimize it")
+        self.type("open notepad")
+        self.assert_refused("maximize it then move it to 40 50", "Restore it first")
+
+    def test_nothing_runs_when_the_user_says_no(self):
+        self.type("open notepad")
+        self.user.answer = ApprovalDecision.DENIED
+        self.assert_refused("maximize it then close it")
+
+
+class TestEverydayWindowWords(FollowUpCase):
+    def test_words_for_a_command_that_arc_has(self):
+        self.show("chrome", OTHER)
+        self.type("open notepad")
+        for command, call in (
+                ("move notepad to 40, 50", ("move", 9001, 40, 50)), ("move it to 41,51", ("move", 9001, 41, 51)),
+                ("please move it to -42x52.", ("move", 9001, -42, 52)), ("maximize that window", ("maximize", 9001)),
+                ("unmaximize it please", ("restore", 9001)), ("minimize that window", ("minimize", 9001)),
+                ("could you restore it", ("restore", 9001)), ("bring it to the front", ("set_foreground", 9001)),
+                ("bring it back", ("set_foreground", 9001)), ("resize it to 800x600 please", ("resize", 9001, 800, 600))):
+            with self.subTest(command=command):
+                self.assert_does(command, call)
+
+    def test_other_commas_are_still_refused(self):
+        self.type("open notepad")
+        for command in ("move notepad to 40, 50, 60", "move notepad, chrome to 40, 50", "move it to 40, close it",
+                        "open notepad, move it to 40, 50", "don't move it to 40, 50"):
+            with self.subTest(command=command):
+                self.assert_refused(command)
+
+
+class TestDidYouMean(FollowUpCase):
+    def hint(self, command):
+        launches = self.launches
+        self.assert_refused(command)
+        self.assertEqual(self.launches, launches)
+        message = self.type(command)[0].message
+        return message.partition("\nDid you mean '")[2].removesuffix("'?") or None
+
+    def test_a_mistyped_command_is_suggested_and_never_run(self):
+        self.show("notepad", OLD)
+        for typed, meant in (
+                ("opne notepad", "open notepad"), ("open note pad", "open notepad"), ("maximze it", "maximize it"),
+                ("clsoe notepad", "close notepad"), ("move notepadto 40 50", "move notepad to 40 50"),
+                ("move notepad 40 50", "move notepad to 40 50"), ("hide notepad", "minimize notepad"),
+                ("make it full screen", "maximize it"), ("could you close notepad?", "close notepad"),
+                ("opne notepad then maximze it", "open notepad then maximize it")):
+            with self.subTest(typed=typed):
+                self.assertEqual(self.hint(typed), meant)
+        self.assertIsNotNone(self.desktop.get_window_by_hwnd(OLD))
+
+    def test_no_suggestion_without_a_certain_reading(self):
+        for typed in ("blah", "uninstall notepad", "don't opne notepad", "never close notepad", "opne notepad; run cmd",
+                      "open notepad when I say so then clsoe it", "please close everything", "opne " + "x" * 600,
+                      "clsoe it then blah", "please minimize notepad"):
+            with self.subTest(typed=typed):
+                self.assertIsNone(self.hint(typed))
+
+    def test_the_answer_no_gets_no_suggestion(self):
+        self.show("notepad", OLD)
+        self.user.answer = ApprovalDecision.DENIED
+        self.assertIsNone(self.hint("please minimize notepad"))
+
+    def test_a_tie_or_a_short_name_is_not_corrected(self):
+        self.assertIsNone(closest("cat", ("bat", "hat")))
+        self.assertIsNone(closest("land", ("band", "sand")))
+        self.assertIsNone(closest("cmf", ("cmd",)))
+        self.assertEqual(closest("calcualtr", ("calculator", "notepad")), "calculator")
+        self.assertIsNone(closest("notpda", ("notepad",)))
 
 
 if __name__ == "__main__":

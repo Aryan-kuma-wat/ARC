@@ -567,6 +567,19 @@ class TestWindows(WorkflowCase):
         self.assertIsNone(states[5], "close it")
         self.assertEqual(window_states()[mine.hwnd], at_start, "the Notepad that ARC did not open")
 
+    def test_two_steps_about_it_and_a_typing_mistake_in_arcs_own_window(self):
+        mine = self.start_notepad()
+        at_start = window_states()[mine.hwnd]
+        after = self.type_in_arcs_window("open notepad", "maximize it then minimize it", "clsoe it",
+                                         "restore it then move it to 60, 70", "maximize it then close it")
+        new = [hwnd for hwnd, state in after[0].items() if "Notepad" in state[0] and hwnd != mine.hwnd]
+        self.assertEqual(len(new), 1)
+        states = [step.get(new[0]) for step in after]
+        self.assertEqual([state[1:3] for state in states[1:4]], [[True, False], [True, False], [False, False]])
+        self.assertEqual(states[3][3:], [60, 70])
+        self.assertIsNone(states[4], "maximize it then close it")
+        self.assertEqual(window_states()[mine.hwnd], at_start, "the Notepad that ARC did not open")
+
     def test_it_is_a_new_store_app_window_when_typed_in_arcs_own_window(self):
         self.may_show |= {"Settings"}
         after = self.type_in_arcs_window("open settings", "maximize it", "minimize it", "restore it", "close it")

@@ -8,16 +8,17 @@ Rules:
   - Every word is accounted for. Outside the target only the request words listed here may appear, and the
     target must be the user's own words and name something real: an app, a known site, or an existing file or
     folder. Otherwise the text is returned unchanged and gets the answer it always got.
-  - Only opening something or focusing a window is ever produced. Closes are not rewritten, except "close it
-    again" after an earlier step, which means "close it".
+  - Only opening something, or focusing, minimizing, maximizing or restoring a window, is ever produced. Closes are
+    not rewritten, except "close it again" after an earlier step, which means "close it".
   - No model is involved. The rewritten command passes every later check like a typed one.
+  - suggest() only words the "Did you mean" line of a refusal. What it returns is never run (section 12).
 
 Limits: English only. The target checks read the disk and app list now; the actions check them again later.
 """
 
 import os
 import re
-from typing import Callable, List, Optional
+from typing import Callable, Iterable, List, Optional
 
 from app_resolver import AppResolver
 from chain_parser import ChainParser
@@ -70,7 +71,18 @@ _TO_FRONT = _rx(
     r"^(?:bring\s+(?P<a>.+?)\s+(?:to\s+(?:the\s+)?(?:front|foreground|top)|forward)|"
     r"put\s+(?P<b>.+?)\s+(?:in|on|to)\s+(?:the\s+)?(?:front|foreground|top))$"
 )
-_WINDOW_VERB = _rx(r"^(?:focus(?:\s+on)?|switch\s+to|minimize|maximize)\s+.+$")  # already ARC commands
+_WINDOW_VERB = _rx(  # already ARC commands. "restore <something else>" may be about a workspace or a file.
+    r"^(?:(?:focus(?:\s+on)?|switch\s+to|minimize|maximize)\s+.+|restore\s+it|"
+    r"move\s+.+\s+to\s+-?\d+\s+-?\d+|resize\s+.+\s+to\s+\d+\s*(?:x|by|\s)\s*\d+)$"
+)
+_IT_BACK = _rx(r"^bring\s+(?:it|that|that\s+window)\s+(?:back|forward|(?:back\s+)?to\s+(?:the\s+)?(?:front|foreground|top))$")
+_VERB_THAT_WINDOW = _rx(r"^(minimize|maximize|restore|focus|switch\s+to)\s+that\s+window$")  # not "the window": it may be ARC's
+_UNMAXIMIZE = _rx(r"^un-?(?:maximi[sz]e|minimi[sz]e)\s+(?P<x>.+)$")
+# "move notepad to 40, 50" and "40x50": one position, not two steps.
+_POSITION = _rx(
+    r"((?:^|\b(?:and|then)\s+|\bplease\s+|\byou\s+)move\s+[^,]+?\s+to\s+-?\d+)\s*(?:,|x)\s*(-?\d+)"
+    r"(?=\s*(?:[.!?]?$|,?\s+(?:and|then|please)\b))"
+)
 _CLOSE_IT_AGAIN = _rx(r"^(close\s+it)\s+again$")
 
 _ARTICLE = _rx(r"^(?:the|my)\s+")
@@ -86,6 +98,37 @@ _NOT_A_NAME = _rx(
     r"^(?:(?:it|this|that|them|these|those|something|anything|everything|all|one|another)\b.*|"
     r"(?:file|folder|document|app|application|window|website|site|page|bookmarks?|editor|browser|directory))$"
 )
+
+
+# suggest(): verbs worth correcting, and wordings that ARC does not take as a command because they can mean more.
+_VERBS = ("open", "launch", "start", "close", "minimize", "maximize", "restore", "focus", "move", "resize")
+_HIDE = _rx(r"^hide\s+(?P<x>.+)$")
+_FULL_SCREEN = _rx(r"^(?:make\s+(?P<a>.+?)\s+(?:full\s?screen|bigger)|full\s?screen\s+(?P<b>.+))$")
+_TARGET_AND_NUMBERS = _rx(r"^(?P<x>.+?)\s*(?:to)?\s+(?P<n>-?\d+)\s*(?:,|x|by|\s)\s*(?P<m>-?\d+)$")
+
+
+def typing_distance(a: str, b: str) -> int:
+    """How many letters to add, drop, change or swap with the next one to get from ``a`` to ``b``."""
+    before, last = [], list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        row = [i]
+        for j, y in enumerate(b, 1):
+            cost = min(last[j] + 1, row[j - 1] + 1, last[j - 1] + (x != y))
+            if i > 1 and j > 1 and x == b[j - 2] and a[i - 2] == y:
+                cost = min(cost, before[j - 2] + 1)
+            row.append(cost)
+        before, last = last, row
+    return last[-1]
+
+
+def closest(word: str, names: Iterable[str]) -> Optional[str]:
+    """The one name that ``word`` is a small typing mistake of: one letter, or two in a long name. None for a tie."""
+    near = sorted((typing_distance(word, name), name) for name in set(names)
+                  if len(name) >= 4 and abs(len(name) - len(word)) <= 2)
+    near = [(d, name) for d, name in near if d <= (2 if len(name) >= 8 else 1)]
+    if not near or (len(near) > 1 and near[0][0] == near[1][0]):
+        return None
+    return near[0][1]
 
 
 class PhraseNormalizer:
@@ -111,6 +154,9 @@ class PhraseNormalizer:
         if self._is_negated(command):
             return command
 
+        return self._normalize_words(_POSITION.sub(r"\1 \2", command))
+
+    def _normalize_words(self, command: str) -> str:
         typed = re.sub(r"[.!?]$", "", command.strip())
         text = _POLITE_START.sub("", typed, count=1)
         polite_start = text != typed
@@ -176,8 +222,17 @@ class PhraseNormalizer:
         if parse_search_command(step):
             return step
         step = _POLITE_START.sub("", step, count=1)
+        that_window = _VERB_THAT_WINDOW.match(step)
+        if that_window:
+            return f"{that_window.group(1)} it"
         if _WINDOW_VERB.match(step):
             return step
+        if _IT_BACK.match(step):
+            return "focus it"
+        undo = _UNMAXIMIZE.match(step)
+        if undo:
+            target = self._one_window(undo.group("x"))
+            return f"restore {target}" if target else None
         front = _TO_FRONT.match(step)
         if front:
             target = front.group("a") or front.group("b")
@@ -190,6 +245,51 @@ class PhraseNormalizer:
             if match:
                 return self._open(match.group("x"), exact_app=True)
         return None
+
+    def _one_window(self, phrase: str) -> Optional[str]:
+        """"it", or the exact name of an app."""
+        if phrase.lower() in ("it", "that", "that window"):
+            return "it"
+        name = _ARTICLE.sub("", phrase)
+        return next((n for n in (phrase, name) if self._apps.is_exact_app_name(n)), None)
+
+    def suggest(self, command: str) -> Optional[str]:
+        """
+        What the user may have meant by a command that ARC refused, or None. For showing only: ARC never runs a guess,
+        the user types it. Every step must become something to do with "it" or a known app.
+        """
+        if not isinstance(command, str) or len(command) > MAX_COMMAND_CHARS or _UNSUPPORTED.search(command) \
+                or self._is_negated(command):
+            return None
+        text = re.sub(r"[.!?]$", "", command.strip())
+        text = _POLITE_END.sub("", _POLITE_START.sub("", text, count=1))
+        steps = [" ".join(step.split()).rstrip(",") for step in ChainParser.parse_chain(text)]
+        meant = [self._meant(step) for step in steps]
+        if not meant or None in meant:
+            return None
+        suggestion = " then ".join(meant)
+        typed = " then ".join(" ".join(step.split()) for step in ChainParser.parse_chain(command.strip()))
+        # A command that was understood failed for another reason, so there is nothing to suggest.
+        return None if suggestion.lower() in (typed.lower(), self.normalize(command).lower()) else suggestion
+
+    def _meant(self, step: str) -> Optional[str]:
+        hidden, large = _HIDE.match(step), _FULL_SCREEN.match(step)
+        if hidden:
+            step = f"minimize {hidden.group('x')}"
+        elif large:
+            step = f"maximize {large.group('a') or large.group('b')}"
+        verb, _, rest = step.partition(" ")
+        verb = verb.lower() if verb.lower() in _VERBS else closest(verb.lower(), _VERBS)
+        if not verb or not rest:
+            return None
+        numbers = _TARGET_AND_NUMBERS.match(rest) if verb in ("move", "resize") else None
+        if verb in ("move", "resize") and not numbers:
+            return None
+        target = numbers.group("x") if numbers else rest
+        name = self._one_window(target) or self._apps.closest_app_name(_ARTICLE.sub("", target))
+        if not name:
+            return None
+        return f"{verb} {name}" + (f" to {numbers.group('n')} {numbers.group('m')}" if numbers else "")
 
     def _open(self, phrase: str, exact_app: bool) -> Optional[str]:
         """"open <target>" when ``phrase`` names something real."""
