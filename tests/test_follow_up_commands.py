@@ -20,10 +20,11 @@ for folder in (ROOT, os.path.join(ROOT, "eval")):
 
 import file_access
 import planner_engine_eval as engine_eval
-from models import ExecutionStatus, LastUsedWindow, WindowDisplayState
+from models import ExecutionResult, ExecutionStatus, FailureCategory, LastUsedWindow, WindowDisplayState
 from permission import ApprovalDecision, PlanApprover
 from phrase_normalizer import closest
 from window_resolver import STORE_FRAME_CLASS, MockWindowResolver
+from windows_resolver import WindowsApiResolver
 
 ARC, OLD, OTHER = 500, 700, 800
 
@@ -373,6 +374,57 @@ class TestEverydayWindowWords(FollowUpCase):
                 self.assert_refused(command)
 
 
+class TestHalfOfTheScreen(FollowUpCase):
+    def setUp(self):
+        super().setUp()
+        self.desktop.get_work_area = lambda: (0, 30, 1921, 1040)  # the taskbar is at the top
+        self.show("chrome", OTHER)
+        self.type("open notepad")
+
+    def test_one_window(self):
+        left, right = [("move", 9001, 0, 30), ("resize", 9001, 960, 1040)], [("move", 9001, 960, 30), ("resize", 9001, 960, 1040)]
+        for command, calls in (("put notepad on the left", left), ("snap it right", right),
+                               ("could you move it to the right half of my screen please", right),
+                               ("place that window on the left side of the screen", left)):
+            with self.subTest(command=command):
+                self.assert_does(command, *calls)
+        self.assert_does("maximize it then put it on the left", ("maximize", 9001), ("restore", 9001), *left)
+
+    def test_side_by_side(self):
+        self.assert_does("put chrome and notepad side by side", ("move", OTHER, 0, 30), ("resize", OTHER, 960, 1040),
+                         ("move", 9001, 960, 30), ("resize", 9001, 960, 1040))
+
+    def test_nothing_moves_when_a_window_is_not_certain(self):
+        for command in ("put foo on the left", "put notes.txt on the left", "put chrome and foo side by side",
+                        "don't put it on the left", "put chrome on the left when I say so", "put chrome in the left folder"):
+            with self.subTest(command=command):
+                self.assert_refused(command)
+        self.show("notepad", OLD)
+        self.assert_refused("put notepad on the left")
+        self.assert_refused("put chrome and notepad side by side")
+
+    def test_nothing_moves_when_the_screen_is_not_known(self):
+        for area in (lambda: None, lambda: (0, 0, 100, 100)):
+            self.desktop.get_work_area = area
+            self.assert_refused("put notepad on the left")
+
+    def test_nothing_moves_after_a_no(self):
+        self.user.answer = ApprovalDecision.DENIED
+        self.assert_refused("put chrome and notepad side by side")
+
+    def test_what_windows_says_about_the_screen(self):
+        def answer(ok, *sides):
+            def read(_what, _size, area, _flags):
+                area._obj.left, area._obj.top, area._obj.right, area._obj.bottom = sides
+                return ok
+            return SimpleNamespace(_user32=SimpleNamespace(SystemParametersInfoW=read))
+        read = WindowsApiResolver.get_work_area
+        self.assertEqual(read(answer(1, 0, 40, 1920, 1080)), (0, 40, 1920, 1040))
+        self.assertIsNone(read(answer(0, 0, 40, 1920, 1080)))
+        self.assertIsNone(read(answer(1, 5, 5, 5, 5)))
+        self.assertIsNone(read(SimpleNamespace(_user32=None)))
+
+
 class TestDidYouMean(FollowUpCase):
     def hint(self, command):
         launches = self.launches
@@ -404,6 +456,26 @@ class TestDidYouMean(FollowUpCase):
         self.show("notepad", OLD)
         self.user.answer = ApprovalDecision.DENIED
         self.assertIsNone(self.hint("please minimize notepad"))
+
+    def test_only_a_command_that_was_not_understood_gets_a_suggestion(self):
+        engine, ran = self.world.engine, [{"status": "SUCCESS"}]
+        for status, category, results, hint in (
+                (ExecutionStatus.FAILED, FailureCategory.REASONING_FAILED, [], True),
+                (ExecutionStatus.FAILED, FailureCategory.REASONING_FAILED, ran, False),
+                (ExecutionStatus.PARTIAL, FailureCategory.ACTION_VALIDATION_FAILED, [], False),
+                (ExecutionStatus.BLOCKED, FailureCategory.SAFETY_BLOCKED, [], False),
+                (ExecutionStatus.FAILED, FailureCategory.PERMISSION_DENIED, [], False),
+                (ExecutionStatus.SUCCESS, None, ran, False)):
+            with self.subTest(status=status, category=category, ran=bool(results)):
+                result = ExecutionResult(status=status, message="", failure_category=category, action_results=results)
+                self.assertEqual(bool(engine._did_you_mean("opne notepad", result)), hint)
+
+    def test_a_negated_command_is_never_turned_around(self):
+        phrases = self.world.engine._phrases()
+        self.assertEqual(phrases.suggest("clsoe notepad"), "close notepad")
+        for typed in ("don't clsoe notepad", "please do not close notepad", "never clsoe it"):
+            with self.subTest(typed=typed):
+                self.assertIsNone(phrases.suggest(typed))
 
     def test_a_tie_or_a_short_name_is_not_corrected(self):
         self.assertIsNone(closest("cat", ("bat", "hat")))

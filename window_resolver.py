@@ -16,7 +16,7 @@ STRICT GATE 5D CONSTRAINTS:
 from __future__ import annotations
 import os
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from models import (
     AmbiguousWindowError,
@@ -354,6 +354,10 @@ class IWindowResolver(ABC):
     def is_own_window(self, window: Optional[WindowInfo]) -> bool:
         """True only if ``window`` is certain to be the one in which the user types to ARC."""
         return False
+
+    def get_work_area(self) -> Optional[Tuple[int, int, int, int]]:
+        """(left, top, width, height) of the main screen without the taskbar, or None if unknown. Read-only."""
+        return None
 
 
 class MockWindowResolver(IWindowResolver):

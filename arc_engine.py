@@ -675,6 +675,7 @@ class ArcEngine:
             self.app_resolver, self.file_resolver, self.web_resolver,
             is_negated=self._is_negated_command,
             is_malformed=lambda text: self._is_malformed_command(text)[0],
+            work_area=lambda: self.window_resolver.get_work_area() if self.window_resolver is not None else None,
         )
 
     def _did_you_mean(self, command: str, result: ExecutionResult) -> str:

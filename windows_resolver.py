@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import sys
 import ctypes
-from typing import Any, Callable, List, Optional, Set
+from typing import Any, Callable, List, Optional, Set, Tuple
 from ctypes import wintypes
 
 from close_authorization import is_close_dispatch_frozen
@@ -35,6 +35,7 @@ from window_resolver import (
 
 _DWMWA_CLOAKED = 14
 _GA_ROOTOWNER = 3
+_SPI_GETWORKAREA = 0x30
 _VT_LPWSTR = 31
 
 
@@ -185,6 +186,17 @@ class WindowsApiResolver(IWindowResolver):
             return hwnd in (int(console), int(self._user32.GetAncestor(console, _GA_ROOTOWNER) or 0))
         except Exception:
             return False
+
+    def get_work_area(self) -> Optional[Tuple[int, int, int, int]]:
+        """Read-only. The main screen only: a window on another screen is not placed there."""
+        try:
+            area = wintypes.RECT()
+            if not self._user32.SystemParametersInfoW(_SPI_GETWORKAREA, 0, ctypes.byref(area), 0):
+                return None
+            width, height = area.right - area.left, area.bottom - area.top
+            return (area.left, area.top, width, height) if width > 0 and height > 0 else None
+        except Exception:
+            return None
 
     def _setup_store_app_signatures(self) -> None:
         """Configure the calls that identify the app inside a Store app window."""
@@ -431,6 +443,12 @@ class WindowsApiResolver(IWindowResolver):
         try:
             self._user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
             self._user32.PostMessageW.restype = wintypes.BOOL
+        except (AttributeError, TypeError):
+            pass
+
+        try:
+            self._user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+            self._user32.SystemParametersInfoW.restype = wintypes.BOOL
         except (AttributeError, TypeError):
             pass
 

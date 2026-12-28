@@ -8,7 +8,7 @@ Rules:
   - Every word is accounted for. Outside the target only the request words listed here may appear, and the
     target must be the user's own words and name something real: an app, a known site, or an existing file or
     folder. Otherwise the text is returned unchanged and gets the answer it always got.
-  - Only opening something, or focusing, minimizing, maximizing or restoring a window, is ever produced. Closes are
+  - Only opening something, or a window command other than closing, is ever produced. Closes are
     not rewritten, except "close it again" after an earlier step, which means "close it".
   - No model is involved. The rewritten command passes every later check like a typed one.
   - suggest() only words the "Did you mean" line of a refusal. What it returns is never run (section 12).
@@ -18,7 +18,7 @@ Limits: English only. The target checks read the disk and app list now; the acti
 
 import os
 import re
-from typing import Callable, Iterable, List, Optional
+from typing import Callable, Iterable, List, Optional, Tuple
 
 from app_resolver import AppResolver
 from chain_parser import ChainParser
@@ -100,6 +100,13 @@ _NOT_A_NAME = _rx(
 )
 
 
+# "put notepad on the left half of the screen", "put chrome and notepad side by side"
+_TO_SIDE = _rx(
+    r"^(?:put|move|place|snap|dock)\s+(?P<x>.+?)\s+(?:(?:to|on|onto|at|in)\s+)?(?:the\s+)?(?P<side>left|right)"
+    r"(?:[\s-]+(?:side|half))?(?:\s+of\s+(?:(?:the|my)\s+)?(?:screen|desktop))?$"
+)
+_SIDE_BY_SIDE = _rx(r"^(?:put|place|snap|arrange)\s+(?P<a>.+?)\s+and\s+(?P<b>.+?)\s+side[\s-]by[\s-]side$")
+MIN_WORK_AREA = (640, 480)  # half of a smaller screen, or of a wrong answer, is no place for a window
 # suggest(): verbs worth correcting, and wordings that ARC does not take as a command because they can mean more.
 _VERBS = ("open", "launch", "start", "close", "minimize", "maximize", "restore", "focus", "move", "resize")
 _HIDE = _rx(r"^hide\s+(?P<x>.+)$")
@@ -135,7 +142,9 @@ class PhraseNormalizer:
     """Rewrites one typed command. The resolvers decide what counts as something real."""
 
     def __init__(self, app_resolver: AppResolver, file_resolver: FileResolver, web_resolver: WebResolver,
-                 is_negated: Callable[[str], bool], is_malformed: Callable[[str], bool]):
+                 is_negated: Callable[[str], bool], is_malformed: Callable[[str], bool],
+                 work_area: Callable[[], Optional[Tuple[int, int, int, int]]] = lambda: None):
+        self._work_area = work_area  # (left, top, width, height) of the screen that windows are placed on
         self._apps = app_resolver
         self._files = file_resolver
         self._web = web_resolver
@@ -166,6 +175,11 @@ class PhraseNormalizer:
         polite_end = text != typed
         typed, text = text, _LABEL.sub("", text, count=1)
         labelled = text != typed
+
+        both = _SIDE_BY_SIDE.match(text)
+        if both:
+            left, right = self._half_screen(both.group("a"), "left"), self._half_screen(both.group("b"), "right")
+            return f"{left} then {right}" if left and right else command
 
         # "resume.pdf, it's in Documents": the comma belongs to the file, not to a list.
         if not ChainParser.is_chained_command(text) and _COMMA_ITS_IN.search(text):
@@ -229,6 +243,9 @@ class PhraseNormalizer:
             return step
         if _IT_BACK.match(step):
             return "focus it"
+        place = _TO_SIDE.match(step)
+        if place:
+            return self._half_screen(place.group("x"), place.group("side").lower())
         undo = _UNMAXIMIZE.match(step)
         if undo:
             target = self._one_window(undo.group("x"))
@@ -252,6 +269,16 @@ class PhraseNormalizer:
             return "it"
         name = _ARTICLE.sub("", phrase)
         return next((n for n in (phrase, name) if self._apps.is_exact_app_name(n)), None)
+
+    def _half_screen(self, phrase: str, side: str) -> Optional[str]:
+        """The steps that put one window on half of the screen. Each is a command that ARC has, with exact numbers."""
+        target, area = self._one_window(phrase), self._work_area()
+        if not target or not area or area[2] < MIN_WORK_AREA[0] or area[3] < MIN_WORK_AREA[1]:
+            return None
+        x, y, width, height = area
+        half = width // 2
+        x += half if side == "right" else 0
+        return f"restore {target} then move {target} to {x} {y} then resize {target} to {half}x{height}"
 
     def suggest(self, command: str) -> Optional[str]:
         """
