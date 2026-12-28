@@ -7,6 +7,7 @@ import contextlib
 import os
 import re
 from contextvars import ContextVar
+from types import MappingProxyType
 from typing import List, Dict, Any, Optional, Set, Tuple, Collection, Mapping, Sequence
 from unittest.mock import MagicMock, Mock, NonCallableMock, Base as _MockBase
 from models import (
@@ -1123,11 +1124,14 @@ class ExecutionEngine:
             _TYPED_LINE.reset(token)
 
     def request_chain_approval(self, prepared_steps: Sequence[Tuple[str, Optional[Plan], Sequence[Intent]]],
-                               bindings: Mapping[int, int]) -> Tuple[Optional[ChainApproval], _CheckResult]:
+                               bindings: Mapping[int, int], known_windows: Mapping[int, int] = MappingProxyType({}),
+                               ) -> Tuple[Optional[ChainApproval], _CheckResult]:
         """
         Ask once for a whole chain, before its first step. ``prepared_steps`` are (command, plan, intents),
         with plan None for steps like "close it" whose window does not exist yet; ``bindings`` maps those to
-        the earlier step they refer to. Returns the approval to run each step under, or None and the reason.
+        the earlier step they refer to. ``known_windows`` maps a step to the handle of the one window it is about: the
+        plan shown for it is made again when it runs, and may then only be the same action on that window.
+        Returns the approval to run each step under, or None and the reason.
         """
         shown: List[PlanStep] = []
         approved: Dict[int, ApprovedStep] = {}
@@ -1165,6 +1169,12 @@ class ExecutionEngine:
                         tuple(pair for d in described for pair in (("Action", d.title),) + d.details
                               + ((("Warning", d.warning),) if d.warning else ())),
                     ))
+                    if number in known_windows:
+                        (action,) = plan.actions
+                        approved[number] = ApprovedStep(
+                            capability=action.name, hwnd=known_windows[number],
+                            params={k: v for k, v in action.parameters.items() if k != "target"})
+                        continue
                     approved[number] = ApprovedStep(snapshots=step_snapshots)
                     actions.extend(plan.actions)
                     snapshots.extend(step_snapshots)

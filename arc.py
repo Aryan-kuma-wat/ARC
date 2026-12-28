@@ -146,15 +146,15 @@ def remember(history, command, traces, approved, failed_midway=False):
             f"routines add <name>: {plain_line(command)}")
 
 
-def run_command(engine, memory, command, history=None):
+def run_command(engine, memory, command, history=None, reply=None):
     """
-    Run one command. Returns (report, traces). An error is reported here, because part of the command may have
-    run before it.
+    Run one command, or the one that ``reply`` stands for. Returns (report, traces). An error is reported here, because
+    part of the command may have run before it.
     """
     memory.forget()
     before = _trace_ids(engine)
     try:
-        message = engine.process_command(command)
+        message = engine.process_command(command) if reply is None else engine.process_reply(reply)
     except Exception as e:
         report = f"Error: {plain_line(e)}\nPart of this command may have run. Check before you try again."
         traces = _traces_since(engine, before)
@@ -470,6 +470,7 @@ class Session:
         self.history = ExecutionMemory()
         self.traces = []
         self.left = None  # what "continue" means: only ever about the command before it
+        self.offer = None  # what "y" or a number means: only ever on the line right after the question
         self._live, self._local_model = live, local_model
         self._build_engine()
 
@@ -510,17 +511,23 @@ class Session:
             reply = handle_routines_command(command, self.history, self.engine)
         return handle_sites_command(command, self.engine) if reply is None else reply
 
-    def run(self, command, can_continue=False):
-        """Run one command with the engine. Returns (report, traces)."""
+    def run(self, command, can_continue=False, reply=None):
+        """Run one command, or the one that ``reply`` stands for, with the engine. Returns (report, traces)."""
         before, self.left = self.left, None
-        if can_continue and command.lower() == "continue":
+        if reply is not None:
+            behind = reply.command
+        elif can_continue and command.lower() == "continue":
             if before is None:
                 return "There is nothing to continue.", []
             behind = before.command
         else:
             behind = routine_named(command, self.history)
         self.memory.always_ask = behind is not None  # the user did not type what it opens
-        report, traces = run_command(self.engine, self.memory, behind or command, self.history)
+        report, traces = run_command(self.engine, self.memory, behind or command, self.history, reply)
+        offer = self.engine.take_offer()
+        if can_continue and offer is not None:
+            self.offer = offer
+            report = offer.text if offer.replaces_report else f"{report}\n{offer.text}"
         try:
             self.left = steps_left(traces, self.engine.intent_parser) if can_continue else None
         except Exception:  # only an offer is lost, and the report must still reach the user
@@ -531,6 +538,13 @@ class Session:
     def answer(self, command):
         """The reply to one line that the user typed in an interactive session."""
         normalized = " ".join(command.lower().split())
+        offer, self.offer = self.offer, None
+        reply = offer.reply_to(command) if offer is not None else None
+        if reply is not None:
+            report, self.traces = self.run(command, can_continue=True, reply=reply)
+            return report
+        if offer is not None and normalized in ("n", "no"):
+            return "OK. Nothing was changed."
         if normalized in TRACE_COMMANDS:  # never reaches the engine
             return format_trace_output(self.traces, as_json=normalized == "trace json")
         reply = self.settings(command)

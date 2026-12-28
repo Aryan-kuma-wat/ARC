@@ -387,6 +387,12 @@ class ContextResolver:
         return self._enrich_intent(intent, last.app, ref_key=ref_key, raw_ref=raw_ref), ContextResolutionResult(
             status=ResolutionStatus.RESOLVED, resolved_entity=last.app, candidates=[last.app])
 
+    def bind_window(self, intent: Intent, window: LastUsedWindow, window_resolver: IWindowResolver
+                    ) -> Tuple[Intent, ContextResolutionResult]:
+        """The intent about exactly ``window``, if it is still there and still belongs to the same process."""
+        name = str(intent.entities.get("target") or intent.entities.get("target_app") or "it")
+        return self._resolve_last_used_window(intent, intent.goal, name, None, window, window_resolver)
+
     # The user reads the question in this time. HWND, PID, process and title are checked again after the answer.
     _LAST_USED_TTL = 30.0
 

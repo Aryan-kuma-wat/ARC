@@ -365,8 +365,9 @@ class TestItInAChain(FollowUpCase):
         self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
         self.assertEqual(done, [])
 
-    def test_another_window_in_front_after_the_first_step_is_refused(self):
-        for later in ("minimize it", "close it"):
+    def test_another_window_in_front_after_the_first_step_is_never_used(self):
+        """Both window steps were shown and approved for one window (M39). A close still needs it in front."""
+        for later, calls in (("minimize it", [("maximize", 9001), ("minimize", 9001)]), ("close it", [("maximize", 9001)])):
             with self.subTest(later=later):
                 self.setUp()
                 self.show("chrome", OTHER)
@@ -379,8 +380,8 @@ class TestItInAChain(FollowUpCase):
                     return done
                 self.desktop.maximize_window = and_switch
                 result, done = self.type(f"maximize it then {later}")
-                self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
-                self.assertEqual(done, [("maximize", 9001)])
+                self.assertEqual(result.status is ExecutionStatus.SUCCESS, later == "minimize it")
+                self.assertEqual(done, calls)
 
     def test_nothing_runs_when_the_first_it_is_unknown_or_a_move_cannot_work(self):
         self.show("notepad", OLD)
