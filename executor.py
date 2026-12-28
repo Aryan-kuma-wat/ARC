@@ -461,9 +461,11 @@ class Executor:
         self,
         app_path: str,
         expected_identity: Optional[ExecutableIdentity] = None,
+        folder: Optional[str] = None,
     ) -> Tuple[bool, str]:
         """
-        Launch an application safely without shell invocation.
+        Launch an application safely without shell invocation. ``folder`` is its only possible argument: the real path of
+        an existing folder, for VS Code alone.
 
         Limitations:
             - Windows Store/UWP apps launch via ``explorer.exe shell:AppsFolder\\<id>``.
@@ -484,6 +486,14 @@ class Executor:
 
             target = app_path.strip()
             target_lower = target.lower()
+
+            if folder is not None:
+                if os.path.basename(target_lower.replace("\\", "/")) != "code.exe":
+                    return False, "Failed to launch application: only VS Code can be started with a folder."
+                ok_folder, real_folder, reason = canonicalize_open_target(folder)
+                if not ok_folder or real_folder != folder or not os.path.isabs(folder) or not os.path.isdir(folder) \
+                        or _is_unc_or_device_path(folder):
+                    return False, f"Failed to launch application: {reason or 'the folder changed.'}"
 
             # Check if this is a UWP app (marked with "uwp:" prefix)
             if target_lower.startswith("uwp:"):
@@ -545,7 +555,7 @@ class Executor:
                 return True, "Launched application"
 
             # Direct executable launching (preserves spaces & Unicode via argv list)
-            proc = subprocess.Popen([launch_target], shell=False, **outside_terminal(launch_target))
+            proc = subprocess.Popen([launch_target, *([folder] if folder else [])], shell=False, **outside_terminal(launch_target))
             # M8.2: PID of the process ARC itself started (direct launches only; None for shortcuts, UWP and
             # URL handoffs). Best-effort evidence for binding "close it": same-process code can change it.
             pid = getattr(proc, "pid", None)

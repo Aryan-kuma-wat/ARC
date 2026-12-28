@@ -9,7 +9,7 @@ import os
 import re
 import time
 import urllib.parse
-from typing import Optional, Tuple, List, Dict, Any
+from typing import Optional, Sequence, Tuple, List, Dict, Any
 
 from intent_parser import IntentParser
 from app_resolver import AppResolver
@@ -1960,6 +1960,29 @@ class ArcEngine:
             return WindowFocusAction(name, self.window_resolver).is_target_open()
         except Exception:
             return True
+
+    def wait_for_windows(self, apps: Sequence[str], seconds: float = 20.0) -> List[str]:
+        """
+        Looks until every app in ``apps`` has a window, and returns those that still have none. Read-only: a command that
+        follows finds its windows itself and asks as usual.
+        """
+        missing = list(apps)
+        for look in range(int(seconds / self._APPS_INTERVAL)):
+            if look:
+                time.sleep(self._APPS_INTERVAL)
+            missing = [app for app in apps if not self._has_window(app)]
+            if not missing:
+                break
+        return missing
+
+    def _has_window(self, app: str) -> bool:
+        try:
+            wanted = WindowFocusAction(app, self.window_resolver)
+            return wanted.open_window() is not None or bool(wanted.fitting_windows())
+        except Exception:
+            return False
+
+    _APPS_INTERVAL = 0.5
 
     def _open_window_handles(self) -> Optional[frozenset]:
         try:

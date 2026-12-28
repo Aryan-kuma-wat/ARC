@@ -77,6 +77,7 @@ class AppCloser:
         'microsoft teams': 'ms-teams.exe',
         'whatsapp': 'WhatsApp.Root.exe',
         'camera': 'WindowsCamera.exe',
+        'claude': 'claude.exe',
         'slack': 'slack.exe',
         'zoom': 'Zoom.exe',
         'vlc': 'vlc.exe',
