@@ -66,15 +66,18 @@ def main(commands_file, result_file):
         commands = json.load(fh)
     left, steps, copy = list(commands), [], Copy(sys.stdout)
 
+    last = ['']
+
     def type_next(prompt=""):
         copy.write(prompt)
         if "[y/N]" in prompt:
-            return "y"
+            return "n" if last[-1] == "close notepad" else "y"
         time.sleep(1.5)  # an app may still be drawing its window
         in_front = bring_to_front()
         steps.append({"in_front": in_front, "windows": look(), "printed": copy.text})
         copy.text = ""
-        return left.pop(0) if left else "exit"
+        last.append(left.pop(0) if left else "exit")
+        return last[-1]
 
     builtins.input, sys.stdout, sys.argv = type_next, copy, ["arc.py"]
     try:

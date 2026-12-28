@@ -25,16 +25,13 @@ def ps(c):
     r = subprocess.run(["powershell", "-NoProfile", "-Command", c], capture_output=True, text=True, timeout=240); print(r.stdout[-2500:], r.stderr[-1500:], flush=True)
 ps("winget install --id 9WZDNCRFHVN5 --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity | Select -Last 1; Get-AppxPackage *Calculator* | fl Name,Version")
 
-u.FindWindowW.restype = w.HWND
-def move(x, y, click=0):
-    u.SetCursorPos(x, y); u.mouse_event(1, 1, 1, 0, 0); time.sleep(.3); u.mouse_event(1, 1, 0, 0, 0)
-    if click: u.mouse_event(2 * click if click == 1 else 8, 0, 0, 0, 0); time.sleep(.1); u.mouse_event(4 if click == 1 else 16, 0, 0, 0, 0)
-subprocess.Popen(["notepad.exe"]); subprocess.Popen(["notepad.exe"])
-subprocess.run(["cmd", "/c", "start", "", "calculator:"]); time.sleep(12)
-r = w.RECT(); h = u.FindWindowW("ApplicationFrameWindow", "Calculator"); u.GetWindowRect(h, ctypes.byref(r))
-u.SetForegroundWindow(h); time.sleep(1)
-move(r.left + 150, r.top + 130, 2); time.sleep(2); move(r.left + 28, r.top + 52, 1); time.sleep(3); show("before ARC")
-import json
-json.dump(["windows on", "put calculator and notepad side by side", "2", "maximize calculator then minimize it", "close calculator"], open("c.json", "w"))
-subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", "c.json", "r.json"], timeout=300, creationflags=16)
-for step in json.load(open("r.json")): print(step["printed"]); print("   ", step["windows"], flush=True)
+
+import json, pathlib
+docs = pathlib.Path.home() / "Documents"; docs.mkdir(exist_ok=True); (docs / "report.txt").write_text("demo")
+json.dump(["folders", "folders add " + str(docs), "windows on", "open notepad", "open calculator", "put notepad and calculator side by side", "maximise notpad", "y", "restore it",
+  "create a folder called ARC Demo in Documents", "copy report.txt from Documents to ARC Demo in Documents", "copy report.txt from Documents to Documents/ARC Demo",
+  "search youtube for lofi music", "open calculator then delete report.txt", "move report.txt from Documents to C:\\Windows", "close notepad", "trace",
+  "routines add morning setup: open notepad then open github.com", "run morning setup", "history on", "history"], open("c.json", "w"))
+subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", "c.json", "r.json"], timeout=400, creationflags=16)
+for step in json.load(open("r.json")): print(step["printed"]); print("   ", [v for v in step["windows"].values()], flush=True)
+print(sorted(str(p.relative_to(docs)) for p in docs.rglob("*")))

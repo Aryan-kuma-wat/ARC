@@ -962,6 +962,9 @@ class TestGrammar(unittest.TestCase):
         for command, expected in {
             "Create a folder called Reports in Documents": folder("Documents/Reports"),
             "make a new Reports folder inside my Documents": folder("Documents/Reports"),
+            "make a new folder in Documents called Reports": folder("Documents/Reports"),
+            'add a folder in my Documents named "a in b"': folder("Documents/a in b"),
+            "new folder Reports in Documents": folder("Documents/Reports"),
             "create folder Documents/New Things": folder("Documents/New Things"),
             'please make a directory named "a in b" on my Desktop': folder("Desktop/a in b"),
             "Move report.docx from Downloads to Documents/Reports": move("Downloads/report.docx", "Documents/Reports"),
@@ -998,7 +1001,8 @@ class TestGrammar(unittest.TestCase):
                 self.assertEqual(self.parsed(command)[0], goal)
 
     def test_place_first_and_should_be_called_leave_unclear_text_alone(self):
-        for command in ("notepad should be called editor", "what should notes.txt be called",
+        for command in ("create a folder in Documents called A in Downloads", "make a folder in Documents called A please",
+                        "new folder", "notepad should be called editor", "what should notes.txt be called",
                         "notes.txt should be called b.txt?", "notes.txt should be called b.txt instead",
                         "the Reports folder should be called Archive tomorrow", "in Documents make a new folder",
                         "in Documents make another folder", "in Documents create a folder called A in Downloads",

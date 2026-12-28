@@ -117,7 +117,7 @@ class TestSearchAddress(WebTestCase):
                     parts = urllib.parse.urlsplit(url)
                     self.assertEqual((parts.scheme, parts.netloc, parts.path, parts.fragment),
                                      ("https", fixed.netloc, fixed.path, ""))
-                    self.assertEqual(urllib.parse.parse_qsl(parts.query, keep_blank_values=True), [("q", text)])
+                    self.assertEqual(urllib.parse.parse_qsl(parts.query, keep_blank_values=True), [("search_query" if engine == "youtube" else "q", text)])
                     self.assertRegex(url[len(prefix):], r"\A[A-Za-z0-9_.~%+-]+\Z")
 
     def test_unusable_text_is_refused(self):
@@ -147,8 +147,9 @@ class TestSearchAddress(WebTestCase):
         with mock.patch.dict(os.environ, ARC_SEARCH_ENGINE=" Bing "):
             self.assertTrue(WebResolver.search_url("x").startswith("https://www.bing.com/"))
             self.assertTrue(WebResolver.search_url("x", "google").startswith("https://www.google.com/"))
-        with mock.patch.dict(os.environ, ARC_SEARCH_ENGINE="https://evil.example/?q="):
-            self.assert_nothing_runs("search the web for rust")
+        for engine in ("https://evil.example/?q=", "youtube"):  # YouTube is searched only when the user names it
+            with mock.patch.dict(os.environ, ARC_SEARCH_ENGINE=engine):
+                self.assert_nothing_runs("search the web for rust")
 
 
 class TestSearchGrammar(WebTestCase):
@@ -171,6 +172,10 @@ class TestSearchGrammar(WebTestCase):
             ("find out about Rust Ownership on the internet", "Rust Ownership", None),
             ("find the best laptops on Bing", "the best laptops", "bing"),
             ('find "my tax return" online', "my tax return", None),
+            ("search youtube for Cats", "Cats", "youtube"),
+            ("search cats on YouTube", "cats", "youtube"),
+            ("search for cats on you tube please", "cats", "youtube"),
+            ("search cats on the web", "cats", None),
         ):
             with self.subTest(command=command):
                 intent = parse_search_command(command)
@@ -185,7 +190,7 @@ class TestSearchGrammar(WebTestCase):
             "search yahoo for rust", "find a dal recipe", "find my tax return online", "find our photos on the web",
             "find salary-2026.xlsx on google", "find the document on the web", "find a file online", "find it online",
             "find something on the internet", "find me online", "find out who is online", "find friends who are online",
-            "find out if my boss is online",
+            "find out if my boss is online", "search youtube", "search it on youtube", "search cats", "play cats on youtube",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(parse_search_command(command))

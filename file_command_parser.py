@@ -25,7 +25,9 @@ def _pattern(text: str) -> "re.Pattern[str]":
 
 
 _CREATE = (
-    _pattern(rf"(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\s+(?:(?:called|named)\s+)?"
+    _pattern(rf"(?:create|make|add)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\s+{_IN}\s+(?P<place>{_TEXT})"
+             rf"\s+(?:called|named)\s+(?P<name>{_TEXT})"),
+    _pattern(rf"(?:(?:create|make)\s+(?:a\s+)?(?:new\s+)?|new\s+)(?:folder|directory)\s+(?:(?:called|named)\s+)?"
              rf"(?P<name>{_TEXT})(?:\s+{_IN}\s+(?P<place>{_TEXT}))?"),
     _pattern(rf"(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?P<name>{_TEXT})\s+(?:folder|directory)"
              rf"\s+{_IN}\s+(?P<place>{_TEXT})"),
@@ -137,6 +139,8 @@ def parse_file_command(command: str) -> Optional[Intent]:
         m = pattern.fullmatch(text)
         if m:
             name = m["name"].strip()
+            if pattern is _CREATE[0] and not _is_quoted(name) and _NOT_JUST_A_NAME.fullmatch(name):
+                return None
             name = name[1:-1] if _is_quoted(name) else name
             path = f"{_place(m['place'])}/{name}" if m["place"] else name
             return intent("CREATE_FOLDER", {"path": path}, "folder_create")

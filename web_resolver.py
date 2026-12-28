@@ -31,6 +31,7 @@ SEARCH_ENGINES: Mapping[str, Tuple[str, str]] = MappingProxyType({
     "duckduckgo": ("DuckDuckGo", "https://duckduckgo.com/?q="),
     "google": ("Google", "https://www.google.com/search?q="),
     "bing": ("Bing", "https://www.bing.com/search?q="),
+    "youtube": ("YouTube", "https://www.youtube.com/results?search_query="),  # only when the user names it
 })
 DEFAULT_SEARCH_ENGINE = "duckduckgo"
 MAX_SEARCH_URL_CHARS = 2000  # what the permission prompt can show in full
@@ -298,7 +299,7 @@ class WebResolver:
     def search_engine(engine: Optional[str] = None) -> Tuple[str, str]:
         """(shown name, address prefix) of ``engine``, or of the default one (ARC_SEARCH_ENGINE env var)."""
         key = engine or os.environ.get("ARC_SEARCH_ENGINE", "").strip().lower() or DEFAULT_SEARCH_ENGINE
-        if key not in SEARCH_ENGINES:
+        if key not in SEARCH_ENGINES or (key == "youtube" and not engine):
             raise SearchError(f"Unknown search engine '{key}'. Use one of: {', '.join(SEARCH_ENGINES)}.")
         return SEARCH_ENGINES[key]
 

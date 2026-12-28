@@ -55,7 +55,7 @@ OFFLINE_DISCLOSURE = (
 )
 
 
-VERSION = "0.9.5"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
+VERSION = "0.9.6"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
 VERSION_COMMANDS = ("version", "--version")
 HELP_COMMANDS = ("help", "?", "what can you do")
 HELP = """Type what you want, for example:
@@ -63,6 +63,7 @@ HELP = """Type what you want, for example:
   open github.com
   open notepad then open calculator
   search the web for rust ownership
+  search youtube for piano music
   create a folder called Reports in Documents
   move report.docx from Downloads to Documents
 One well-known app, Store app or website that you name exactly opens at once. For everything else ARC shows you the
