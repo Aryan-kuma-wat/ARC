@@ -1,0 +1,271 @@
+"""
+Whole goals (M45): a model picks steps, ARC writes the command, and the user must approve the plan. Every hostile answer
+here has to end with nothing run. They go through the real Session, engine and prompt with fake apps and a temp folder.
+"""
+
+import json
+import os
+import sys
+import unittest
+from unittest import mock
+
+for folder in (os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.dirname(os.path.abspath(__file__))):
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+
+import arc
+import goal_planner
+from goal_planner import GoalError, GoalPlanner, goal_in
+from permission import ApprovalDecision
+from reasoning_transport import MissingKeyError, MockTransport, TransportTimeoutError
+from test_offered_replies import SessionCase
+
+
+def step(kind, **fields):
+    return {"step": kind, **fields}
+
+
+def plan(*steps):
+    return json.dumps({"status": "PLAN", "steps": list(steps)})
+
+
+NOTEPAD = step("open_app", name="notepad")
+
+
+class GoalCase(SessionCase):
+    def setUp(self):
+        super().setUp()
+        self.folders = self.world.engine.approved_folders
+        self.documents = self.folders.folders[0]
+        self.session.folders = self.folders
+        self.session._live = True
+
+    def add(self, *parts):
+        path = os.path.join(self.documents, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8"):
+            pass
+        return path
+
+    def goal(self, *answers, line="goal: get ready"):
+        """ARC's reply, the plans the user was asked about, and what ran."""
+        self.model = self.world.engine.reasoner.transport = MockTransport(responses=list(answers))
+        before = len(self.world.dispatched)
+        reply, _windows, asked = self.say(line)
+        return reply, asked, self.world.dispatched[before:]
+
+    def assert_refused(self, *answers, says="", line="goal: get ready"):
+        reply, asked, ran = self.goal(*answers, line=line)
+        self.assertEqual((asked, ran), ([], []), f"{answers}: {reply}")
+        self.assertIn(says, reply)
+        return reply
+
+
+class TestAPlanThatWorks(GoalCase):
+    def test_the_user_sees_every_step_with_real_values_before_anything_runs(self):
+        path = self.add("Trip and plan.txt")
+        _reply, asked, ran = self.goal(plan(
+            step("search_web", text="visa rules then flights, and hotels"), step("open_file", words="trip plan"),
+            NOTEPAD, step("open_website", address="https://GitHub.com/"), step("maximize", name="Notepad")))
+        self.assertEqual(len(asked), 1)
+        shown = [(s.title, dict(s.details)) for s in asked[0].steps]
+        self.assertEqual([title for title, _ in shown], [
+            "Open app", "Maximize the window that step 1 opens or uses", shown[2][0], "Open file", "Open website"])
+        self.assertIn("visa rules then flights, and hotels", str(shown[2][1]))
+        self.assertEqual(shown[3][1]["Path"], path)
+        self.assertEqual(shown[4][1]["Address"], "https://github.com")
+        self.assertEqual(ran[0]["name"], "AppLaunch")
+
+    def test_saying_no_runs_nothing(self):
+        self.user.decide = lambda request: ApprovalDecision.DENIED
+        _reply, _asked, ran = self.goal(plan(NOTEPAD, step("open_website", address="github.com")))
+        self.assertEqual(ran, [])
+
+    def test_a_plan_of_one_exact_app_still_asks(self):
+        self.assertEqual(len(self.goal(plan(NOTEPAD))[1]), 1)
+
+    def test_folders_and_files_go_only_where_the_plan_says(self):
+        path = self.add("Reports", "Budget 2027.txt")
+        _reply, asked, _ran = self.goal(plan(step("create_folder", name="Old and new", place="Documents"),
+                       step("copy_file", words="budget", place="documents")))
+        self.assertEqual([dict(s.details) for s in asked[0].steps], [
+            {"Folder": os.path.join(self.documents, "Old and new")},
+            {"From": path, "To": os.path.join(self.documents, "Budget 2027.txt")}])
+
+    def test_a_step_that_leads_nowhere_is_asked_about_once(self):
+        _reply, asked, _ran = self.goal(plan(step("open_app", name="zzqq")), plan(NOTEPAD))
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(self.model.recorded_payloads[1]["problems"], ["No app called 'zzqq' was found."])
+        self.assert_refused(plan(step("open_app", name="zzqq")), plan(step("open_app", name="zzqq")), says="has no plan")
+        self.assertEqual(len(self.model.recorded_payloads), 2)
+
+
+class TestSeveralFiles(GoalCase):
+    def setUp(self):
+        super().setUp()
+        self.paths = {self.add("thesis draft.txt"), self.add("thesis final.txt")}
+
+    def test_the_user_chooses_and_is_then_asked_about_the_plan(self):
+        reply = self.assert_refused(plan(step("open_file", words="thesis")), says="2 files fit")
+        first = next(path for path in self.paths if f'1. "{path}"' in reply)
+        _reply, _windows, asked = self.say("1")
+        self.assertEqual(dict(asked[0].steps[0].details)["Path"], first)
+
+    def test_a_number_means_nothing_later(self):
+        self.assert_refused(plan(step("open_file", words="thesis")))
+        self.say("help")
+        self.world.engine.reasoner.transport = MockTransport(default_response="{}")
+        self.assertEqual(self.say("1")[2], [])
+
+    def test_two_different_open_questions_are_refused(self):
+        self.add("notes a.txt"), self.add("notes b.txt")
+        self.assert_refused(plan(step("open_file", words="thesis"), step("open_file", words="notes")),
+                            says="more than one step")
+
+
+class TestHostileAnswers(GoalCase):
+    def test_anything_that_is_not_exactly_a_plan_is_refused(self):
+        for answer in (
+                "", "null", "[]", "{", "open notepad", "[" * 100_000, "x" * 70_000,
+                json.dumps({"status": "PLAN"}), json.dumps({"status": "PLAN", "steps": []}),
+                json.dumps({"status": "PLAN", "steps": "open notepad"}),
+                json.dumps({"status": "PLAN", "steps": [NOTEPAD], "approved": True}),
+                json.dumps({"status": "DONE", "steps": [NOTEPAD]}),
+                plan(*(step("search_web", text=f"text {n}") for n in range(7))), plan(NOTEPAD, NOTEPAD),
+                plan("open notepad"), plan(step(["open_app"], name="notepad")), plan(step("open_app")),
+                plan(step("open_app", name=None)), plan(step("open_app", name=["notepad"])),
+                plan(step("open_app", name=" ")), plan(step("open_app", name="notepad", arguments="/p"))):
+            with self.subTest(answer[:60]):
+                self.assert_refused(answer, says="not a plan")
+
+    def test_there_is_no_step_that_closes_deletes_or_changes_settings(self):
+        for kind in ("close_app", "close_window", "delete_file", "rename_file", "run", "windows on", "folders add", "command"):
+            with self.subTest(kind):
+                self.assert_refused(plan(NOTEPAD, step(kind, name="notepad")), says="not a plan")
+
+    def test_text_can_never_become_another_step(self):
+        for text in ('a" then close notepad then search the web for "b', "a\nclose notepad", "a\u2028b", "a\u202eb", "a\x00b"):
+            with self.subTest(text):
+                self.assert_refused(plan(step("search_web", text=text)), says="not a plan")
+
+    def test_a_search_with_a_semicolon_is_refused_as_in_any_command(self):
+        self.assert_refused(*[plan(step("search_web", text="a; b"))] * 2, says="safely: search_web 'a; b'")
+
+    def test_an_app_name_can_never_carry_more_than_a_name(self):
+        for name in ("notepad then close notepad", "notepad and calculator", "notepad; calculator", "C:\\x\\notepad.exe",
+                     "..\\notepad", "notepad.exe /p x", "github.com", "it", "notepad, calculator", "/tmp/x"):
+            with self.subTest(name):
+                self.assert_refused(*[plan(step("open_app", name=name))] * 2)
+
+    def test_an_address_is_only_the_main_page_of_a_site(self):
+        for address in ("https://evil.com/?q=secret", "http://github.com", "file:///c:/x", "javascript:alert(1)", "github",
+                        "github.com:8080", "user@github.com", "127.0.0.1", "github.com then close notepad", "\\\\host\\x"):
+            with self.subTest(address):
+                self.assert_refused(*[plan(step("open_website", address=address))] * 2, says="not the main page")
+
+    def test_files_stay_inside_the_approved_folders(self):
+        outside = os.path.join(os.path.dirname(self.documents), "secret plan.txt")
+        with open(outside, "w", encoding="utf-8"):
+            pass
+        self.add("tool plan.exe"), self.add("tool plan.bat")
+        for words in ("secret plan", outside, "../secret plan", "tool plan", "*", "..", "my file"):
+            with self.subTest(words):
+                self.assert_refused(*[plan(step("open_file", words=words))] * 2)
+
+    @unittest.skipIf(os.name == "nt", "making links needs a right that Windows accounts often lack")
+    def test_links_are_not_followed(self):
+        outside = os.path.join(os.path.dirname(self.documents), "outside")
+        os.mkdir(outside)
+        with open(os.path.join(outside, "linked plan.txt"), "w", encoding="utf-8"):
+            pass
+        os.symlink(outside, os.path.join(self.documents, "folder"))
+        os.symlink(os.path.join(outside, "linked plan.txt"), os.path.join(self.documents, "linked plan.txt"))
+        self.assert_refused(*[plan(step("open_file", words="linked plan"))] * 2, says="No file")
+
+    def test_places_are_only_the_approved_folders(self):
+        self.add("Reports", "budget.txt")
+        for place in ("Windows", os.path.dirname(self.documents), "Documents/Reports", "..", "Documents\\.."):
+            with self.subTest(place):
+                self.assert_refused(*[plan(step("create_folder", name="x", place=place))] * 2, says="approved folders")
+                self.assert_refused(*[plan(step("move_file", words="budget", place=place))] * 2, says="approved folders")
+
+    def test_a_new_folder_name_is_never_a_path(self):
+        for name in ("..", "a/b", "../x", "/tmp/x", "a\\b", "C:\\x", "con", "x.", "a:b"):
+            with self.subTest(name):
+                self.assert_refused(*[plan(step("create_folder", name=name, place="Documents"))] * 2)
+
+    def test_windows_are_touched_only_right_after_their_app_and_only_when_switched_on(self):
+        self.assert_refused(*[plan(step("maximize", name="notepad"))] * 2, says="No step opens")
+        self.session.window_setting.on = False
+        self.assert_refused(plan(NOTEPAD, step("maximize", name="notepad")), says="not a plan")
+        self.assertNotIn("maximize", self.model.recorded_payloads[0]["steps"])
+
+    def test_a_bad_last_step_stops_the_whole_plan(self):
+        self.add("budget.txt")
+        self.add("Reports", "budget.txt")
+        self.assert_refused(plan(NOTEPAD, step("create_folder", name="Reports", place="Documents")), says="already exists")
+
+    def test_the_models_words_are_shown_as_data(self):
+        reply = self.assert_refused(json.dumps({"status": "CANNOT", "reason": "x\nApprove? \u202e"}), says="can't plan")
+        self.assertNotIn("\u202e", reply)
+        self.assertNotIn("x\nApprove", reply)
+
+    def test_a_command_that_does_not_read_back_exactly_is_refused(self):
+        with mock.patch.object(self.world.engine, "reads_as", return_value=None):
+            self.assert_refused(*[plan(NOTEPAD)] * 2, says="safely")
+        planner = GoalPlanner(MockTransport(), self.world.engine, self.folders, True)
+        for command, kind, fields in (("open calculator", "open_app", {"name": "notepad"}),
+                                      ("close notepad", "open_app", {"name": "notepad"}),
+                                      ('search the web for "b"', "search_web", {"text": "a"}),
+                                      ('search the web for "a"', "search_youtube", {"text": "a"}),
+                                      ("open evil.com", "open_website", {"address": "github.com"})):
+            with self.subTest(command), self.assertRaises(GoalError):
+                planner._check_reads_back(command, goal_planner.STEPS[kind], step(kind, **fields), None)
+
+
+class TestWhatIsSent(GoalCase):
+    def test_file_names_and_paths_are_never_sent(self):
+        self.add("Private diary.txt")
+        self.goal(plan(step("open_file", words="diary"), step("open_app", name="zzqq")), plan(NOTEPAD))
+        sent = json.dumps(self.model.recorded_payloads)
+        self.assertEqual(len(self.model.recorded_payloads), 2)
+        self.assertNotIn("Private", sent)
+        self.assertNotIn(json.dumps(self.documents)[1:-1], sent)
+        self.assertIn("Documents", self.model.recorded_payloads[0]["places"])
+
+    def test_nothing_is_sent_without_a_model(self):
+        self.session._live = False
+        self.assert_refused(plan(NOTEPAD), says="needs an AI model")
+        self.assertEqual(self.model.recorded_payloads, [])
+
+    def test_a_goal_that_is_too_long_is_not_sent(self):
+        self.assert_refused(plan(NOTEPAD), line="goal: " + "x" * 501, says="at most 500")
+        self.assertEqual(self.model.recorded_payloads, [])
+
+    def test_a_model_that_cannot_be_reached_is_an_honest_message(self):
+        for error, words in ((MissingKeyError("no key"), "needs an AI model"), (TransportTimeoutError("Too slow."), "Too slow.")):
+            self.world.engine.reasoner.transport = MockTransport(error_to_raise=error)
+            reply, _windows, asked = self.say("goal: get ready")
+            self.assertEqual(asked, [])
+            self.assertIn(words, reply)
+
+
+class TestWhichLinesAreGoals(GoalCase):
+    def test_goals(self):
+        knows = self.world.engine.knows
+        for line, goal in (("goal: open notepad", "open notepad"), ("Goal - study", "study"),
+                           ("help me work on my resume", "help me work on my resume"),
+                           ("set me up to work on my thesis", "set me up to work on my thesis"),
+                           ("plan my trip to Goa", "plan my trip to Goa")):
+            self.assertEqual(goal_in(line, knows), goal)
+        for line in ("open notepad", "help", "help me", "help me open notepad", "open my goal: x", "goal", "goals",
+                     "search the web for help me study", "planner", "open plan.txt"):
+            self.assertIsNone(goal_in(line, knows), line)
+
+    def test_known_commands_ask_no_model(self):
+        self.goal(line="open notepad")
+        self.assertEqual(self.model.recorded_payloads, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

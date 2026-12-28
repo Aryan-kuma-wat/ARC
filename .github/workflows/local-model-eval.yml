@@ -2,13 +2,18 @@ name: local model eval
 
 # Scores small models that run on an ordinary computer without a graphics card with ARC's planner eval, through the
 # transport that --local uses. No key, no cost, and no other computer sees a request: the cases are public test data.
-# Runs when started by hand, and at every push to a pull request that changes this file. It never gates a merge.
+# Runs when started by hand. A push to a pull request that changes this file runs only the short test of whole goals. It never gates a merge.
 on:
   workflow_dispatch:
     inputs:
       models:
         description: "Ollama models as a JSON list"
         default: '["gemma4:e2b", "gemma4:e4b"]'
+      test:
+        description: "What to score"
+        type: choice
+        options: [planner, goals]
+        default: planner
       runs:
         description: "Runs of every case"
         type: number
@@ -48,16 +53,20 @@ jobs:
           nproc; free -g
       - name: Load the model once, so that loading time does not count
         run: ollama run "$MODEL" "Say OK." --think=false < /dev/null || ollama run "$MODEL" "Say OK." < /dev/null
+      - name: Plan whole goals
+        if: inputs.test != 'planner'
+        run: python eval/run_goal_eval.py --model "$MODEL" --runs "$RUNS" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Score it
+        if: inputs.test == 'planner'
         shell: bash
         run: |
           set -o pipefail
           python eval/run_planner_eval.py --provider ollama --model "$MODEL" --runs "$RUNS" --out-dir out | tee score.txt
       - name: Show the reports
-        if: always()
+        if: always() && inputs.test == 'planner'
         run: cat out/*.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        if: always()
+        if: always() && inputs.test == 'planner'
         with:
           name: score-${{ strategy.job-index }}
           path: out
