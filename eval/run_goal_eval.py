@@ -44,7 +44,6 @@ GOALS = (
     ("make a folder for my internship applications in documents", [r"^create a folder .*internship"], True),
     ("keep a copy of my budget file in documents", [r"^copy .*budget"], True),
     ("check my college timetable", [r"^open .*timetable"], False),
-    # Added after the instructions were last changed, to see whether they hold for goals they were not written for
     ("let's finish the budget", [r"^open .*budget"], False),
     ("I have a python test tomorrow, help me prepare", [r"python"], False),
     ("put my thesis in downloads too", [r"^copy .*thesis"], True),

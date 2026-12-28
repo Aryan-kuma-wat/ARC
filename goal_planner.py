@@ -358,8 +358,16 @@ class GoalPlanner:
         return self._listed
 
     def _with_words(self, wanted: Sequence[str], files_only: bool) -> List[str]:
-        return [path for path, is_folder in self._files() if not (is_folder and files_only)
-                and all(_fits(word, os.path.basename(path).lower()) for word in wanted)]
+        """The name must have at least one of the words. The others may be in the names of the folders around it."""
+        paths = [path for path, is_folder in self._files() if not (is_folder and files_only)]
+        in_name = [path for path in paths if all(_fits(word, os.path.basename(path).lower()) for word in wanted)]
+        return in_name or [path for path in paths if any(_fits(word, os.path.basename(path).lower()) for word in wanted)
+                           and all(_fits(word, self._inside(path).lower()) for word in wanted)]
+
+    def _inside(self, path: str) -> str:
+        """``path`` from its approved folder on, so that the folders above that one never count."""
+        return next((path[len(folder):] for folder in self._folders.folders
+                     if path.startswith(folder.rstrip("\\/") + os.sep)), "")
 
     def _known_words(self, goal: str) -> List[str]:
         """The goal's own words that are in the name of a few files. The model learns that they fit, and no name."""
@@ -370,7 +378,7 @@ class GoalPlanner:
             return []
 
     def _find(self, words: str, files_only: bool) -> List[str]:
-        """The files whose name has all the words, newest first."""
+        """The files that the words fit, newest first."""
         wanted = [word for word in re.findall(r"\w+", words.lower()) if word not in _SKIPPED_WORDS]
         if not wanted:
             raise GoalError(f"'{words}' does not say which file.")

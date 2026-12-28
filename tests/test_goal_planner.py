@@ -100,6 +100,24 @@ class TestAPlanThatWorks(GoalCase):
         self.assertEqual(len(self.model.recorded_payloads), 2)
 
 
+class TestFindingAFile(GoalCase):
+    def found(self, words):
+        planner = GoalPlanner(MockTransport(), self.world.engine, self.folders, True)
+        return [os.path.basename(path) for path in planner._find(words, files_only=True)]
+
+    def test_words_may_be_in_the_folders_around_the_file(self):
+        self.add("College", "timetable.pdf"), self.add("College", "fees.pdf"), self.add("timetable bus.pdf")
+        self.assertEqual(self.found("college timetable"), ["timetable.pdf"])
+        self.assertEqual(self.found("bus timetable"), ["timetable bus.pdf"])
+        for words in ("college", "home fees"):  # a folder alone, or a folder outside, is no file
+            with self.subTest(words), self.assertRaises(GoalError):
+                self.found(words)
+
+    def test_a_short_word_starts_a_word_of_the_name(self):
+        self.add("placeholder.txt"), self.add("old plan.txt")
+        self.assertEqual(self.found("old"), ["old plan.txt"])
+
+
 class TestSeveralFiles(GoalCase):
     def setUp(self):
         super().setUp()

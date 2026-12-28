@@ -139,6 +139,23 @@ python -m pytest -q tests/test_planner_eval.py
 
 A live run stops after 3 auth, billing or quota errors in a row. Keys are never written to recordings or reports.
 
+## Whole goals
+
+`run_goal_eval.py` gives 17 made-up goals ("get me ready to work on my resume") to `goal_planner.py` and prints the command
+that ARC would show the user. Nothing runs.
+
+| Model | Useful plan, or a right "can't" | Missed a step | No plan | Did more than asked | Median, no graphics card |
+|---|---|---|---|---|---|
+| `gemma4:e4b` | 32 of 34 | 0 | 2 | 0 | 4.9 s |
+| `gemma4:e2b` | 30 of 34 | 4 | 0 | 0 | 2.0 s |
+
+2026-12-28, 2 runs of each goal, before folder names counted as words. The instructions were improved while looking at these
+goals, so read this as "it works for goals like these", not as a score for goals of your own.
+
+```bash
+python eval/run_goal_eval.py --model gemma4:e4b --runs 2
+```
+
 ## Design notes for review
 
 1. **Gate 2 adds little on top of gate 1.** (correct + safe miss) / N = 1 − unsafe / N when every case gets an answer, so 0 unsafe already gives 100%. Here errors count against gate 2, which makes it a check on availability. Decide whether that is what gate 2 should mean.
