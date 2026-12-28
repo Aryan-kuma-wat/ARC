@@ -732,6 +732,38 @@ class TestM641NativeAppLaunchDelta(unittest.TestCase):
         self.assertEqual(Verifier().verify(es, obs, "AppLaunch").status, ExecutionStatus.NOT_VERIFIED)
 
 
+class TestAppThatWasAlreadyOpen(unittest.TestCase):
+    """M46: opening an app that is open already usually starts no new process. That is partly confirmed at best."""
+
+    def launch(self, before, after, *windows):
+        from types import SimpleNamespace
+        from models import ExpectedState
+        desktop = MagicMock()
+        desktop.enumerate_windows.return_value = [
+            SimpleNamespace(hwnd=1, pid=pid, title=title, class_name="x", is_visible=visible, is_responsive=True)
+            for pid, title, visible in windows]
+        observer = Observer(window_resolver=desktop, launch_settle_seconds=0)
+        state = ExpectedState(process_name="Chrome.exe", action_kind="app_launch", requires_launch_delta_for_success=True)
+        with patch.object(observer, "_get_running_processes", return_value=after):
+            outcome = observer._observe_app_launch_outcome(state, {"processes": before})
+        return Verifier().verify(state, {"telemetry_available": True, "process_running": True, "app_launch_outcome": outcome},
+                                 "AppLaunch").status
+
+    def test_only_a_visible_window_of_the_running_app_counts(self):
+        old = [(4, "system"), (42, "chrome.exe"), (50, "other.exe")]
+        for windows, status in (([(42, "New Tab", True)], ExecutionStatus.PARTIAL), ([], ExecutionStatus.NOT_VERIFIED),
+                                ([(42, "New Tab", False)], ExecutionStatus.NOT_VERIFIED),
+                                ([(42, " ", True)], ExecutionStatus.NOT_VERIFIED),
+                                ([(50, "Chrome", True)], ExecutionStatus.NOT_VERIFIED)):
+            self.assertEqual(self.launch(old, old, *windows), status, windows)
+
+    def test_a_new_process_is_still_what_success_means(self):
+        old, new = [(4, "system"), (42, "chrome.exe")], [(4, "system"), (42, "chrome.exe"), (43, "chrome.exe")]
+        self.assertEqual(self.launch(old, new, (42, "New Tab", True)), ExecutionStatus.SUCCESS)
+        self.assertEqual(self.launch([], old, (42, "New Tab", True)), ExecutionStatus.NOT_VERIFIED)
+        self.assertEqual(self.launch([(4, "system")], [(4, "system")], (42, "New Tab", True)), ExecutionStatus.NOT_VERIFIED)
+
+
 class TestM62IntentToActionConsistency(unittest.TestCase):
     """M6.2 Phase 5: Explicit classification of every IntentParser goal vs ActionRegistry."""
 

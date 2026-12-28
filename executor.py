@@ -677,10 +677,11 @@ class Executor:
                 if not ok_bp:
                     return False, f"Execution blocked: {bp_reason}"
 
-            # Use --new-window flag to force browser to open URL directly
+            # Without --new-window, so that an open browser gets a tab and not one more window: two windows of one
+            # browser would leave "maximize brave" without a certain target (M46).
             # Pass argument list with shell=False (default) to prevent shell execution
             self.last_browser_process = subprocess.Popen(
-                [launch_browser, "--new-window", url_clean], **outside_terminal(""))
+                [launch_browser, url_clean], **outside_terminal(""))
             return True, f"Opened in browser"
         except Exception as e:
             return False, f"Failed to open website: {str(e)}"

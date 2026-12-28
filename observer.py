@@ -465,7 +465,12 @@ class Observer:
                 alive_pids = sorted(confirm_pids - before_pids)
 
         new_pids = alive_pids if available else []
+        # An app that was open already often takes over from the program that ARC started, so there is no new process (M46).
+        open_window = available and not new_pids and any(
+            window["pid"] in before_pids & after_pids and window["is_visible"] and (window["title"] or "").strip()
+            for window in self._capture_window_snapshot() or [])
         return {
+            "was_open_window": open_window,
             "process_telemetry_available": available,
             "already_running": bool(before_pids),
             "candidate_pids": sorted(candidate_pids) if available else [],
