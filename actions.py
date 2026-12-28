@@ -1925,6 +1925,14 @@ class BaseWindowAction(Action, ABC):
 
         if not matches:
             return False, f"Window not found matching target '{target_clean}'.", None, "WINDOW_NOT_FOUND", []
+        if len(matches) > 1 and not visible:
+            return (
+                False,
+                f"'{target_clean}' has no window on the screen. If it is still starting, wait a moment and try again.",
+                None,
+                "NO_VISIBLE_WINDOW",
+                [],
+            )
         if len(matches) > 1:
             hwnds = [m.hwnd for m in matches]
             cand_desc = ", ".join(f"{m.title!r} (HWND {m.hwnd})" for m in matches)
