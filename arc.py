@@ -16,10 +16,7 @@ from execution_memory import KEEP_DAYS, ExecutionMemory, MemoryStoreError, make_
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
 from gemini_reasoner import GeminiReasoner
 from goal_planner import GoalError, GoalPlanner, goal_in
-<<<<<<< HEAD
 from models import ExecutionStatus
-=======
->>>>>>> origin/main
 from offered_replies import Reply
 from reasoning_transport import MissingKeyError, OllamaTransport, TransportError, gemini_key_is_set, local_model_name
 from recovery import steps_left

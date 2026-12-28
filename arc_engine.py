@@ -1970,12 +1970,12 @@ class ArcEngine:
         for look in range(int(seconds / self._APPS_INTERVAL)):
             if look:
                 time.sleep(self._APPS_INTERVAL)
-            missing = [app for app in apps if not self._has_window(app)]
+            missing = [app for app in apps if not self._shows_window(app)]
             if not missing:
                 break
         return missing
 
-    def _has_window(self, app: str) -> bool:
+    def _shows_window(self, app: str) -> bool:
         try:
             wanted = WindowFocusAction(app, self.window_resolver)
             return wanted.open_window() is not None or bool(wanted.fitting_windows())
