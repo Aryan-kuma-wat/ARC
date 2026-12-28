@@ -41,7 +41,7 @@ for label, wid, src in (("whatsapp", "9NKSQGP7F2NH", "msstore"), ("teams", "Micr
     ps(f"winget install --id {wid} --source {src} --accept-package-agreements --accept-source-agreements --disable-interactivity | Select -Last 1; Get-StartApps | ? Name -match '{label}' | fl Name,AppID")
 import json
 cmds = ["windows on"]
-for a in ("whatsapp", "teams", "camera"): cmds += [f"open {a}", f"maximize {a}", f"minimize {a}", f"restore {a}", f"close {a}"]
+for a in ("whatsapp", "teams", "camera"): cmds += [f"open {a}", f"maximize {a}", "help", "help", "help", "help", "help", "help", f"maximize {a}", f"minimize {a}", f"restore {a}", f"close {a}"]
 cmds += ["open outlook", "maximize it", "close it"]
 json.dump(cmds, open("c.json", "w"))
 subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", "c.json", "r.json"], timeout=500, creationflags=16)
