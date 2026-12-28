@@ -2265,6 +2265,10 @@ class WindowRestoreAction(BaseWindowAction):
         ok_post, post_info, post_msg, post_err = self._look_again(hwnd)
         if ok_post and post_info and post_info.display_state == WindowDisplayState.MAXIMIZED \
                 and target_info.display_state == WindowDisplayState.MINIMIZED:
+            if (post_info.pid, post_info.process_name) != (target_info.pid, target_info.process_name):
+                return False, f"Window HWND {hwnd} now belongs to another program.", {
+                    "status": "STALE_TARGET", "hwnd": hwnd, "target": target
+                }
             # Windows brings a window that was maximized before it was minimized back as maximized. "Restore" promises
             # the normal size, so that a move or resize can follow.
             ok_rst, _restored, rst_msg, rst_err = self._safe_resolver_call(
@@ -2330,7 +2334,10 @@ class WindowCloseAction(BaseWindowAction):
     - Revalidates target identity (HWND, PID) immediately before execution.
     - Refuses ambiguous, missing, stale, or externally altered targets.
     - Independent verification determines whether closure actually succeeded.
+    - Never closes the window that ARC runs in (as AppCloser refuses the programs ARC may run in).
     """
+
+    _OWN_WINDOW = "ARC does not close the window it runs in. Type 'exit' to end ARC."
 
     def __init__(
         self,
@@ -2366,6 +2373,8 @@ class WindowCloseAction(BaseWindowAction):
 
         if not target_info.is_visible or target_info.display_state == WindowDisplayState.HIDDEN:
             return False, f"Cannot close hidden window (HWND {hwnd})."
+        if self.window_resolver.is_own_window(target_info):
+            return False, self._OWN_WINDOW
 
         return True, "Validation successful."
 
@@ -2394,6 +2403,9 @@ class WindowCloseAction(BaseWindowAction):
             return False, f"Cannot close hidden window (HWND {hwnd}).", {
                 "status": "WINDOW_HIDDEN", "hwnd": hwnd, "target": target
             }
+
+        if self.window_resolver.is_own_window(target_info):
+            return False, self._OWN_WINDOW, {"status": "SAFETY_BLOCKED", "hwnd": hwnd, "target": target}
 
         # Execution-pipeline close authorization boundary (Milestone M5D.27 / Hardened M5D.28 / M5D.30)
         close_exc_box: List[Tuple[Optional[str], Optional[Dict[str, Any]]]] = []

@@ -168,6 +168,38 @@ class TestM634LiveForegroundIdentityBinding(unittest.TestCase):
                 result = eng.process_command_to_result(command)
                 self.assertEqual((result.status, wr.calls), (ExecutionStatus.SUCCESS, [call]), result.message)
 
+    def test_arc_never_closes_the_window_it_runs_in(self):
+        """Audit of M33, MEDIUM-1: with no app remembered, "close it" closed the terminal that ran ARC."""
+        for remembered in (None, "notepad"):
+            for command in ("close it", "minimize it", "close active window", "close window ARC.exe"):
+                if remembered and command == "minimize it":
+                    continue  # that is Notepad
+                with self.subTest(command, remembered=remembered), patch.dict(os.environ, _clean_env(), clear=True):
+                    eng, wr = self._typing_in_arc()
+                    eng.context_store._context.active_app = eng.context_store._context.last_opened_app = remembered
+                    result = eng.process_command_to_result(command)
+                    self.assertNotEqual(result.status, ExecutionStatus.SUCCESS)
+                    self.assertEqual(wr.calls, [], result.message)
+        with patch.dict(os.environ, _clean_env(), clear=True):
+            _eng, wr = self._typing_in_arc()
+            action = WindowCloseAction(target="ARC.exe", window_resolver=wr, match_mode="title")
+            self.assertEqual(action.validate(), (False, action._OWN_WINDOW))
+            wr.is_own_window = lambda _window: False
+            self.assertTrue(action.validate()[0])
+            wr.is_own_window = lambda _window: True  # known only after the check
+            ok, message, data = action.execute()
+            self.assertEqual((ok, message, data["status"], wr.calls), (False, action._OWN_WINDOW, "SAFETY_BLOCKED", []))
+
+    def test_closing_is_never_redirected_to_the_last_app(self):
+        """Every close goal, also one that no typed command produces."""
+        eng, wr = self._typing_in_arc()
+        for goal in ("CLOSE", "CLOSE_WINDOW"):  # a tab is refused before that
+            with self.subTest(goal):
+                intent = Intent(goal=goal, entities={"target": "it"}, raw_command="close it")
+                got, answer = ContextResolver().resolve(intent, eng.context_store.get_context(), window_resolver=wr)
+                self.assertEqual((got, answer.status), (intent, ResolutionStatus.AMBIGUOUS))
+                self.assertIn("closes every window", answer.clarification_message)
+
     def test_arcs_own_window_in_front_changes_nothing_else(self):
         def second_notepad(wr):
             wr.add_window(WindowInfo(

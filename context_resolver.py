@@ -287,6 +287,15 @@ class ContextResolver:
 
         # Explicit "active window" / "current window" binds the fresh foreground observation
         if not is_active_explicit:
+            if not context.active_app and raw_ref in ("it", "that") and window_resolver.is_own_window(fg_win) is True:
+                return intent, ContextResolutionResult(
+                    status=ResolutionStatus.UNAVAILABLE,
+                    clarification_message=(
+                        f"Could not resolve '{raw_ref}': ARC's own window is in front, and ARC doesn't know which app "
+                        f"you used last. Please name the app."
+                    ),
+                    candidates=[],
+                )
             # Generic pronoun/demonstrative ("it", "this window", "that window"):
             # Reject unexplained stored active/last_opened disagreement OR stored vs live foreground conflict.
             if (

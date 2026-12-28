@@ -11,6 +11,7 @@ COVERS:
 
 import sys
 import unittest
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
 from typing import List, Optional
 
@@ -179,6 +180,23 @@ class TestMockRestoreAction(BaseRestoreActionTestSetup):
         self.assertTrue(succ, msg)
         self.assertEqual((data["status"], data["already"]), ("SUCCESS", True))
         sent.assert_not_called()
+
+    def test_the_second_restore_needs_the_same_program(self):
+        """Audit of M33, LOW-1: the handle can belong to another window by then."""
+        self.resolver.set_window_display_state(101, WindowDisplayState.MINIMIZED)
+        calls = []
+
+        def restore(hwnd):
+            calls.append(hwnd)
+            old = self.resolver.remove_window(hwnd)
+            self.resolver.add_window(replace(old, pid=old.pid + 1, display_state=WindowDisplayState.MAXIMIZED))
+            return True
+
+        action = WindowRestoreAction(target="Notepad", window_resolver=self.resolver)
+        self.assertTrue(action.validate()[0])
+        with patch.object(self.resolver, "restore_window", side_effect=restore):
+            ok, _message, data = action.execute()
+        self.assertEqual((ok, data["status"], calls), (False, "STALE_TARGET", [101]))
 
     def test_a_window_that_was_maximized_before_it_was_minimized_gets_its_normal_size(self):
         """Seen on a home computer: Windows brought Notepad back maximized, and the move after it was refused."""
