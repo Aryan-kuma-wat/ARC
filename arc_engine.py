@@ -45,7 +45,7 @@ from reasoning_transport import (
 from permission import PlanApprover, typed_open
 from phrase_normalizer import PhraseNormalizer
 from plan_validator import PlanValidator
-from window_resolver import IWindowResolver, WindowResolverError
+from window_resolver import IWindowResolver, WindowResolverError, is_starting_store_app
 from actions import (
     is_positional_or_relational_window_target,
     is_raw_numeric_window_target,
@@ -1540,9 +1540,9 @@ class ArcEngine:
                             # The antecedent ran, but ARC has no verified PID for what it opened, so the
                             # window this step would act on cannot be tied to it: refuse before dispatch.
                             msg = (f"Cannot confirm which window step {antecedent} opened, so '{action_cmd}' "
-                                   f"was not run. This happens with apps that hand off to another process "
-                                   f"(e.g. Store apps). Name the window by its title instead; note that "
-                                   f"'close <app>' closes every instance of that app.")
+                                   f"was not run: {(expected_identity or {}).get('why') or self._HANDED_OFF}. "
+                                   f"Once its window is open, you can type this step with the app's name; note that "
+                                   f"'close <app>' closes every window of that app.")
                             executed_results.append((action_cmd, msg))
                             self._log_chain_step(step_log, i, action_cmd, ExecutionStatus.FAILED,
                                                  FailureCategory.ACTION_VALIDATION_FAILED, step_before,
@@ -1766,19 +1766,21 @@ class ArcEngine:
         except Exception:
             return None
 
-    _NEW_WINDOW_CHECKS, _NEW_WINDOW_INTERVAL = 50, 0.1
+    _NEW_WINDOW_CHECKS, _NEW_WINDOW_INTERVAL = 150, 0.1  # a home computer can need many seconds to start an app
+    _OLD_WINDOW_CHECKS = 50  # looks in a row before a window that was open before, or never settles, is taken
+    _HANDED_OFF = "Windows did not tell ARC which program it started"
     _SETTLED_AFTER = 10  # looks in a row at which a new Store window has the same size, place and state
 
     def _wait_for_opened_window(self, identity: Optional[Dict[str, Any]],
                                 closes: bool = True) -> Optional[Dict[str, Any]]:
         """
-        What an app launch opened, once its window is in front, or ``identity`` as it was after about five seconds; the
-        checks that follow then refuse. Read-only.
+        What an app launch opened, once its window is in front, or after about 15 seconds ``identity`` as it was, with
+        ``why``; the checks that follow then refuse. Read-only.
 
         ARC cannot follow a Store app by process, because Windows starts it and one shared program owns its window. Its
         window is accepted if it is in front, Windows says that it shows the app that ARC opened, and it is new. A
-        window that was open before is accepted only at the end of the wait, if it is still the app's only one: until
-        then a new one may be on its way. A step that ``closes`` something never gets such a window.
+        window that was open before is accepted only after about five seconds, if it is still the app's only one: until
+        then a new one may be on its way. Windows can keep further, hidden windows of the app; those don't count. A step that ``closes`` something never gets such a window.
 
         A Store app that is still starting puts its window back to the size it had before, which undoes a step that ran
         too early (seen with Settings on Windows). So any other step waits until the new window stays as it is for
@@ -1789,16 +1791,20 @@ class ArcEngine:
         pids, app_id = identity.get("pids") or [], identity.get("store_app_id")
         before = identity.get("windows_before")
         shown_again = None  # an old window that is in front and the app's only one, at the last look
-        new, last_look, unchanged = None, None, 0
-        for _ in range(self._NEW_WINDOW_CHECKS):
-            shown_again = new = None
+        new, last_look, unchanged, usable = None, None, 0, 0
+        for look_number in range(1, self._NEW_WINDOW_CHECKS + 1):
+            shown_again = new = front = None
+            shown: list = []
             try:
                 front = self.window_resolver.get_foreground_window()
                 if front is not None and front.pid in pids:
                     return identity
+                if pids and look_number >= self._OLD_WINDOW_CHECKS and any(
+                        w.pid in pids and w.is_visible for w in self.window_resolver.enumerate_windows()):
+                    return identity  # its window is open behind another one; the step's own checks decide
                 if front is not None and app_id and not pids and before is not None:
                     shown = [w.hwnd for w in self.window_resolver.enumerate_windows()
-                             if (self.window_resolver.get_store_app_id(w) or "").lower() == app_id.lower()]
+                             if w.is_visible and (self.window_resolver.get_store_app_id(w) or "").lower() == app_id.lower()]
                     if front.hwnd in shown and front.hwnd not in before:
                         new = {"pids": [], "hwnds": [front.hwnd]}
                         look = (front.hwnd, front.display_state, front.x, front.y, front.width, front.height)
@@ -1809,13 +1815,32 @@ class ArcEngine:
                     if shown == [front.hwnd]:
                         shown_again = front.hwnd
             except Exception:
-                return identity
+                return {**identity, "why": "ARC could not read the open windows"}
+            usable = usable + 1 if new is not None or shown_again is not None else 0
+            if usable >= self._OLD_WINDOW_CHECKS:
+                break
             time.sleep(self._NEW_WINDOW_INTERVAL)
         if new is not None:
             return new
         if shown_again is not None and not closes:
             return {"pids": [], "hwnds": [shown_again]}
-        return identity
+        return {**identity, "why": self._why_no_window(app_id, front, shown, before)}
+
+    def _why_no_window(self, app_id: Any, front: Any, shown: list, before: Any) -> str:
+        """What the last look at the windows showed, for the user. Not used when ARC knows the process."""
+        seconds = round(self._NEW_WINDOW_CHECKS * self._NEW_WINDOW_INTERVAL)
+        in_front = f"'{front.title}' is in front" if front is not None else "no window is in front"
+        if not app_id or before is None:
+            return self._HANDED_OFF
+        if not shown:
+            if is_starting_store_app(front):
+                return f"after {seconds} seconds Windows still did not say which app the window in front belongs to"
+            return f"ARC saw no window of it within {seconds} seconds ({in_front})"
+        if front is None or front.hwnd not in shown:
+            return f"its window is open, but not in front ({in_front})"
+        if len(shown) > 1:
+            return "it has several windows that were open before"
+        return "its window was already open before this command, and ARC does not close such a window as 'it'"
 
     def _find_move_without_effect(self, prepared_steps: list, bindings: Dict[int, int]) -> Optional[Tuple[int, str]]:
         """

@@ -226,16 +226,17 @@ class TestMockMinimizeAction(BaseMinimizeActionTestSetup):
         self.assertEqual(data["status"], "WINDOW_HIDDEN")
         self.assertEqual(data["hwnd"], 501)
 
-    def test_7_already_minimized_target_refusal(self):
-        """Test 7: Already minimized window is refused for minimize."""
+    def test_7_already_minimized_target_needs_nothing(self):
+        """Test 7: An already minimized window is as asked (M33). Nothing is sent to it."""
         action = WindowMinimizeAction(target="Minimized Background Task", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
-        self.assertFalse(valid)
-        self.assertIn("already-minimized", val_msg)
+        self.assertTrue(valid, val_msg)
 
-        succ, msg, data = action.execute()
-        self.assertFalse(succ)
-        self.assertEqual(data["status"], "WINDOW_MINIMIZED")
+        with patch.object(self.resolver, "minimize_window") as sent:
+            succ, msg, data = action.execute()
+        self.assertTrue(succ, msg)
+        self.assertEqual((data["status"], data["already"]), ("SUCCESS", True))
+        sent.assert_not_called()
         self.assertEqual(data["hwnd"], 401)
 
     def test_8_target_disappears_before_execution(self):
@@ -258,9 +259,11 @@ class TestMockMinimizeAction(BaseMinimizeActionTestSetup):
         # Another process/user minimizes Notepad before action execution
         self.resolver.minimize_window(101)
 
-        succ, msg, data = action.execute()
-        self.assertFalse(succ)
-        self.assertEqual(data["status"], "WINDOW_MINIMIZED")
+        with patch.object(self.resolver, "minimize_window") as sent:
+            succ, msg, data = action.execute()
+        self.assertTrue(succ, msg)
+        self.assertEqual((data["status"], data["already"]), ("SUCCESS", True))
+        sent.assert_not_called()
 
     def test_13_dependency_injection_behavior(self):
         """Test 13: WindowMinimizeAction requires explicit IWindowResolver injection."""

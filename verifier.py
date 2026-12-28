@@ -158,8 +158,6 @@ class Verifier:
                         )
                     elif obs_display == expected_ds_val:
                         matched_conditions.append(f"Window display state is {expected_ds_val}")
-                    elif action_name == "WindowRestore" and obs_display == "MAXIMIZED" and expected_ds_val == "NORMAL":
-                        matched_conditions.append(f"Window display state is {obs_display} (restored from minimized)")
                     else:
                         unmatched_conditions.append(
                             f"Window display state is '{obs_display}', expected '{expected_ds_val}'"

@@ -167,8 +167,11 @@ class TestAuditATargetIntegrity(BaseAuditTestSetup):
             for ar in res.action_results:
                 self.assertEqual(ar["data"]["hwnd"], 101)
 
-    def test_state_dependent_chains_fail_closed_at_planning(self):
-        """State-dependent chains fail static planning because Planner does not simulate intermediate world state."""
+    def test_a_restore_after_a_step_that_changes_the_window_acts_on_the_new_state(self):
+        """
+        Until M33 planning refused these, because the window was still normal then. A window that already is as asked is
+        no error now, and every step looks at the window again just before it acts.
+        """
         state_dependent_chains = [
             [
                 Intent(goal="MINIMIZE_WINDOW", entities={"target": "Notepad"}),
@@ -180,9 +183,15 @@ class TestAuditATargetIntegrity(BaseAuditTestSetup):
             ],
         ]
         for chain in state_dependent_chains:
-            plan = self.planner.create_plan(chain)
-            self.assertFalse(plan.is_valid, "Planner must reject state-dependent chains at static validation")
-            self.assertIn("already in normal", plan.validation_error)
+            with self.subTest(chain[0].goal):
+                plan = self.planner.create_plan(chain)
+                self.assertTrue(plan.is_valid, plan.validation_error)
+                with patch.object(self.resolver, "restore_window", wraps=self.resolver.restore_window) as restore:
+                    for action in plan.actions:
+                        ok, message, _data = action.execute()
+                        self.assertTrue(ok, message)
+                restore.assert_called_once_with(101)
+                self.assertEqual(self.resolver.get_window_by_hwnd(101).display_state, WindowDisplayState.NORMAL)
 
     def test_stale_hwnd_rejection(self):
         """Stale HWND must be rejected upon execution."""

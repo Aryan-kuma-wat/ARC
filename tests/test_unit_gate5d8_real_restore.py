@@ -11,6 +11,7 @@ COVERS:
 
 import sys
 import unittest
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
 from typing import List, Optional
 
@@ -169,12 +170,51 @@ class TestMockRestoreAction(BaseRestoreActionTestSetup):
                         ok, message, _data = action.execute()
                 self.assertEqual(ok, works, message)
 
-    def test_target_already_in_non_minimized_state_refused(self):
-        """Target already in normal/non-minimized state is refused for restore."""
+    def test_target_already_in_normal_state_needs_nothing(self):
+        """A window that already has its normal size is as asked (M33). Nothing is sent to it."""
         action = WindowRestoreAction(target="Running Dashboard", window_resolver=self.resolver, match_mode="title")
         valid, val_msg = action.validate()
-        self.assertFalse(valid)
-        self.assertIn("already in normal", val_msg)
+        self.assertTrue(valid, val_msg)
+        with patch.object(self.resolver, "restore_window") as sent:
+            succ, msg, data = action.execute()
+        self.assertTrue(succ, msg)
+        self.assertEqual((data["status"], data["already"]), ("SUCCESS", True))
+        sent.assert_not_called()
+
+    def test_the_second_restore_needs_the_same_program(self):
+        """Audit of M33, LOW-1: the handle can belong to another window by then."""
+        self.resolver.set_window_display_state(101, WindowDisplayState.MINIMIZED)
+        calls = []
+
+        def restore(hwnd):
+            calls.append(hwnd)
+            old = self.resolver.remove_window(hwnd)
+            self.resolver.add_window(replace(old, pid=old.pid + 1, display_state=WindowDisplayState.MAXIMIZED))
+            return True
+
+        action = WindowRestoreAction(target="Notepad", window_resolver=self.resolver)
+        self.assertTrue(action.validate()[0])
+        with patch.object(self.resolver, "restore_window", side_effect=restore):
+            ok, _message, data = action.execute()
+        self.assertEqual((ok, data["status"], calls), (False, "STALE_TARGET", [101]))
+
+    def test_a_window_that_was_maximized_before_it_was_minimized_gets_its_normal_size(self):
+        """Seen on a home computer: Windows brought Notepad back maximized, and the move after it was refused."""
+        for sticks in (False, True):
+            with self.subTest(stays_maximized=sticks):
+                self.resolver.set_window_display_state(101, WindowDisplayState.MINIMIZED)
+                calls = []
+
+                def restore(hwnd):
+                    calls.append(hwnd)
+                    state = WindowDisplayState.MAXIMIZED if sticks or len(calls) == 1 else WindowDisplayState.NORMAL
+                    return self.resolver.set_window_display_state(hwnd, state)
+
+                action = WindowRestoreAction(target="Notepad", window_resolver=self.resolver)
+                self.assertTrue(action.validate()[0])
+                with patch.object(self.resolver, "restore_window", side_effect=restore):
+                    ok, message, _data = action.execute()
+                self.assertEqual((ok, calls), (not sticks, [101, 101]), message)
 
     def test_hidden_target_refused(self):
         """Hidden/invisible windows cannot be restored."""
@@ -234,9 +274,11 @@ class TestMockRestoreAction(BaseRestoreActionTestSetup):
         # Target becomes restored / NORMAL externally
         self.resolver.set_window_display_state(101, WindowDisplayState.NORMAL)
 
-        succ, msg, data = action.execute()
-        self.assertFalse(succ)
-        self.assertEqual(data["status"], "WINDOW_NOT_MINIMIZED")
+        with patch.object(self.resolver, "restore_window") as sent:
+            succ, msg, data = action.execute()
+        self.assertTrue(succ, msg)
+        self.assertEqual((data["status"], data["already"]), ("SUCCESS", True))
+        sent.assert_not_called()
 
     def test_native_api_failure_returns_action_failed(self):
         """Resolver/API failure during restore returns ACTION_FAILED."""

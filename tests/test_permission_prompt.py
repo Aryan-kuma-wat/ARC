@@ -124,6 +124,27 @@ class TestOneCommandPath(PermissionTestCase):
                 message, dispatched = self.both(command, switch_off)
                 self.assertEqual((message, dispatched), ("ARC is offline. Type 'start' to activate.", []))
 
+    def test_an_offline_arc_asks_no_model(self):
+        for entry in ("process_command", "process_command_to_result"):
+            for state, asked in ((ArcEngine.STATE_ACTIVE, True), (ArcEngine.STATE_INACTIVE, False)):
+                with self.subTest(entry=entry, state=state):
+                    world = self.world(ScriptedUser(YES))
+                    world.engine.state = state
+                    with mock.patch.object(world.engine.reasoner, "propose", side_effect=OSError("asked")) as model:
+                        try:
+                            getattr(world.engine, entry)("get my desk ready for work")
+                        except OSError:
+                            pass
+                    self.assertEqual(model.called, asked)
+
+    def test_the_whole_result_carries_the_trace_and_the_observations(self):
+        world = self.world(ScriptedUser(YES))
+        result = world.engine.process_command_to_result("open notepad")
+        self.assertTrue(result.observations)
+        known = world.engine._engine_trace_ids()
+        refused = world.engine.process_command_to_result("resize notepad")
+        self.assertIn(refused.trace_id, world.engine._engine_trace_ids() - known)
+
     def test_a_failure_while_planning_is_reported_and_nothing_runs(self):
         def break_planner(world):
             world.engine.planner.create_plan = mock.Mock(side_effect=OSError("no desktop"))
