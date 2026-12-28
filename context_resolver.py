@@ -339,8 +339,9 @@ class ContextResolver:
                                   last: Optional[LastUsedWindow], window_resolver: IWindowResolver
                                   ) -> Tuple[Intent, ContextResolutionResult]:
         """
-        "it" typed in ARC's own window: the one window that ARC's last step opened or acted on. It is looked up again
-        and bound by HWND, PID, process and title, which every action checks again just before it acts.
+        "it" typed in ARC's own window: the one window that ARC's last step opened or acted on, and never one that
+        came later. It is looked up again and bound by HWND, PID, process and title, which every action checks again
+        just before it acts.
 
         If ARC opened an app but can't tell its window (an app that shows a window it already had), "it" becomes the
         app's name, as if the user had typed it, and several windows are refused. Not for closing: "it" is one window,
@@ -354,25 +355,24 @@ class ContextResolver:
                 f"ARC can't tell which window '{raw_ref}' is: its own window is in front, and its last step did not "
                 f"open or change one. Please name the app."))
         try:
-            found = [w for w in window_resolver.enumerate_windows()
-                     if self._is_last_used(w, last, window_resolver) and not window_resolver.is_own_window(w)]
-            process = window_resolver.get_process_name(found[0]) if len(found) == 1 else None
+            window = None if last.hwnd is None else window_resolver.get_window_by_hwnd(last.hwnd)
+            if window is not None and (
+                    (window.pid, window.process_name) != (last.pid, last.process_name) or not window.is_visible
+                    or not window.title.strip() or window_resolver.is_own_window(window)):
+                window = None
+            process = window_resolver.get_process_name(window) if window is not None else None
         except (WindowResolverError, OSError, RuntimeError) as exc:
             return refused(ResolutionStatus.UNAVAILABLE,
-                           f"Could not resolve '{raw_ref}': the open windows could not be read ({type(exc).__name__}: {exc}).")
-        if len(found) > 1:
-            titles = ", ".join(f"'{w.title}'" for w in found[:3])
-            return refused(ResolutionStatus.AMBIGUOUS,
-                           f"'{raw_ref}' could be one of several windows ({titles}). Please name one by its title.")
-        if found:
+                           f"Could not resolve '{raw_ref}': the window could not be read ({type(exc).__name__}: {exc}).")
+        if window is not None:
             needs_process = bool(getattr(window_resolver, "require_process_identity", False)
                                  or intent.constraints.get("require_process_identity", False))
             if needs_process and not process:
                 return refused(ResolutionStatus.UNAVAILABLE,
-                               f"Windows did not say which program '{found[0].title}' belongs to.")
-            title = found[0].title.strip()
+                               f"Windows did not say which program '{window.title}' belongs to.")
+            title = window.title.strip()
             binding = EphemeralForegroundIdentity(
-                hwnd=found[0].hwnd, pid=found[0].pid, title=title, observed_at_monotonic=time.monotonic(),
+                hwnd=window.hwnd, pid=window.pid, title=title, observed_at_monotonic=time.monotonic(),
                 process_name=process, require_still_foreground=False, require_process_identity=needs_process,
                 ttl_seconds=self._LAST_USED_TTL)
             return self._enrich_intent(intent, title, ref_key=ref_key, foreground_binding=binding, raw_ref=raw_ref), \
@@ -389,19 +389,6 @@ class ContextResolver:
 
     # The user reads the question in this time. HWND, PID, process and title are checked again after the answer.
     _LAST_USED_TTL = 30.0
-
-    @classmethod
-    def _is_last_used(cls, window: WindowInfo, last: LastUsedWindow, window_resolver: IWindowResolver) -> bool:
-        if not window.is_visible or not window.title.strip():
-            return False
-        if last.hwnd is not None:
-            return (window.hwnd, window.pid, window.process_name) == (last.hwnd, last.pid, last.process_name)
-        if last.launched_pids:  # Windows can give an ended process's ID to another program, so the app must fit too
-            return window.pid in last.launched_pids and cls._matches_window_identity(last.app, window)
-        if last.store_app_id and last.windows_before is not None:
-            return (window.hwnd not in last.windows_before
-                    and (window_resolver.get_store_app_id(window) or "").lower() == last.store_app_id.lower())
-        return False
 
     def resolve(
         self,

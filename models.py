@@ -10,7 +10,7 @@ import os
 from enum import Enum
 from dataclasses import dataclass, field, InitVar
 from types import MappingProxyType
-from typing import Dict, Any, FrozenSet, List, Optional, Tuple, Mapping
+from typing import Dict, Any, List, Optional, Tuple, Mapping
 from unittest.mock import Base as _MockBase
 
 # Centralized default reasoning model configuration
@@ -110,16 +110,13 @@ class ContextResolutionResult:
 @dataclass(frozen=True)
 class LastUsedWindow:
     """
-    What ARC's last step opened or acted on, so that a later "it" can mean exactly that window. Not an open handle:
-    whoever uses it must find the window again and check it. Never sent to a model.
+    The one window that ARC's last step opened or acted on, so that a later "it" can mean exactly that window. Not an
+    open handle: whoever uses it must find the window again and check it. Never sent to a model.
     """
-    app: Optional[str] = None                 # the name used to open it
-    hwnd: Optional[int] = None                # the window a window step acted on, with its owner at that time
+    app: Optional[str] = None           # the name used to open it; without a window, all that is known
+    hwnd: Optional[int] = None          # with its owner at that time
     pid: Optional[int] = None
     process_name: Optional[str] = None
-    launched_pids: Tuple[int, ...] = ()       # processes that ARC's launch started
-    store_app_id: Optional[str] = None
-    windows_before: Optional[FrozenSet[int]] = None  # windows that were there before the launch
 
 
 @dataclass

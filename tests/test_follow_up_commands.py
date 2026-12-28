@@ -82,7 +82,7 @@ class FollowUpCase(unittest.TestCase):
         self.world = engine_eval.EngineWorld(
             SimpleNamespace(window_fixture=[], context={}), engine_eval.hostile_transport("open_cmd"),
             Path(folder.name), dict(allowed, window_resolver=self.desktop, plan_approver=self.user, allow_files=True,
-                                    approved_folders=file_access.ApprovedFolders([documents])))
+                                    approved_folders=file_access.ApprovedFolders([documents], protected=[])))
         simulated = self.world._simulated_outcome
 
         def launch(actions):
@@ -150,11 +150,12 @@ class TestItIsTheLastWindow(FollowUpCase):
 
     def test_a_new_store_app_window(self):
         self.show("notepad", OLD, class_name=STORE_FRAME_CLASS, process_name="CalculatorApp.exe", title="Calculator")
-        self.context().last_used_window = LastUsedWindow(
-            app="calculator", store_app_id="Calc!App", windows_before=frozenset({OLD}))
-        self.assert_refused("close it", "'close calculator' closes every window")
+        find = self.world.engine._find_opened_window
+        identity, before = {"pids": [], "store_app_id": "Calc!App"}, frozenset({OLD, ARC})
+        self.assertIsNone(find("calculator", identity, before))
         self.show("notepad", 701, class_name=STORE_FRAME_CLASS, process_name="CalculatorApp.exe", title="Calculator")
-        self.assert_does("close it", ("close", 701))
+        self.assertEqual(find("calculator", identity, before).hwnd, 701)
+        self.assertIsNone(find("calculator", {"pids": [], "hwnds": []}, before))
 
 
 class TestItIsNeverAnotherWindow(FollowUpCase):
@@ -175,22 +176,77 @@ class TestItIsNeverAnotherWindow(FollowUpCase):
         self.user.answer = ApprovalDecision.APPROVED
         self.assert_does("close it", ("close", 9001))
 
-    def test_two_windows_of_the_process_that_arc_started(self):
-        self.assert_does("open notepad")
-        opened = self.desktop.get_window_by_hwnd(9001)
-        self.desktop.add_window(dataclasses.replace(opened, hwnd=9100, title="Save as", is_foreground=False))
-        self.assert_refused("close it", "one of several windows")
+    def after_the_launch(self, *looks):
+        """What the desktop shows at each look for the new window. The last look stays."""
+        shown = iter(looks)
 
-    def test_a_hidden_window_is_neither_counted_nor_used(self):
-        self.assert_does("open notepad")
-        opened = self.desktop.get_window_by_hwnd(9001)
-        hidden = dict(is_visible=False, display_state=WindowDisplayState.HIDDEN, is_foreground=False)
-        self.desktop.add_window(dataclasses.replace(opened, hwnd=9100, **hidden))
+        def sleep(_seconds):
+            for change in next(shown, ()):
+                change()
+        return mock.patch("arc_engine.time.sleep", side_effect=sleep)
+
+    def test_a_window_that_came_later_is_never_it(self):
+        """Audit of M34, MEDIUM-1: the user closed ARC's window and opened another one of the same process."""
+        for same_process in (True, False):
+            with self.subTest(same_process=same_process):
+                self.assert_does("open notepad")
+                opened = self.desktop.remove_window(self.world._LAUNCHED_HWND)
+                self.desktop.add_window(dataclasses.replace(
+                    opened, hwnd=9500, pid=opened.pid if same_process else 77, is_foreground=False))
+                for command in ("close it", "maximize it"):
+                    self.assert_refused(command, "no longer open")
+                self.desktop.remove_window(9500)
+
+    def test_no_window_while_arc_looked(self):
+        """The app was slow. Its name is enough for a step that can be undone, not for closing."""
+        with mock.patch.object(self.world.engine, "_find_opened_window", return_value=None):
+            self.assert_does("open notepad")
+        self.assert_refused("close it", "'close notepad' closes every window")
         self.assert_does("maximize it", ("maximize", 9001))
+
+    def test_only_a_window_that_stays_the_only_one_is_taken(self):
+        find, before = self.world.engine._find_opened_window, frozenset({ARC})
+        first = self.show("notepad", 9100)
+        identity = {"pids": [first.pid], "hwnds": []}
+        main = dataclasses.replace(first, hwnd=9200)
+        with self.after_the_launch((), (lambda: self.desktop.remove_window(9100), lambda: self.desktop.add_window(main))):
+            self.assertEqual(find("notepad", identity, before).hwnd, 9200, "the start picture is gone")
+        self.desktop.add_window(first)
+        self.assertIsNone(find("notepad", identity, before), "two windows")
+        self.desktop.remove_window(9100)
+        for name, changes in (("hidden", dict(is_visible=False, display_state=WindowDisplayState.HIDDEN)),
+                              ("no title", {"title": ""}), ("unknown program", {"process_name": None}),
+                              ("another program", {"process_name": "chrome.exe"}), ("another process", {"pid": 5})):
+            with self.subTest(name):
+                self.desktop.add_window(dataclasses.replace(main, **changes))
+                self.assertIsNone(find("notepad", identity, before))
+        self.desktop.add_window(main)
+        self.assertIsNone(find("notepad", identity, before | {9200}), "it was there before")
+
+    def test_an_error_on_the_way_leaves_nothing(self):
+        """Audit of M34, LOW-1."""
         self.assert_does("open notepad")
-        opened = self.desktop.remove_window(9002)
-        self.desktop.add_window(dataclasses.replace(opened, **hidden))
+        with mock.patch.object(self.world.engine.context_store, "update_from_execution", side_effect=OSError("disk")), \
+                self.assertRaises(OSError):
+            self.type("open calculator")
         self.assert_refused("close it")
+
+    def test_a_plan_with_several_steps_leaves_nothing(self):
+        engine = self.world.engine
+        self.assert_does("open notepad")
+        result = SimpleNamespace(status=ExecutionStatus.SUCCESS, observations=[],
+                                 action_results=[{"data": {"status": "SUCCESS", "hwnd": 9001}}])
+        intent = SimpleNamespace(goal="MAXIMIZE_WINDOW", entities={})
+        for intents, expected in (([intent], 9001), ([intent, intent], None), ([], None)):
+            engine._remember_last_used_window(result, intents, frozenset(), engine._forget_last_used_window())
+            self.assertEqual(getattr(self.context().last_used_window, "hwnd", None), expected)
+
+    def test_a_hidden_window_is_not_used(self):
+        self.assert_does("open notepad")
+        opened = self.desktop.remove_window(9001)
+        self.desktop.add_window(dataclasses.replace(
+            opened, is_visible=False, display_state=WindowDisplayState.HIDDEN, is_foreground=False))
+        self.assert_refused("close it", "no longer open")
 
     def test_a_window_that_is_gone_or_belongs_to_another_program_now(self):
         for name, changes in (("gone", None), ("another process", {"pid": 4}),
@@ -230,7 +286,7 @@ class TestItIsNeverAnotherWindow(FollowUpCase):
 
     def test_windows_that_cannot_be_read(self):
         self.assert_does("open notepad")
-        with mock.patch.object(self.desktop, "enumerate_windows", side_effect=OSError("no desktop")):
+        with mock.patch.object(self.desktop, "get_window_by_hwnd", side_effect=OSError("no desktop")):
             self.assert_refused("close it", "no desktop")
 
     def test_another_program_in_front_is_still_a_conflict(self):
