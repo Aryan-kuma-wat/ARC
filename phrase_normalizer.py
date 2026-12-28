@@ -311,7 +311,7 @@ class PhraseNormalizer:
         text = _POLITE_END.sub("", _POLITE_START.sub("", re.sub(r"^arc,?\s+", "", text, flags=re.IGNORECASE), count=1))
         if _LIST_COMMA.search(text):  # "open notepad, calculator"
             return self._rewrite_list(text, labelled=False, without_and=True)
-        search = _SEARCH_WHAT.match(text)
+        search = None if ChainParser.is_chained_command(text) else _SEARCH_WHAT.match(text)
         if search:
             online = f"search the web for {search.group('x')}"
             return None if NOT_A_FIND_QUERY.fullmatch(search.group("x")) or not parse_search_command(online) else online

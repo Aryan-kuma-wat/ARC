@@ -268,6 +268,14 @@ class TestNormalizerAlone(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertIs(normalizer.normalize(text), text)
 
+    def test_arcs_name_is_dropped_only_before_a_request(self):
+        with tempfile.TemporaryDirectory() as home:
+            normalizer = self.normalizer(home)
+            self.assertEqual(normalizer.normalize("arc open notepad"), "open notepad")
+            for text in ("arc notepad", "arc uninstall notepad", "arc delete notepad", "arc close notepad", "arc notepad.exe"):
+                with self.subTest(text=text):
+                    self.assertEqual(normalizer.normalize(text), text)
+
     def test_commands_arc_already_accepts_are_unchanged(self):
         with tempfile.TemporaryDirectory() as home:
             normalizer = self.normalizer(home)

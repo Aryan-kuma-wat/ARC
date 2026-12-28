@@ -542,7 +542,9 @@ class TestDidYouMean(FollowUpCase):
                       "open notepad when I say so then clsoe it", "please close everything", "opne " + "x" * 600,
                       "clsoe it then blah", "please minimize notepad",
                       "open notepad, blah", "open notepad, close calculator", "search for my tax return",
-                      "search report.docx", "search it", "search for a file", "don't search for cats"):
+                      "search report.docx", "search it", "search for a file", "don't search for cats",
+                      "search cats then move report.docx to Documents", "search cats and close chrome",
+                      "search for cats then run cmd", "search cats then open notepad"):
             with self.subTest(typed=typed):
                 self.assertIsNone(self.hint(typed))
 
