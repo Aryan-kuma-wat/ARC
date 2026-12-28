@@ -207,9 +207,11 @@ unchanged and gets the same answer as before.
 | "resume.pdf in Documents" | wf04 (3) | Rewritten to `~/Documents/resume.pdf` | Only `FileResolver.common_dirs`, a single file name, and it must exist there. No search, no new roots (M11 owns roots) |
 | "take me to the GitHub website" | wf05_p3 | Rewritten to the site's address | Only `WebResolver`'s known names or a full domain |
 | "launch A and close it again" | wf02_p3 | "again" after "it" is dropped, only after an earlier step | M8.2 still binds "it" to the launched window |
+| "bring it back", "maximize that window", "unmaximize it" | M35 | Rewritten to `focus it`, `maximize it`, `restore it` | "it" is bound to one window as when typed; other targets need an exact app name |
+| "move notepad to 40, 50" or "40x50" | M35 | The comma or x between the two numbers of a move is dropped | Only between the numbers after "to"; any other comma is still refused |
 | "open my Documents folder please" | rejected since M9.2.1 | Politeness words are dropped | The folder is named exactly |
 
-Politeness ("could you ... please") may also surround the focus, minimize and maximize commands ARC already has.
+Politeness ("could you ... please") may also surround the focus, minimize, maximize, move and resize commands ARC already has, and "restore it".
 "resume.pdf in Documents and Downloads" is left alone: it could mean two places to look or a folder to open.
 
 **Closes are never rewritten**, except "close it again" above. "Could you close Chrome" stays rejected.
@@ -221,6 +223,17 @@ rejected before anything runs.
 **Limits.** Only the listed English wording is covered. The permission prompt and the trace show the rewritten command,
 not the sentence as typed. File names in the rewritten command cannot contain characters such as `;`, quotes or
 brackets.
+
+## 12. "Did you mean ...?" (M35)
+
+A command that ARC did not understand, so that nothing ran, can get one more line: "Did you mean 'open notepad'?" for
+"opne notepad", "open note pad" or "could you close notepad". `PhraseNormalizer.suggest` makes that line and nothing
+else reads it: **ARC never runs a guess**, and there is no "yes" that runs it. The user types the command, which then
+gets every check. So the rules above stay as they are: closes are not rewritten, "hide notepad" is not a command.
+
+A suggestion needs a known verb and "it" or a known app in every step, and at most one typing mistake per word (two in
+names of eight letters or more). A tie between two names, a negated command, or a command that was understood but
+failed gives none.
 
 ## Owner decisions
 

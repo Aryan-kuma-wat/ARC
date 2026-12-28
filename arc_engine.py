@@ -630,7 +630,8 @@ class ArcEngine:
         self._trace_wrap_depth = depth + 1
         self._typed_line = command if depth == 0 else None
         try:
-            message = self._process_command_impl(command).message
+            result = self._process_command_impl(command)
+            message = result.message + (self._did_you_mean(command, result) if depth == 0 else "")
         finally:
             self._trace_wrap_depth = depth
             self._typed_line = None
@@ -646,6 +647,8 @@ class ArcEngine:
         self._typed_line = command if depth == 0 else None
         try:
             result = self._process_command_impl(command)
+            if depth == 0 and isinstance(result, ExecutionResult):
+                result.message += self._did_you_mean(command, result)
         finally:
             self._trace_wrap_depth = depth
             self._typed_line = None
@@ -659,13 +662,34 @@ class ArcEngine:
 
     def _normalize_phrasing(self, command: str) -> str:
         """M10.1: rewrite known everyday phrasings into commands ARC already accepts; anything else is returned
-        unchanged. Resolvers are read here, not stored, because callers may replace them."""
-        command = re.sub(r"(^\s*|\bthen\s+)(maxim|minim)ise\b", r"\1\2ize", command, flags=re.IGNORECASE)
+        unchanged."""
+        return self._phrases().normalize(without_place_comma(self._with_z(command)))
+
+    @staticmethod
+    def _with_z(command: str) -> str:
+        return re.sub(r"(^\s*|\bthen\s+)(maxim|minim)ise\b", r"\1\2ize", command, flags=re.IGNORECASE)
+
+    def _phrases(self) -> PhraseNormalizer:
+        """Resolvers are read here, not stored, because callers may replace them."""
         return PhraseNormalizer(
             self.app_resolver, self.file_resolver, self.web_resolver,
             is_negated=self._is_negated_command,
             is_malformed=lambda text: self._is_malformed_command(text)[0],
-        ).normalize(without_place_comma(command))
+        )
+
+    def _did_you_mean(self, command: str, result: ExecutionResult) -> str:
+        """An extra line for a command that was not understood, so that nothing ran. The suggestion is never run."""
+        if (result.status != ExecutionStatus.FAILED or result.action_results or not isinstance(command, str)
+                or result.failure_category not in self._NOT_UNDERSTOOD):
+            return ""
+        try:
+            meant = self._phrases().suggest(self._with_z(command))
+        except Exception:  # only a hint is lost
+            return ""
+        return f"\nDid you mean '{meant}'?" if meant else ""
+
+    _NOT_UNDERSTOOD = (None, FailureCategory.ACTION_VALIDATION_FAILED, FailureCategory.REASONING_FAILED,
+                       FailureCategory.UNKNOWN)
 
     def _process_command_impl(self, command: str) -> ExecutionResult:
         """
@@ -1534,11 +1558,11 @@ class ArcEngine:
                                              held=True)
                         return _chain_stop(ExecutionStatus.PARTIAL, None)
                     expected_identity = None
+                    goal_of_step = getattr(pre_intents[0], "goal", None) if pre_intents else None
                     if i in bindings:
                         antecedent = bindings[i]
-                        goal = getattr(pre_intents[0], "goal", None) if pre_intents else None
                         expected_identity = self._wait_for_opened_window(
-                            launch_identity.get(antecedent), closes=goal not in self._WINDOW_ACTION_FAMILY)
+                            launch_identity.get(antecedent), closes=goal_of_step not in self._WINDOW_ACTION_FAMILY)
                         if not expected_identity or not (expected_identity.get("pids") or expected_identity.get("hwnds")):
                             # The antecedent ran, but ARC has no verified PID for what it opened, so the
                             # window this step would act on cannot be tied to it: refuse before dispatch.
@@ -1567,6 +1591,8 @@ class ArcEngine:
                                          step_before, dispatched=False if prompted_only else None)
                     if not step_res.success:
                         return _chain_stop(step_status, step_res.failure_category)
+                    if i not in bindings and goal_of_step in self._ABOUT_IT:
+                        launch_identity[i] = self._launch_identity_from_result(step_res.execution_result)
                     if i < total_actions:
                         time.sleep(0.5)
                     continue
@@ -1857,7 +1883,7 @@ class ArcEngine:
         may_have_changed = False    # an earlier step may have changed windows that it does not name
         for k, (_command, plan, intents) in enumerate(prepared_steps, 1):
             if plan is None:
-                steps = [(getattr(intents[0], "goal", None) if intents else None, ("step", bindings.get(k)))]
+                steps = [(getattr(intents[0], "goal", None) if intents else None, ("step", bindings.get(k, k)))]
                 may_have_changed = True  # it may be a window that another step names
             else:
                 steps = [(type(action), getattr(action, "resolved_hwnd", None)) for action in plan.actions]
@@ -1910,10 +1936,15 @@ class ArcEngine:
                 j -= 1
             if j < 1:
                 continue
-            cmd_j, plan_j, _intents_j = prepared_steps[j - 1]
+            cmd_j, plan_j, intents_j = prepared_steps[j - 1]
             if plan_j is None:
                 if j in bindings:
                     bindings[k] = bindings[j]
+                    continue
+                goal_j = getattr(intents_j[0], "goal", None) if intents_j else None
+                if goal_j in self._ABOUT_IT:
+                    # "maximize it then minimize it": the very window that step j is found to have acted on.
+                    bindings[k] = j
                     continue
                 return {}, (k, f"'{cmd_k}' refers to step {j} ('{cmd_j}'), which itself has no app it refers "
                                f"to in this chain. Name the target explicitly.")
