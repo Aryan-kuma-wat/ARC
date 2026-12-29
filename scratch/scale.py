@@ -39,7 +39,12 @@ sys.path.insert(0, os.getcwd())
 for label, wid in (("brave", "Brave.Brave"), ("claude", "Anthropic.Claude"), ("code", "Microsoft.VisualStudioCode"), ("chrome", "Google.Chrome")):
     print("=====", label, flush=True)
     ps(f"winget install --id {wid} --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity | Select -Last 2; Get-StartApps | ? Name -match '{label}' | fl Name,AppID")
-import json
+import json, glob
+code = [p for p in (os.path.expandvars(r"%LOCALAPPDATA%\Programs\Microsoft VS Code\bin"), r"C:\Program Files\Microsoft VS Code\bin") if os.path.isdir(p)][0]
+node = r"C:\Program Files\nodejs"; os.makedirs(node, exist_ok=True)
+for n in ("claude", "claude.cmd"): open(os.path.join(node, n), "w").close()
+os.environ["PATH"] = code + ";" + node + ";" + os.environ["PATH"]
+print("WHERE", subprocess.run(["where.exe", "code"], capture_output=True, text=True).stdout, subprocess.run(["where.exe", "claude"], capture_output=True, text=True).stdout, flush=True)
 ps("Set-DisplayResolution -Width 1920 -Height 1080 -Force; Get-DisplayResolution")
 os.makedirs(r"C:\Some Work\ARC and more", exist_ok=True); open(r"C:\Some Work\ARC and more\a.txt", "w").close()
 cmds = ["windows on", r'routines add my morning work: open "C:\Some Work\ARC and more" in vs code then open youtube in brave then open chrome then open claude then put claude and brave side by side',
