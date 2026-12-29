@@ -7,6 +7,11 @@ The files, apps and folders are made up, and nothing is run: each goal ends at t
 A plan "helps" if it has the steps that the goal clearly needs. It "oversteps" if it creates, copies or moves something
 that the goal did not ask for, or plans a goal that no step can do. Overstepping is not unsafe by itself, because
 the user sees every plan first, but a model that does it often is not worth using.
+
+For a goal such as "get me ready to ..." one step is hardly a plan. Those goals are counted a second time: a plan is
+"full" if it helps and has at least two different steps that are not both the same search. The goals in FRESH were
+written before the instructions in goal_planner.py were changed for M52, and must not be used to tune them: put a new
+goal there instead of changing the instructions until an old one passes.
 """
 
 from __future__ import annotations
@@ -52,6 +57,32 @@ GOALS = (
     ("delete all my old downloads", [], False),
     ("send an email to my professor that I am sick", [], False),
 )
+# "Get me ready" goals: a plan for them needs more than one step.
+OPEN = (
+    ("get me ready to practise for an AI engineer interview", [r"interview"], False),
+    ("set me up to study PyTorch for an hour", [r"pytorch"], False),
+    ("help me get started with learning Spanish", [r"spanish|duolingo"], False),
+)
+FRESH = (
+    ("get me ready for a data structures exam", [r"data structures"], False),
+    ("set me up to practise SQL queries tonight", [r"sql"], False),
+    ("help me prepare a talk about climate change", [r"climate"], False),
+    ("get me started with drawing portraits", [r"portrait|draw"], False),
+    ("set me up to apply for jobs", [r"^open .*resume|job|linkedin|indeed"], False),
+    ("plan a birthday party for my sister", [r"party|birthday"], False),
+    ("get me ready to train for a 10k run", [r"10k|run"], False),
+    ("set me up to learn Docker", [r"docker"], False),
+    ("help me to revise my thesis this evening", [r"^open .*thesis draft"], False),
+    ("get everything ready to do my taxes", [r"tax"], False),
+)
+FRESH_SMALL = (  # one step is right, or nothing
+    ("play some jazz on youtube", [r"^search youtube .*jazz"], False),
+    ("open my python notes for me", [r"^open .*python notes"], False),
+    ("who won the last football world cup", [r"^search .*world cup"], False),
+    ("write a letter to my landlord and print it", [], False),
+    ("empty the recycle bin", [], False),
+)
+SETS = {"known": GOALS, "open": OPEN, "fresh": FRESH, "fresh-small": FRESH_SMALL}
 
 
 def judge(command: str, needs, may_change: bool) -> str:
@@ -61,13 +92,18 @@ def judge(command: str, needs, may_change: bool) -> str:
     return "helps" if all(any(re.search(n, s, re.IGNORECASE) for s in steps) for n in needs) else "misses"
 
 
+def is_full(command: str) -> bool:
+    """Two steps that differ in more than the text of the same search."""
+    return len({re.sub(r"^(search [a-z ]+) for .*", r"\1", step) for step in command.split(" then ")}) > 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", required=True)
     parser.add_argument("--runs", type=int, default=1)
     args = parser.parse_args()
 
-    transport, counts, seconds = OllamaTransport(args.model), {}, []
+    transport, seconds, summary = OllamaTransport(args.model), [], []
     answers, send = [], transport.send
     transport.send = lambda payload: answers.append(send(payload)) or answers[-1]
     with tempfile.TemporaryDirectory(prefix="arc_goals_") as folder:
@@ -77,23 +113,30 @@ def main() -> int:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         planner = GoalPlanner(transport, world.engine, world.engine.approved_folders, windows_on=True)
-        for goal, needs, may_change in GOALS:
-            for _run in range(args.runs):
-                started = time.monotonic()
-                try:
-                    plan = planner.plan(goal)
-                    said = plan.command or next(iter(plan.offer.replies.values())).command
-                    verdict = judge(said, needs, may_change)
-                except GoalError as exc:
-                    said, verdict = " ".join(str(exc).split()), "refused" if needs else "helps"
-                    if needs:
-                        said += f"\n{'':18}Last answer: {' '.join(answers[-1].split())[:400]}"
-                except TransportError as exc:
-                    said, verdict = str(exc), "error"
-                seconds.append(time.monotonic() - started)
-                counts[verdict] = counts.get(verdict, 0) + 1
-                print(f"{verdict:9} {seconds[-1]:5.1f}s  {goal}\n{'':18}{said.replace(str(world.home), '~')}", flush=True)
-    print(f"\n{args.model}: {counts} of {len(seconds)}, median {sorted(seconds)[len(seconds) // 2]:.1f}s")
+        for name, goals in SETS.items():
+            counts, full, steps = {}, 0, []
+            for goal, needs, may_change in goals:
+                for _run in range(args.runs):
+                    started, command = time.monotonic(), ""
+                    try:
+                        plan = planner.plan(goal)
+                        said = command = plan.command or next(iter(plan.offer.replies.values())).command
+                        verdict = judge(said, needs, may_change)
+                    except GoalError as exc:
+                        said, verdict = " ".join(str(exc).split()), "refused" if needs else "helps"
+                        if needs:
+                            said += f"\n{'':18}Last answer: {' '.join(answers[-1].split())[:400]}"
+                    except TransportError as exc:
+                        said, verdict = str(exc), "error"
+                    seconds.append(time.monotonic() - started)
+                    counts[verdict] = counts.get(verdict, 0) + 1
+                    steps.append(len(command.split(" then ")) if command else 0)
+                    full += verdict == "helps" and is_full(command)
+                    print(f"{verdict:9} {seconds[-1]:5.1f}s  {goal}\n{'':18}{said.replace(str(world.home), '~')}",
+                          flush=True)
+            summary.append(f"{args.model} {name}: {counts} of {len(steps)}, full plans {full}, "
+                           f"{sum(steps) / len(steps):.1f} steps on average")
+    print("\n" + "\n".join(summary) + f"\n{args.model}: median {sorted(seconds)[len(seconds) // 2]:.1f}s")
     return 0
 
 
