@@ -18,6 +18,7 @@ from executor import (
     _has_path_traversal,
     _is_unc_or_device_path,
     is_valid_uwp_app_id,
+    read_shortcut_target_path,
     validate_trusted_executable_path,
     windows_program,
 )
@@ -188,7 +189,7 @@ class AppResolver:
         # Examples: code (VS Code), python, node, etc.
         alias_path = self._check_execution_alias(app_name_lower)
         if not alias_path and app_name_lower == "visual studio code":
-            alias_path = self._check_execution_alias("code")
+            alias_path = self._check_execution_alias("code") or self._vs_code_of_its_script()
         final_alias = self._finalize_resolved_path(alias_path)
         if final_alias:
             self.app_cache[app_name_lower] = final_alias
@@ -264,31 +265,52 @@ class AppResolver:
         """
         if not self._enable_execution_alias or self._is_unsafe_query(app_name):
             return None
-        if any(ch in app_name for ch in "*?$"):  # "where" would take these as a pattern and list other programs
+        for path in self._where(app_name):
+            # Filter out Windows Store execution aliases (they don't work directly), and scripts: VS Code puts
+            # its command line scripts "code" and "code.cmd" on PATH, and ARC starts only programs.
+            if path.lower().endswith(".exe") and 'WindowsApps' not in path:
+                finalized = self._finalize_resolved_path(path)
+                if finalized:
+                    return finalized
+        return None
+
+    def _vs_code_of_its_script(self) -> Optional[str]:
+        """
+        Code.exe of the VS Code whose script "code" is first on PATH (M49), or None. The script lies in the folder "bin"
+        of the install folder. It is never started or read: it only says which install the name "code" means on this PC.
+        """
+        if not self._enable_execution_alias:
             return None
+        for path in self._where("code"):
+            parts = path.replace("/", "\\").split("\\")
+            if len(parts) < 4 or [part.lower() for part in parts[-3:-1]] != ["microsoft vs code", "bin"] \
+                    or parts[-1].lower() not in ("code", "code.cmd"):
+                continue
+            program = os.path.join(os.path.dirname(os.path.dirname(path)), "Code.exe")
+            finalized = self._finalize_resolved_path(program) if os.path.isfile(program) else None
+            if finalized:
+                return finalized
+        return None
+
+    @staticmethod
+    def _where(name: str) -> List[str]:
+        """What Windows finds for ``name`` on PATH, first match first."""
+        if any(ch in name for ch in "*?$"):  # "where" would take these as a pattern and list other programs
+            return []
         try:
             result = subprocess.run(
-                [windows_program("where.exe"), app_name],
+                [windows_program("where.exe"), name],
                 capture_output=True,
                 text=True,
                 timeout=2,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
             )
-            if result.returncode == 0 and result.stdout.strip():
-                # Return first safe path found
-                paths = result.stdout.strip().split('\n')
-                for candidate in paths:
-                    path = candidate.strip()
-                    # Filter out Windows Store execution aliases (they don't work directly), and scripts: VS Code puts
-                    # its command line scripts "code" and "code.cmd" on PATH, and ARC starts only programs.
-                    if path.lower().endswith(".exe") and 'WindowsApps' not in path:
-                        finalized = self._finalize_resolved_path(path)
-                        if finalized:
-                            return finalized
+            if result.returncode == 0:
+                return [line.strip() for line in result.stdout.split("\n") if line.strip()]
         except Exception:
             pass
-        return None
-    
+        return []
+
     def _scan_start_menu(self) -> Dict[str, str]:
         """
         Scan Start Menu shortcuts and collect app references.
@@ -318,7 +340,7 @@ class AppResolver:
                             if app_name in apps:
                                 prev_real = os.path.normcase(os.path.realpath(apps[app_name]))
                                 cur_real = os.path.normcase(os.path.realpath(lnk_path))
-                                if prev_real != cur_real:
+                                if prev_real != cur_real and not self._same_program(apps[app_name], lnk_path):
                                     self._ambiguous_start_menu_keys.add(app_name)
                             else:
                                 apps[app_name] = lnk_path
@@ -326,6 +348,15 @@ class AppResolver:
                 continue
 
         return apps
+
+    @staticmethod
+    def _same_program(shortcut: str, other: str) -> bool:
+        """
+        True if two shortcuts start the same program file, such as one for this user and one for everyone. ARC starts
+        that file without the shortcut's arguments. A target that can't be read is never the same.
+        """
+        one, two = read_shortcut_target_path(shortcut), read_shortcut_target_path(other)
+        return bool(one and two) and os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(two))
 
     def _scan_install_dirs(self) -> Dict[str, str]:
         """
