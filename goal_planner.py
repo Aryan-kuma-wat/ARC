@@ -82,7 +82,9 @@ _INSTRUCTIONS = (
     "2. When the user wants to learn, find or watch something, search for it.\n"
     "3. Open the apps and websites that the user names. Give the name of a real app, not a kind of app: "
     "'vs code', not 'editor', and 'excel', not 'spreadsheet'. Add others only if they plainly help.\n"
-    "4. Do only what the goal needs. Fewer steps are better. Never repeat a step.\n"
+    "4. A small request needs one step. Getting ready, setting up, learning, practising, preparing or planning needs two to "
+    "four steps of different kinds that help together: the user's file about it, an app to work in, a well-known website "
+    "for it, a search for a guide or exercises, a video. Every step must help with the goal. Never repeat a step.\n"
     "5. Copy or move files, or create folders, only if the goal asks for it.\n"
     "6. No step can use a folder that another step creates.\n"
     "7. If the goal needs something that no step can do, such as deleting, closing, writing text, sending, buying "
@@ -95,6 +97,11 @@ _EXAMPLES = (
     ("let me continue my novel", [{"step": "open_file", "words": "novel"}]),
     ("I want to bake bread this evening", [{"step": "search_web", "text": "easy bread recipe"},
                                            {"step": "search_youtube", "text": "how to bake bread"}]),
+    ("get me ready to practise chess", [{"step": "open_website", "address": "lichess.org"},
+                                        {"step": "search_web", "text": "chess exercises for beginners"},
+                                        {"step": "search_youtube", "text": "chess openings explained"}]),
+    ("set me up to write a travel blog", [{"step": "open_app", "name": "notepad"},
+                                          {"step": "search_web", "text": "how to write a good travel blog"}]),
     ("put my passport scan in {place}", [{"step": "copy_file", "words": "passport", "place": "{place}"}]),
 )
 
