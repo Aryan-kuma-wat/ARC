@@ -20,6 +20,7 @@ from executor import Executor
 from intent_parser import IntentParser
 from models import ExecutionResult, ExecutionStatus
 from permission import ApprovalDecision, describe_action
+from test_unit_execution_boundary import _build_lnk
 from test_offered_replies import SECOND, OLD, SessionCase
 
 
@@ -126,23 +127,79 @@ class TestVsCodeWithItsScriptsOnPath(unittest.TestCase):
         answer = mock.Mock(returncode=0, stdout="".join(path + "\n" for path in paths))
         return mock.patch("app_resolver.subprocess.run", return_value=answer)
 
-    def test_the_program_is_found_and_not_its_scripts(self):
-        shortcut = self.write("Start Menu", "Visual Studio Code.lnk")
-        with self.where(*self.scripts):
+    def shortcut(self, *parts, target=None):
+        path = self.write(*parts)
+        with open(path, "wb") as fh:
+            fh.write(_build_lnk(target or self.exe))
+        return path
+
+    def test_the_program_is_found_through_its_script(self):
+        for scripts in (self.scripts, self.scripts[1:]):
             for name in ("vs code", "vscode", "code", "visual studio code"):
-                with self.subTest(name):
-                    self.assertEqual(self.resolver(start_menu_roots=[os.path.dirname(shortcut)]).resolve(name), shortcut)
-                    self.assertEqual(self.resolver(install_roots=[self.root]).resolve(name), self.exe)
-                    self.assertIsNone(self.resolver().resolve(name))
+                with self.subTest(name, scripts=len(scripts)), self.where(*scripts):
+                    self.assertEqual(self.resolver().resolve(name), self.exe)
+
+    def test_only_a_script_in_vs_codes_own_folder_counts(self):
+        def install(*parts):
+            self.write(*parts, "Code.exe")
+            return self.write(*parts, "bin", "code")
+        gone = install("Old", "Microsoft VS Code")
+        os.remove(os.path.join(os.path.dirname(os.path.dirname(gone)), "Code.exe"))
+        with tempfile.TemporaryDirectory() as outside:
+            untrusted = os.path.join(os.path.realpath(outside), "Microsoft VS Code")
+            os.makedirs(os.path.join(untrusted, "bin"))
+            for name in ("Code.exe", os.path.join("bin", "code")):
+                with open(os.path.join(untrusted, name), "w", encoding="utf-8"):
+                    pass
+            for script in (install("Vendor"), install("Microsoft VS Code Insiders"), gone, os.path.join(untrusted, "bin", "code"),
+                           self.write("Microsoft VS Code", "bin", "code-tunnel"), self.write("Microsoft VS Code", "tools", "code"),
+                           "code", "\\\\server\\Microsoft VS Code\\bin\\code"):
+                with self.subTest(script), self.where(script):
+                    self.assertIsNone(self.resolver().resolve("vs code"))
+        with self.where(*self.scripts):
+            self.assertIsNone(self.resolver().resolve("vs"), "only for VS Code's own names")
+            self.assertIsNone(self.resolver(enable_execution_alias=False).resolve("vs code"))
+
+    def test_two_shortcuts_to_the_same_program_are_one_app(self):
+        """As on a real PC: one shortcut in Programs, one in Programs\\Visual Studio Code."""
+        for name in ("Visual Studio Code", "Some Editor"):  # any app
+            first = self.shortcut(name, f"{name}.lnk")
+            second = self.shortcut(name, name, f"{name}.lnk")
+            with self.subTest(name), self.where():
+                self.assertIn(self.resolver(start_menu_roots=[os.path.join(self.root, name)]).resolve(name), (first, second))
+                self.shortcut(name, name, f"{name}.lnk", target=self.write("Other", "Code.exe"))
+                self.assertIsNone(self.resolver(start_menu_roots=[os.path.join(self.root, name)]).resolve(name), "two programs")
+                self.write(name, name, f"{name}.lnk")
+                self.assertIsNone(self.resolver(start_menu_roots=[os.path.join(self.root, name)]).resolve(name), "one unreadable")
+                self.write(name, f"{name}.lnk")
+                self.assertIsNone(self.resolver(start_menu_roots=[os.path.join(self.root, name)]).resolve(name), "both unreadable")
+
+    def test_a_third_shortcut_to_another_program_is_ambiguous(self):
+        for order in range(3):
+            for n in range(3):
+                self.shortcut("Three", str(n), "Tool.lnk", target=self.write("Other", "Tool.exe") if n == order else None)
+            with self.subTest(order), self.where():
+                self.assertIsNone(self.resolver(start_menu_roots=[os.path.join(self.root, "Three")]).resolve("tool"))
+
+    def test_the_install_folder_is_used_only_if_nothing_else_was_meant(self):
+        with self.where():
+            self.assertEqual(self.resolver(install_roots=[os.path.dirname(os.path.dirname(self.exe))]).resolve("vs code"), self.exe)
+            other = self.write("Vendor", "code.exe")
+            self.assertIsNone(self.resolver(install_roots=[os.path.dirname(other)]).resolve("vs code"), "another program")
+            shortcuts = [self.write("Menu", f"Visual Studio Code {name}.lnk") for name in ("One", "Two")]
+            found = self.resolver(start_menu_roots=[os.path.dirname(shortcuts[0])],
+                                  install_roots=[os.path.dirname(self.exe)]).resolve("vs code")
+            self.assertIsNone(found, "two shortcuts are ambiguous")
 
     def test_two_installs_are_never_guessed_between(self):
         self.write("Other", "Code.exe")
-        with self.where(*self.scripts):
+        with self.where():
             self.assertIsNone(self.resolver(install_roots=[self.root]).resolve("vs code"))
 
-    def test_a_program_after_the_scripts_is_still_found(self):
-        with self.where(*self.scripts, self.exe):
-            self.assertEqual(self.resolver().resolve("vs code"), self.exe)
+    def test_a_program_on_path_comes_before_a_script(self):
+        program = self.write("Other", "Microsoft VS Code", "Code.exe")
+        with self.where(*self.scripts, program):
+            self.assertEqual(self.resolver().resolve("vs code"), program)
 
     def test_a_script_is_no_app_for_any_name(self):
         scripts = [self.write("nodejs", name) for name in ("claude", "claude.cmd", "claude.ps1", "sometool.bat")]
@@ -153,7 +210,7 @@ class TestVsCodeWithItsScriptsOnPath(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "needs where.exe")
     def test_with_the_real_where(self):
         with mock.patch.dict(os.environ, PATH=os.path.dirname(self.scripts[0]) + os.pathsep + os.environ["PATH"]):
-            self.assertEqual(self.resolver(install_roots=[self.root]).resolve("vs code"), self.exe)
+            self.assertEqual(self.resolver().resolve("vs code"), self.exe)
 
 
 class TestThenSideBySide(SessionCase):
