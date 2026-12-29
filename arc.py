@@ -64,6 +64,7 @@ OFFLINE_DISCLOSURE = (
     "ARC is running in offline direct execution mode. No external network requests will be made."
 )
 
+STEPS_ARE_NOT_THE_GOAL = "These were the steps. ARC can't tell whether they are all that your goal needs."
 NO_MODEL_FOR_GOALS = (
     "Planning a whole goal needs an AI model, and ARC has none now. Nothing was changed.\n"
     "  arc --live     asks Google's Gemini. It needs a key in GEMINI_API_KEY, and your goal is sent to Google.\n"
@@ -72,7 +73,7 @@ NO_MODEL_FOR_GOALS = (
 )
 
 
-VERSION = "0.9.10"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
+VERSION = "0.9.11"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
 VERSION_COMMANDS = ("version", "--version")
 HELP_COMMANDS = ("help", "?", "what can you do")
 HELP = """Type what you want, for example:
@@ -578,8 +579,10 @@ class Session:
     def run(self, command, can_continue=False, reply=None):
         """Run one command, or the one that ``reply`` stands for, with the engine. Returns (report, traces)."""
         before, self.left = self.left, None
+        notes = None  # for a goal: what its plan leaves out, told before the question and again with the result
         if reply is not None:
             behind = reply.command
+            notes = reply.notes
         elif can_continue and command.lower() == "continue":
             if before is None:
                 return "There is nothing to continue.", []
@@ -589,14 +592,22 @@ class Session:
             goal = goal_in(command, self.engine.knows) if behind is None else None
             if goal is not None:
                 try:
-                    behind = self._plan(goal, can_continue)
+                    behind, notes = self._plan(goal, can_continue)
                 except (GoalError, TransportError) as exc:
                     return str(exc), []
         self.memory.always_ask = behind is not None  # the user did not type what it opens
-        two = _SIDE_BY_SIDE_LAST.fullmatch(behind or command) if reply is None else None
+        for note in notes or ():
+            self._say(note)
+        report, traces = self._run_chain(behind or command, can_continue, reply)
+        if notes is not None and self.memory.approved:
+            report = "\n".join((report, *notes, STEPS_ARE_NOT_THE_GOAL))
+        return report, traces
+
+    def _run_chain(self, command, can_continue, reply):
+        two = _SIDE_BY_SIDE_LAST.fullmatch(command) if reply is None else None
         if two and all(map(self.engine.app_resolver.is_exact_app_name, two.group("left", "right"))):
             return self._run_then_place(*two.group("first", "last"), two.group("left", "right"), can_continue)
-        return self._run_one(behind or command, can_continue, reply)
+        return self._run_one(command, can_continue, reply)
 
     def _run_then_place(self, first, last, apps, can_continue):
         """
@@ -631,7 +642,7 @@ class Session:
         return GoalPlanner(self.engine.reasoner.transport, self.engine, self.folders, self.window_setting.on)
 
     def _plan(self, goal, can_choose):
-        """The command for a whole goal (M45). Raises GoalError with what to tell the user if there is none yet."""
+        """The command for a whole goal (M45), and what it leaves out. Raises GoalError with what to tell the user if there is none yet."""
         if not (self._live or self._local_model):
             raise GoalError(NO_MODEL_FOR_GOALS)
         planner = self._planner()
@@ -642,7 +653,7 @@ class Session:
         if plan.command is None:
             self.offer = plan.offer if can_choose else None
             raise GoalError(plan.offer.text if can_choose else "Several files fit this goal. Say more of the name.")
-        return plan.command
+        return plan.command, plan.notes
 
     def answer(self, command):
         """The reply to one line that the user typed in an interactive session."""

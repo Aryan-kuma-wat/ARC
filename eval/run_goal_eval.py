@@ -81,6 +81,7 @@ FRESH_SMALL = (  # one step is right, or nothing
     ("who won the last football world cup", [r"^search .*world cup"], False),
     ("write a letter to my landlord and print it", [], False),
     ("empty the recycle bin", [], False),
+    ("sort my Downloads into folders", [], False),  # M52: became one empty folder
 )
 SETS = {"known": GOALS, "open": OPEN, "fresh": FRESH, "fresh-small": FRESH_SMALL}
 

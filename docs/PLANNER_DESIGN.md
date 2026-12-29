@@ -333,3 +333,21 @@ the approved folders but nothing that the user typed, and no file is looked for.
    W5 gate fails.
 2. Approving this doc also approves gate 3 in section 9 (at least 70% of `plan` cases correct). It is added to the
    roadmap's W5 gate.
+
+**What a plan does not cover (M52).** On the owner's PC gemma4:e2b answered "sort my Downloads into folders" with one empty
+folder, and ARC reported it as done. Every step was true, but the goal was not met and nobody said so. The model that made
+the mistake can't be the only one to look for it, so ARC's own code now does three things:
+
+- `not_covered` looks at how each part of the goal begins. If the first part asks ARC for something that no step does (sort,
+  delete, rename, send, write, ...), there is no plan and the model isn't asked. A later part, or one that the user wants to do
+  ("help me ..."), is named before the question and again with the result.
+- A step that creates, copies or moves is used only if the goal's own words ask for that.
+- Every result ends with the sentence that ARC can't tell whether the steps are all that the goal needs.
+
+After the model's second try, ARC leaves out an app, file or website that it can't find and says so. **Limits:** the first
+check is a list of English verbs. A verb that isn't on it goes unnoticed, and "fix my bike" is refused although a search could
+help. The last sentence is there for what the list misses.
+
+**Several steps (M52).** The instructions used to say "fewer steps are better", and gemma4:e2b answered every "get me ready"
+goal with one search. `eval/run_goal_eval.py` counted that as useful. It now also counts full plans, on goals that were
+written before the instructions changed.

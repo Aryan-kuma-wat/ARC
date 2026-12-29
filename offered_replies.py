@@ -12,7 +12,7 @@ Rules:
 """
 
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from models import LastUsedWindow, WindowDisplayState
 from permission import show_text
@@ -25,6 +25,7 @@ class Reply:
     """The command that one reply stands for."""
     command: str
     windows: Mapping[str, LastUsedWindow] = field(default_factory=dict)  # app name in the command -> the chosen window
+    notes: Optional[Tuple[str, ...]] = None  # for a goal: what its plan leaves out (goal_planner.GoalPlan)
 
 
 @dataclass(frozen=True)

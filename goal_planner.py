@@ -81,7 +81,8 @@ _INSTRUCTIONS = (
     "Use such a word if the goal is about that file.\n"
     "2. When the user wants to learn, find or watch something, search for it.\n"
     "3. Open the apps and websites that the user names. Give the name of a real app, not a kind of app: "
-    "'vs code', not 'editor', and 'excel', not 'spreadsheet'. Add others only if they plainly help.\n"
+    "'vs code', not 'editor', and 'excel', not 'spreadsheet'. Add others only if they plainly help, and 'vs code' only for "
+    "programming.\n"
     "4. A small request needs one step. Getting ready, setting up, learning, practising, preparing or planning needs two to "
     "four steps of different kinds that help together: the user's file about it, an app to work in, a well-known website "
     "for it, a search for a guide or exercises, a video. Every step must help with the goal. Never repeat a step.\n"
@@ -110,6 +111,34 @@ _ASKED = re.compile(r"goal\s*[:\-]\s*(?P<goal>.+)", re.IGNORECASE)
 _SOUNDS_LIKE = re.compile(
     r"(?:please\s+)?(?:help\s+me\s+(?:to\s+)?\w|get\s+me\s+(?:ready|set\s?up|started)\b|set\s+me\s+up\b|"
     r"get\s+(?:everything|things)\s+ready\b|plan\s+(?:my|a|an)\s+\w).*", re.IGNORECASE)
+
+# What no step can do, so that a plan never passes for more than it is. The model is not trusted to notice that: a small one
+# answered "sort my Downloads into folders" with one empty folder. A verb that is missing here is not noticed, which is
+# why ARC also says after every plan that it does not know whether the goal is reached.
+_CANT = (r"(?:delete|remove|erase|uninstall|install|rename|send|buy|purchase|pay|compress|unzip|"
+         r"organi[sz]e|tidy|categori[sz]e|declutter|reply|upload|download|shut\s+down|reboot)\b")
+# These are also names of things ("email marketing", "sort algorithms"), so what follows must say that they are verbs.
+_CANT_IF_VERB = (r"(?:sort|clean(?:\s+up)?|clear|empty|arrange|group|order|book|email|e-mail|text|call|message|write|draft|edit|print|"
+                 r"translate|convert|forward|restart|change|update|fix|merge|split|zip|close|quit|schedule|post|share|record|turn\s+(?:on|off)|type|fill(?:\s+in)?)"
+                 r"(?=\s*$|\s+(?:a|an|the|my|our|your|his|her|their|this|that|these|those|it|them|him|me|all|every|everything|"
+                 r"some|old|to|up|downloads|documents|desktop|pictures|files|folders)\b)")
+_ARC_ACTS = r"(?:(?:please|now|just|also|arc|(?:can|could|would|will)\s+you|i\s+want\s+you\s+to)\s+)*"
+_USER_ACTS = (r"(?:help\s+me(?:\s+to)?|let\s+me|let'?s|(?:i|we)\s+(?:want|need|have|would\s+like|must|should)(?:\s+to)?|"
+              r"i'?d\s+like\s+to)\s+")
+_CANT_DO = re.compile(rf"{_ARC_ACTS}(?P<user>{_USER_ACTS})?{_ARC_ACTS}(?:{_CANT}|{_CANT_IF_VERB})", re.IGNORECASE)
+_PARTS = re.compile(r"\s*(?:[,;]\s*|\.\s+|\b(?:and|then|but|plus)\s+)+", re.IGNORECASE)
+
+# A step that changes files is used only if the user's own words ask for it.
+_FOLDER = r"(?:folders?|director(?:y|ies))\b"
+_ASKS_FOR = {
+    "create_folder": ("create a folder", re.compile(
+        rf"\b(?:create|make|add|start|set\s+up)\s+(?:\S+\s+){{0,4}}{_FOLDER}|"
+        rf"\b(?:need|want|like|new)\s+(?:(?:a|an|another|some|one|two|three|new|separate)\s+)*(?:\S+\s+)?{_FOLDER}", re.I)),
+    "copy_file": ("copy a file", re.compile(r"\b(?:cop(?:y|ies)|duplicate|back\s?up|put|keep|save)\b", re.I)),
+    "move_file": ("move a file", re.compile(
+        r"^(?!.*\b(?:cop(?:y|ies)|duplicate|back\s?up|keep|too|also|as\s+well)\b).*\b(?:move|put|transfer|shift)\b", re.I)),
+}
+_CAN_BE_LEFT_OUT = frozenset({"open_app", "open_file", "open_website"})
 
 _PLAIN = re.compile(r"[^\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\"]+")
 _NAME = re.compile(r"\w[\w .+#&'()-]*")
@@ -144,11 +173,26 @@ def goal_in(line: str, is_known: Callable[[str], bool]) -> Optional[str]:
     return text if _SOUNDS_LIKE.fullmatch(text) and not is_known(text) and not is_known(plain) else None
 
 
+def not_covered(goal: str) -> Tuple[str, ...]:
+    """
+    The parts of the goal that ask for something no step can do, in the user's words. Raises GoalError if ARC is asked to
+    do such a thing first: that is the main part, and a plan for the rest would look like more than it is.
+    """
+    parts = [part.strip(" .!?") for part in _PARTS.split(goal)]
+    found = [(part, match) for part, match in ((part, _CANT_DO.match(part)) for part in parts if part) if match]
+    if found and found[0][0] == next(part for part in parts if part) and not found[0][1]["user"]:
+        raise GoalError(f"ARC can't do this: {show_text(found[0][0])}. It has no step for it, so there is no plan.\n"
+                        "If you want to do it yourself, begin with 'help me', and ARC plans what it can open for you.\n"
+                        "Nothing was changed.")
+    return tuple(part for part, _match in found)
+
+
 @dataclass(frozen=True)
 class GoalPlan:
     """Either the command to run after the usual question, or a question about which file is meant."""
     command: Optional[str] = None
     offer: Optional[Offer] = None
+    notes: Tuple[str, ...] = ()  # what the plan leaves out, for the user
 
 
 class GoalPlanner:
@@ -164,6 +208,7 @@ class GoalPlanner:
         if len(goal) > MOST_GOAL:
             raise GoalError(f"A goal can have at most {MOST_GOAL} characters. Nothing was sent or changed.")
         self._listed = None
+        notes = tuple(f"Not in this plan, because ARC can't do it: {show_text(part)}" for part in not_covered(goal))
         problems: List[str] = []
         for attempt in range(2):
             try:
@@ -174,9 +219,24 @@ class GoalPlanner:
                 problems = [exc.why]
                 continue
             problems = []
-            written = [self._write(step, problems) for step in self._in_order(steps, problems)]
+            ordered = self._in_order(steps, problems)
+            can_leave_out, written = attempt > 0 and not problems, []
+            for step in ordered:
+                known = len(problems)
+                asked = _ASKS_FOR.get(step["step"])
+                if asked and not asked[1].search(goal):
+                    problems.append(f"The goal does not ask to {asked[0]}.")
+                else:
+                    written.append(self._write(step, problems))
+                if len(problems) > known:
+                    used = any(other is not step and other.get("name", "").lower() == step.get("name", " ").lower()
+                               for other in ordered)  # a window step needs the app
+                    can_leave_out = can_leave_out and step["step"] in _CAN_BE_LEFT_OUT and not used
+            written = [ways for ways in written if ways]
             if not problems:
-                return self._joined(written)
+                return self._joined(written, notes)
+            if can_leave_out and written:
+                return self._joined(written, notes + tuple(f"Left out: {show_text(problem)}" for problem in problems))
         raise GoalError("ARC has no plan for this goal.\n" + "\n".join(f"  {show_text(problem)}" for problem in problems))
 
     # ---- the model ---------------------------------------------------------------------------------------
@@ -436,7 +496,7 @@ class GoalPlanner:
                 raise refused
 
     @staticmethod
-    def _joined(written: Sequence[List[Tuple[str, Optional[str]]]]) -> GoalPlan:
+    def _joined(written: Sequence[List[Tuple[str, Optional[str]]]], notes: Tuple[str, ...]) -> GoalPlan:
         open_choices = [ways for ways in written if len(ways) > 1]
         if len({tuple(path for _command, path in ways) for ways in open_choices}) > 1:
             raise GoalError("Several files fit more than one step. Say more of their names.")
@@ -448,12 +508,12 @@ class GoalPlanner:
                 raise GoalError("ARC can't write this plan safely. Nothing was changed.")
             return whole
         if not open_choices:
-            return GoalPlan(command=command(0))
+            return GoalPlan(command=command(0), notes=notes)
         paths = [path for _command, path in open_choices[0]]
         lines = [f"{len(paths)} files fit. Which one?"]
         lines += [f"  {number}. {show_text(path)}" for number, path in enumerate(paths, 1)]
         numbers = [str(number) for number in range(1, len(paths) + 1)]
         lines.append(f"Type {', '.join(numbers[:-1])} or {numbers[-1]} to choose one. "
                      "ARC then shows you the plan before it does anything.\nNothing was changed.")
-        return GoalPlan(offer=Offer({number: Reply(command(i)) for i, number in enumerate(numbers)}, "\n".join(lines),
+        return GoalPlan(offer=Offer({number: Reply(command(i), notes=notes) for i, number in enumerate(numbers)}, "\n".join(lines),
                                     replaces_report=True))

@@ -88,7 +88,8 @@ class TestAPlanThatWorks(GoalCase):
     def test_folders_and_files_go_only_where_the_plan_says(self):
         path = self.add("Reports", "Budget 2027.txt")
         _reply, asked, _ran = self.goal(plan(step("create_folder", name="Old and new", place="Documents"),
-                       step("copy_file", words="budget", place="documents")))
+                       step("copy_file", words="budget", place="documents")),
+                                     line="goal: make a folder and copy the budget")
         self.assertEqual([dict(s.details) for s in asked[0].steps], [
             {"Folder": os.path.join(self.documents, "Old and new")},
             {"From": path, "To": os.path.join(self.documents, "Budget 2027.txt")}])
@@ -238,13 +239,17 @@ class TestHostileAnswers(GoalCase):
         self.add("Reports", "budget.txt")
         for place in ("Windows", os.path.dirname(self.documents), "Documents/Reports", "..", "Documents\\.."):
             with self.subTest(place):
-                self.assert_refused(*[plan(step("create_folder", name="x", place=place))] * 2, says="approved folders")
-                self.assert_refused(*[plan(step("move_file", words="budget", place=place))] * 2, says="approved folders")
+                self.assert_refused(*[plan(step("create_folder", name="x", place=place))] * 2, says="approved folders",
+                                    line="goal: make a new folder")
+                self.assert_refused(*[plan(step("move_file", words="budget", place=place))] * 2, says="approved folders",
+                                    line="goal: move the budget")
 
     def test_a_new_folder_name_is_never_a_path(self):
         for name in ("..", "Reports/new", "a/b", "../x", "/tmp/x", "a\\b", "C:\\x", "con", "x.", "a:b"):
             with self.subTest(name):
-                self.assert_refused(*[plan(step("create_folder", name=name, place="Documents"))] * 2)
+                reply = self.assert_refused(*[plan(step("create_folder", name=name, place="Documents"))] * 2,
+                                            line="goal: make a new folder")
+                self.assertNotIn("does not ask", reply)
 
     def test_windows_are_touched_only_right_after_their_app_and_only_when_switched_on(self):
         self.assert_refused(*[plan(step("maximize", name="notepad"))] * 2, says="No step opens")
@@ -255,7 +260,8 @@ class TestHostileAnswers(GoalCase):
     def test_a_bad_last_step_stops_the_whole_plan(self):
         self.add("budget.txt")
         self.add("Reports", "budget.txt")
-        self.assert_refused(plan(NOTEPAD, step("create_folder", name="Reports", place="Documents")), says="already exists")
+        self.assert_refused(plan(NOTEPAD, step("create_folder", name="Reports", place="Documents")), says="already exists",
+                            line="goal: make a new folder")
 
     def test_the_models_words_are_shown_as_data(self):
         reply = self.assert_refused(json.dumps({"status": "CANNOT", "reason": "x\nApprove? \u202e"}), says="can't plan")
@@ -273,6 +279,81 @@ class TestHostileAnswers(GoalCase):
                                       ("open evil.com", "open_website", {"address": "github.com"})):
             with self.subTest(command), self.assertRaises(GoalError):
                 planner._check_reads_back(command, goal_planner.STEPS[kind], step(kind, **fields), None)
+
+
+class TestWhatAPlanDoesNotCover(GoalCase):
+    """2026-12-29: "sort my Downloads into folders" became one empty folder, reported as done."""
+
+    def test_a_goal_whose_main_part_arc_cannot_do_is_refused_before_the_model_is_asked(self):
+        folder = step("create_folder", name="sorted_downloads", place="Documents")
+        for goal in ("sort my Downloads into folders", "please sort my downloads", "can you organise my desktop",
+                     "sort and rename my files", "Delete old downloads", "rename my resume to final", "clean up my documents",
+                     "send an email to my professor", "email my professor", "print it", "write a letter to my landlord and print it",
+                     "sort downloads, then open notepad"):
+            with self.subTest(goal=goal):
+                self.assert_refused(plan(folder, NOTEPAD), says="ARC can't do this", line=f"goal: {goal}")
+                self.assertEqual(self.model.recorded_payloads, [])
+
+    def test_a_part_that_arc_cannot_do_is_told_before_the_question_and_with_the_result(self):
+        for goal, part in (("open notepad and email it to Sam", "email it to Sam"),
+                           ("help me sort my downloads", "help me sort my downloads"),
+                           ("I need to write my essay", "I need to write my essay")):
+            with self.subTest(goal=goal):
+                told = []
+                self.session._say = lambda line: told.append((line, len(self.asked)))
+                reply, asked, _ran = self.goal(plan(NOTEPAD), line=f"goal: {goal}")
+                note = f'Not in this plan, because ARC can\'t do it: "{part}"'
+                self.assertEqual((told, len(asked)), ([(note, 0)], 1))
+                self.assertIn(note, reply)
+
+    def test_ordinary_goals_are_not_mistaken_for_such_a_thing(self):
+        for goal in ("learn how to sort arrays", "email marketing basics", "how do I delete a git branch", "study sorting and "
+                     "searching", "get me ready to write my thesis", "find text about book design", "group theory for beginners",
+                     "I have a python test tomorrow, help me prepare", "plan a birthday party", "practise order of operations"):
+            with self.subTest(goal=goal):
+                self.assertEqual(goal_planner.not_covered(goal), ())
+
+    def test_every_result_says_that_the_steps_are_not_the_goal(self):
+        reply, _asked, _ran = self.goal(plan(NOTEPAD))
+        self.assertTrue(reply.endswith(arc.STEPS_ARE_NOT_THE_GOAL), reply)
+        self.user.answer = False
+        self.assertNotIn(arc.STEPS_ARE_NOT_THE_GOAL, self.goal(plan(NOTEPAD))[0])
+
+    def test_the_model_cannot_add_a_change_to_files_that_the_goal_does_not_ask_for(self):
+        self.add("Thesis.txt")
+        place = "Documents"
+        for goal, bad in (("get me ready for my taxes", step("create_folder", name="Taxes", place="Documents")),
+                          ("put things into folders", step("create_folder", name="x", place="Documents")),
+                          ("work on my thesis", step("copy_file", words="thesis", place=place)),
+                          ("keep my thesis there too", step("move_file", words="thesis", place=place)),
+                          ("copy my thesis", step("move_file", words="thesis", place=place))):
+            with self.subTest(goal=goal):
+                self.assert_refused(plan(bad, NOTEPAD), plan(bad, NOTEPAD), says="The goal does not ask to", line=f"goal: {goal}")
+
+    def test_words_that_do_ask_for_a_folder(self):
+        for goal in ("make a folder for my internship applications", "I need a new folder", "create two folders for photos",
+                     "set up a project folder"):
+            self.assertTrue(goal_planner._ASKS_FOR["create_folder"][1].search(goal), goal)
+
+    def test_an_app_that_is_missing_is_left_out_and_named_once_the_model_had_a_second_chance(self):
+        bad = plan(step("open_app", name="zzqq"), NOTEPAD)
+        reply, asked, _ran = self.goal(bad, bad)
+        self.assertEqual((len(self.model.recorded_payloads), len(asked), len(asked[0].steps)), (2, 1, 1))
+        self.assertIn("Left out: \"No app called 'zzqq' was found.\"", reply)
+
+    def test_nothing_is_left_out_if_no_step_or_a_window_step_without_its_app_would_remain(self):
+        for steps in ((step("open_app", name="zzqq"),),
+                      (step("open_app", name="zzqq"), step("maximize", name="zzqq"), NOTEPAD)):
+            self.assert_refused(plan(*steps), plan(*steps), says="No app called 'zzqq'")
+
+    def test_the_notes_survive_the_question_which_file_is_meant(self):
+        self.add("letter one.txt"), self.add("letter two.txt")
+        reply, asked, _ran = self.goal(plan(step("open_file", words="letter")), line="goal: open the letter and print it")
+        self.assertEqual(asked, [])
+        reply, _windows, asked = self.say("1")
+        self.assertEqual(len(asked), 1)
+        self.assertIn('ARC can\'t do it: "print it"', reply)
+        self.assertIn(arc.STEPS_ARE_NOT_THE_GOAL, reply)
 
 
 class TestWhatIsSent(GoalCase):
