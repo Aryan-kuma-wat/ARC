@@ -233,8 +233,8 @@ class AppResolver:
         app_index = self._get_app_index()
 
         matched_name = self._fuzzy_match(app_name_lower, list(app_index.keys()))
-        if matched_name is None and app_name_lower == "visual studio code" and "code" in app_index:
-            matched_name = "code"  # no Start Menu shortcut: Code.exe in its install folder. The launch checks the name.
+        if matched_name is None and app_name_lower == "visual studio code":
+            matched_name = self._vs_code_without_a_shortcut(app_index)
         if matched_name:
             if matched_name in self._ambiguous_index_keys:
                 return None
@@ -245,6 +245,18 @@ class AppResolver:
 
         return None
     
+    @staticmethod
+    def _vs_code_without_a_shortcut(app_index: Dict[str, str]) -> Optional[str]:
+        """
+        The index entry of Code.exe in VS Code's own install folder, or None. Never if several entries have a name like
+        VS Code's: that was ambiguous, and stays so.
+        """
+        if any({"visual", "studio", "code"} <= set(name.lower().split()) for name in app_index):
+            return None
+        folder, program = os.path.split(app_index.get("code", "").replace("\\", "/"))
+        fits = program.lower() == "code.exe" and os.path.basename(folder).lower() == "microsoft vs code"
+        return "code" if fits else None
+
     def _check_execution_alias(self, app_name: str) -> Optional[str]:
         """
         Check if app is accessible via Windows App Execution Alias
