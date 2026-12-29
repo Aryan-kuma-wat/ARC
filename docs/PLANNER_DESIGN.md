@@ -351,3 +351,8 @@ help. The last sentence is there for what the list misses.
 **Several steps (M52).** The instructions used to say "fewer steps are better", and gemma4:e2b answered every "get me ready"
 goal with one search. `eval/run_goal_eval.py` counted that as useful. It now counts plans that only search apart from
 plans that open an app, a website or a file, on goals that were written before the instructions changed.
+
+Of 20 helpful plans for the fresh "get me ready" goals (10 goals, twice each), this many opened something, and the rest only
+searched: gemma4:e2b 2 before and 2 after, gemma4:e4b 4 before and 12 after (e2b had 18 helpful plans before). Telling the
+models outright that searches alone are not enough gave 2 and 10, so that wording was not kept. The small model does not get
+past searches with better instructions.
