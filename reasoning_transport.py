@@ -699,12 +699,12 @@ class OllamaTransport(HttpTransport):
         self.model = model
         self.on_wait: Optional[Callable[[str], None]] = None  # is given a line for the user, on another thread
 
-    def warm_up(self, instructions: str) -> None:
+    def warm_up(self, payload: Dict[str, Any]) -> None:
         """
-        Have Ollama load the model and read ``instructions``, ARC's own text for a later question, and wait for that.
-        Ollama remembers the text, so the question itself is faster too. Raises TransportError.
+        Have Ollama load the model and read ``payload``, a question that is still empty, and wait for that. Ollama
+        remembers what it read, so a real question that starts the same is faster too. Raises TransportError.
         """
-        _OllamaWarmUp(self.model, self.port, self.attempt_timeout).send({"instructions": instructions, "goal": ""})
+        _OllamaWarmUp(self.model, self.port, self.attempt_timeout).send(payload)
 
     def send(self, payload: Dict[str, Any]) -> str:
         done = threading.Event()

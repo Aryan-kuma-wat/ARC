@@ -543,13 +543,13 @@ class Session:
         except MemoryStoreError as exc:
             say(f"Nothing is added to the history, because {plain_line(exc)}\n")
         if self._local_model:
-            threading.Thread(target=self._warm_up, args=(self._planner().instructions(),), daemon=True).start()
+            threading.Thread(target=self._warm_up, args=(self._planner().question(),), daemon=True).start()
         offer_default_folders(self.folders, self.approver, say=say)
 
-    def _warm_up(self, instructions):
+    def _warm_up(self, question):
         """Get the local model ready while the user reads and types. A failure is told when a request needs the model."""
         try:
-            OllamaTransport(self._local_model).warm_up(instructions)
+            OllamaTransport(self._local_model).warm_up(question)
         except TransportError:
             pass
 
