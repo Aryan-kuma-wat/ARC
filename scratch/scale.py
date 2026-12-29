@@ -2,10 +2,9 @@ import json, os, re, subprocess, sys, time, urllib.request
 sys.path.insert(0, os.getcwd())
 print("Successfully installed marker", flush=True)
 M = "gemma4:e2b"
-r = subprocess.run(["powershell", "-NoProfile", "-Command", "$env:OLLAMA_VERSION='0.40.26'; irm https://ollama.com/install.ps1 | iex"], capture_output=True, text=True, timeout=900)
-print(r.returncode, r.stdout[-300:], r.stderr[-300:], flush=True)
-exe = os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe")
-subprocess.run(["taskkill", "/F", "/IM", "ollama app.exe"], capture_output=True); subprocess.run(["taskkill", "/F", "/IM", "ollama.exe"], capture_output=True)
+r = subprocess.run(["curl.exe", "-sSfL", "-o", "o.zip", "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-windows-amd64.zip"], timeout=900); print("download", r.returncode, os.path.getsize("o.zip"), flush=True)
+subprocess.run(["tar", "-xf", "o.zip", "-C", os.environ["RUNNER_TEMP"]], timeout=600); os.remove("o.zip")
+exe = os.path.join(os.environ["RUNNER_TEMP"], "ollama.exe")
 log = open("ollama.log", "w"); subprocess.Popen([exe, "serve"], stdout=log, stderr=log); time.sleep(6)
 print(subprocess.run([exe, "--version"], capture_output=True, text=True).stdout)
 r = subprocess.run([exe, "pull", M], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1500); print("pull", r.returncode, flush=True)
