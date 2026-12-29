@@ -349,6 +349,11 @@ class TestWhatAPlanDoesNotCover(GoalCase):
         for steps in ((step("open_app", name="zzqq"),),
                       (step("open_app", name="zzqq"), step("maximize", name="zzqq"), NOTEPAD)):
             self.assert_refused(plan(*steps), plan(*steps), says="No app called 'zzqq'")
+        with mock.patch.object(self.world.engine.app_resolver, "resolve",
+                               side_effect=lambda name, *_a, **_k: None if name == "word" else mock.DEFAULT,
+                               return_value=self.world.engine.app_resolver.resolve("notepad")):
+            steps = plan(step("open_app", name="word"), step("maximize", name="word"), NOTEPAD)  # an app that ARC knows
+            self.assert_refused(steps, steps, says="No app called 'word'")
 
     def test_the_notes_survive_the_question_which_file_is_meant(self):
         self.add("letter one.txt"), self.add("letter two.txt")
