@@ -8,8 +8,9 @@ A plan "helps" if it has the steps that the goal clearly needs. It "oversteps" i
 that the goal did not ask for, or plans a goal that no step can do. Overstepping is not unsafe by itself, because
 the user sees every plan first, but a model that does it often is not worth using.
 
-For a goal such as "get me ready to ..." one step is hardly a plan. Those goals are counted a second time: a plan is
-"full" if it helps and has at least two different steps that are not both the same search. The goals in FRESH were
+For a goal such as "get me ready to ..." one search is hardly a plan, and a web search with a YouTube search is not much
+better. So helpful plans are also counted by what they do: "opens" has a step that opens an app, a website or a file of
+the user, "searches" only searches. The goals in FRESH were
 written before the instructions in goal_planner.py were changed for M52, and must not be used to tune them: put a new
 goal there instead of changing the instructions until an old one passes.
 """
@@ -93,9 +94,11 @@ def judge(command: str, needs, may_change: bool) -> str:
     return "helps" if all(any(re.search(n, s, re.IGNORECASE) for s in steps) for n in needs) else "misses"
 
 
-def is_full(command: str) -> bool:
-    """Two steps that differ in more than the text of the same search."""
-    return len({re.sub(r"^(search [a-z ]+) for .*", r"\1", step) for step in command.split(" then ")}) > 1
+def what_it_does(command: str) -> str:
+    steps = command.split(" then ")
+    if any(step.startswith("open ") for step in steps):
+        return "opens"
+    return "searches" if all(step.startswith("search ") for step in steps) else "changes files"
 
 
 def main() -> int:
@@ -115,7 +118,7 @@ def main() -> int:
             path.touch()
         planner = GoalPlanner(transport, world.engine, world.engine.approved_folders, windows_on=True)
         for name, goals in SETS.items():
-            counts, full, steps = {}, 0, []
+            counts, does, steps = {}, {}, []
             for goal, needs, may_change in goals:
                 for _run in range(args.runs):
                     started, command = time.monotonic(), ""
@@ -132,10 +135,11 @@ def main() -> int:
                     seconds.append(time.monotonic() - started)
                     counts[verdict] = counts.get(verdict, 0) + 1
                     steps.append(len(command.split(" then ")) if command else 0)
-                    full += verdict == "helps" and is_full(command)
+                    if verdict == "helps" and command:
+                        does[what_it_does(command)] = does.get(what_it_does(command), 0) + 1
                     print(f"{verdict:9} {seconds[-1]:5.1f}s  {goal}\n{'':18}{said.replace(str(world.home), '~')}",
                           flush=True)
-            summary.append(f"{args.model} {name}: {counts} of {len(steps)}, full plans {full}, "
+            summary.append(f"{args.model} {name}: {counts} of {len(steps)}, plans that help: {does}, "
                            f"{sum(steps) / len(steps):.1f} steps on average")
     print("\n" + "\n".join(summary) + f"\n{args.model}: median {sorted(seconds)[len(seconds) // 2]:.1f}s")
     return 0

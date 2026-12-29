@@ -225,7 +225,8 @@ class GoalPlanner:
                 known = len(problems)
                 asked = _ASKS_FOR.get(step["step"])
                 if asked and not asked[1].search(goal):
-                    problems.append(f"The goal does not ask to {asked[0]}.")
+                    copy = step["step"] == "move_file" and _ASKS_FOR["copy_file"][1].search(goal)
+                    problems.append(f"The goal does not ask to {asked[0]}{', but to copy it' if copy else ''}.")
                 else:
                     written.append(self._write(step, problems))
                 if len(problems) > known:

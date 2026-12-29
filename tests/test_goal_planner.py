@@ -330,6 +330,10 @@ class TestWhatAPlanDoesNotCover(GoalCase):
             with self.subTest(goal=goal):
                 self.assert_refused(plan(bad, NOTEPAD), plan(bad, NOTEPAD), says="The goal does not ask to", line=f"goal: {goal}")
 
+    def test_a_model_that_moves_instead_of_copying_is_told_so(self):
+        self.goal(plan(step("move_file", words="thesis", place="Documents")), plan(NOTEPAD), line="goal: put my thesis there too")
+        self.assertEqual(self.model.recorded_payloads[1]["problems"], ["The goal does not ask to move a file, but to copy it."])
+
     def test_words_that_do_ask_for_a_folder(self):
         for goal in ("make a folder for my internship applications", "I need a new folder", "create two folders for photos",
                      "set up a project folder"):

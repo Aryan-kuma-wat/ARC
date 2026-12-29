@@ -349,5 +349,5 @@ check is a list of English verbs. A verb that isn't on it goes unnoticed, and "f
 help. The last sentence is there for what the list misses.
 
 **Several steps (M52).** The instructions used to say "fewer steps are better", and gemma4:e2b answered every "get me ready"
-goal with one search. `eval/run_goal_eval.py` counted that as useful. It now also counts full plans, on goals that were
-written before the instructions changed.
+goal with one search. `eval/run_goal_eval.py` counted that as useful. It now counts plans that only search apart from
+plans that open an app, a website or a file, on goals that were written before the instructions changed.
