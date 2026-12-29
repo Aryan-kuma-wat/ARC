@@ -314,7 +314,7 @@ that a file is already in the folder named, or that no app of that name was foun
   every partly confirmed step.
 - **Websites** open without `--new-window`, so an open browser gets a tab. A second window would make "brave" ambiguous.
 - **A visible window without a title** is left out when the app also has one with a title, because browsers draw their
-  bubbles that way. The question says how many were left out.
+  bubbles that way. The question says how many were left out. A close still asks which window.
 - **Claude** is known by its two package ids and by `%LOCALAPPDATA%\AnthropicClaude`, which is now a trusted place to
   start programs from, like the folder of a per-user Chrome or Brave. The older id has no publisher hash.
 

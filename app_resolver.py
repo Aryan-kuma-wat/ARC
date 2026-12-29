@@ -233,6 +233,8 @@ class AppResolver:
         app_index = self._get_app_index()
 
         matched_name = self._fuzzy_match(app_name_lower, list(app_index.keys()))
+        if matched_name is None and app_name_lower == "visual studio code" and "code" in app_index:
+            matched_name = "code"  # no Start Menu shortcut: Code.exe in its install folder. The launch checks the name.
         if matched_name:
             if matched_name in self._ambiguous_index_keys:
                 return None
@@ -265,8 +267,9 @@ class AppResolver:
                 paths = result.stdout.strip().split('\n')
                 for candidate in paths:
                     path = candidate.strip()
-                    # Filter out Windows Store execution aliases (they don't work directly)
-                    if path and 'WindowsApps' not in path:
+                    # Filter out Windows Store execution aliases (they don't work directly), and scripts: VS Code puts
+                    # its command line scripts "code" and "code.cmd" on PATH, and ARC starts only programs.
+                    if path.lower().endswith(".exe") and 'WindowsApps' not in path:
                         finalized = self._finalize_resolved_path(path)
                         if finalized:
                             return finalized

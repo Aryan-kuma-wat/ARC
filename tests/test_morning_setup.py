@@ -3,7 +3,9 @@ One command for a whole work setup (M46): a folder in VS Code, and two windows s
 """
 
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -13,9 +15,10 @@ for folder in (os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.p
 
 import actions
 from app_closer import AppCloser
+from app_resolver import AppResolver
 from executor import Executor
 from intent_parser import IntentParser
-from models import ExecutionStatus
+from models import ExecutionResult, ExecutionStatus
 from permission import ApprovalDecision, describe_action
 from test_offered_replies import SECOND, OLD, SessionCase
 
@@ -70,17 +73,87 @@ class TestFolderInVsCode(SessionCase):
             started.assert_not_called()
 
     def test_the_executor_checks_again(self):
-        real = Executor()
+        programs = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, programs, True)
+        code, other = (os.path.join(programs, name) for name in ("Code.exe", "notepad.exe"))
+        for program in (code, other):
+            with open(program, "w", encoding="utf-8"):
+                pass
+        link = self.folder + " link"
+        cases = [(other, self.folder), (code, "--flag"), (code, ""), (code, self.folder + "3"), (code, code),
+                 (code, os.path.join(self.folder, "..", "My Work and Play")), (code, "/" + self.folder),
+                 (code, "\\\\server\\share")]
+        try:
+            os.symlink(self.folder, link, target_is_directory=True)
+            cases.append((code, link))
+        except OSError:  # Windows without the right to make links
+            pass
+        real = Executor(trusted_roots=[programs])
         with mock.patch("executor.subprocess.Popen") as started:
-            for program, folder in (("C:\\x\\notepad.exe", self.folder), ("C:\\x\\Code.exe", "--flag"), ("C:\\x\\Code.exe", ""),
-                                    ("C:\\x\\Code.exe", self.folder + "/../My Work and Play"), ("C:\\x\\Code.exe", self.folder + "3")):
+            for program, folder in cases:
                 with self.subTest(program=program, folder=folder):
                     self.assertFalse(real.execute_app(program, folder=folder)[0])
-        started.assert_not_called()
+            started.assert_not_called()
+            self.assertEqual(real.execute_app(code, folder=self.folder)[0], True)
+        self.assertEqual(started.call_args.args[0], [code, self.folder])
 
     def test_a_model_cannot_add_a_folder(self):
         rules = self.world.engine.action_registry.get_planner_entity_rules()
         self.assertNotIn("folder", str(rules["OPEN_APP"]))
+
+
+class TestVsCodeWithItsScriptsOnPath(unittest.TestCase):
+    """VS Code's installer offers to add its bin folder to PATH. "where code" then lists two scripts, never Code.exe."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.exe = self.write("Microsoft VS Code", "Code.exe")
+        self.scripts = [self.write("Microsoft VS Code", "bin", name) for name in ("code", "code.cmd")]
+
+    def write(self, *parts):
+        path = os.path.join(self.root, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8"):
+            pass
+        return path
+
+    def resolver(self, **sources):
+        return AppResolver(**{"trusted_roots": [self.root], "uwp_index": {}, "start_menu_roots": [], "install_roots": [],
+                              "path_dirs": [], "enable_execution_alias": True, **sources})
+
+    def where(self, *paths):
+        answer = mock.Mock(returncode=0, stdout="".join(path + "\n" for path in paths))
+        return mock.patch("app_resolver.subprocess.run", return_value=answer)
+
+    def test_the_program_is_found_and_not_its_scripts(self):
+        shortcut = self.write("Start Menu", "Visual Studio Code.lnk")
+        with self.where(*self.scripts):
+            for name in ("vs code", "vscode", "code", "visual studio code"):
+                with self.subTest(name):
+                    self.assertEqual(self.resolver(start_menu_roots=[os.path.dirname(shortcut)]).resolve(name), shortcut)
+                    self.assertEqual(self.resolver(install_roots=[self.root]).resolve(name), self.exe)
+                    self.assertIsNone(self.resolver().resolve(name))
+
+    def test_two_installs_are_never_guessed_between(self):
+        self.write("Other", "Code.exe")
+        with self.where(*self.scripts):
+            self.assertIsNone(self.resolver(install_roots=[self.root]).resolve("vs code"))
+
+    def test_a_program_after_the_scripts_is_still_found(self):
+        with self.where(*self.scripts, self.exe):
+            self.assertEqual(self.resolver().resolve("vs code"), self.exe)
+
+    def test_a_script_is_no_app_for_any_name(self):
+        scripts = [self.write("nodejs", name) for name in ("claude", "claude.cmd", "claude.ps1", "sometool.bat")]
+        with self.where(*scripts):
+            for name in ("claude", "sometool"):
+                self.assertIsNone(self.resolver().resolve(name))
+
+    @unittest.skipUnless(os.name == "nt", "needs where.exe")
+    def test_with_the_real_where(self):
+        with mock.patch.dict(os.environ, PATH=os.path.dirname(self.scripts[0]) + os.pathsep + os.environ["PATH"]):
+            self.assertEqual(self.resolver(install_roots=[self.root]).resolve("vs code"), self.exe)
 
 
 class TestThenSideBySide(SessionCase):
@@ -90,9 +163,16 @@ class TestThenSideBySide(SessionCase):
         super().setUp()
         self.world.engine._APPS_INTERVAL = 5
         self.desktop.get_work_area = lambda hwnd=None: (0, 0, 1536, 816)
-        self.works = mock.patch("arc._went_on", lambda trace: True)  # the fake launch can't be confirmed
-        self.works.start()
-        self.addCleanup(self.works.stop)
+        self.outcomes = {}  # app name -> status; the fake launch can't be confirmed, so the rest count as SUCCESS
+        self.world._simulated_outcome = self.outcome
+
+    def outcome(self, planned):
+        status = self.outcomes.get(planned[-1].parameters.get("app_name"), ExecutionStatus.SUCCESS)
+        trace = self.world.engine.execution_engine.trace_logger.get_last_trace()
+        if trace is not None:
+            trace.status = status
+        return ExecutionResult(status=status, message="simulated", action_results=[
+            {"action": planned[-1].name, "success": status is not ExecutionStatus.FAILED, "message": "", "data": {}}])
 
     def show_both(self):
         self.show("notepad", OLD, title="a - Notepad")
@@ -115,10 +195,31 @@ class TestThenSideBySide(SessionCase):
         self.assertEqual((len(asked), done), (1, []))
         self.assertIn("ARC sees no window of notepad", reply)
         self.show_both()
-        with mock.patch("arc._went_on", lambda trace: trace.status is ExecutionStatus.SUCCESS):
+        for status in (ExecutionStatus.FAILED, ExecutionStatus.NOT_VERIFIED):
+            self.outcomes = {"calculator": status}
             reply, done, asked = self.say(self.COMMAND)
+            self.assertEqual((len(asked), done), (1, []), reply)
+            self.assertIn("did not all work", reply)
+
+    def test_a_step_that_was_held_places_nothing(self):
+        self.show_both()
+        self.outcomes = {"notepad": ExecutionStatus.PARTIAL}
+        for first in ("open notepad then close it then open calculator", "open calculator then open notepad then maximize it"):
+            for can_continue in (True, False):
+                with self.subTest(first, can_continue=can_continue):
+                    self.asked.clear()
+                    self.desktop.calls.clear()
+                    reply, _traces = self.session.run(first + " then put notepad and chrome side by side", can_continue)
+                    self.assertEqual((len(self.asked), self.desktop.calls), (1, []), reply)
+                    self.assertIn("did not all work", reply)
+        reply, done, asked = self.say("open calculator then open notepad then put notepad and chrome side by side")
+        self.assertEqual((len(asked), len(done)), (2, 4), "partly is enough if every step ran: " + reply)
+
+    def test_a_chain_without_its_trace_places_nothing(self):
+        self.show_both()
+        with mock.patch.object(self.world.engine.execution_engine.trace_logger, "record_chain", side_effect=RuntimeError):
+            _reply, done, asked = self.say(self.COMMAND)
         self.assertEqual((len(asked), done), (1, []))
-        self.assertIn("did not all work", reply)
 
     def test_nothing_opens_while_window_controls_are_off(self):
         self.session.window_setting.on = False
@@ -140,6 +241,11 @@ class TestWindowsWithoutATitle(SessionCase):
         self.assertEqual(done, [("maximize", OLD)])
         self.assertEqual(dict(asked[0].steps[0].details)["Not included"], "1 without a title")
 
+    def test_a_close_still_asks_which(self):
+        self.show("chrome", OLD, title="YouTube - Google Chrome")
+        self.show("chrome", SECOND, title="")
+        self.assert_nothing("close the chrome window", "Ambiguous target: 2 windows")
+
     def test_two_with_a_title_are_still_a_question_and_two_without_too(self):
         for titles in (("a - Google Chrome", "b - Google Chrome"), ("", " ")):
             with self.subTest(titles):
@@ -152,7 +258,8 @@ class TestClaudeApp(unittest.TestCase):
     def test_only_the_known_packages_are_claude(self):
         self.assertEqual(AppCloser.DEFAULT_PROCESS_NAME_MAP["claude"], "claude.exe")
         for app_id, allowed in (("Claude_pzs8sxrjxfjjc!Claude", True), ("com.squirrel.AnthropicClaude.claude", True),
-                                ("Claude_evil!Claude", False), ("notepad", False)):
+                                ("Claude_evil!Claude", False),
+                                ("com.squirrel.AnthropicClaude.claudeEvil", False), ("com.squirrel.AnthropicClaude.claude.evil", False), ("notepad", False)):
             error = actions._known_app_target_binding_error("claude", f"uwp:{app_id}")
             self.assertEqual(error is None, allowed, app_id)
 

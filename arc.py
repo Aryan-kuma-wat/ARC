@@ -12,6 +12,7 @@ import sys
 import time
 from activity_report import ApprovalMemory, plain_line, what_i_did
 from arc_engine import ArcEngine
+from chain_parser import ChainParser
 from execution_memory import KEEP_DAYS, ExecutionMemory, MemoryStoreError, make_record
 from file_access import ApprovedFolders, FileAccessError, default_folder_suggestions
 from gemini_reasoner import GeminiReasoner
@@ -69,7 +70,7 @@ NO_MODEL_FOR_GOALS = (
 )
 
 
-VERSION = "0.9.7"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
+VERSION = "0.9.8"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
 VERSION_COMMANDS = ("version", "--version")
 HELP_COMMANDS = ("help", "?", "what can you do")
 HELP = """Type what you want, for example:
@@ -150,8 +151,19 @@ _SIDE_BY_SIDE_LAST = re.compile(
     r"side[\s-]by[\s-]side)[.!]?", re.IGNORECASE)
 
 
-def _went_on(trace):
-    return trace.status in (ExecutionStatus.SUCCESS, ExecutionStatus.PARTIAL)
+def _went_on(status):
+    return status in (ExecutionStatus.SUCCESS, ExecutionStatus.PARTIAL)
+
+
+def every_step_went_on(command, traces):
+    """
+    True if every step of ``command`` ran and worked at least partly. A chain that stopped can be PARTIAL as a whole,
+    and a step that ARC held has no trace of its own, so the steps in the chain's trace are what counts (audit M46).
+    """
+    chains = [t.chain_steps for t in traces if t.chain_steps is not None]
+    if len(ChainParser.parse_chain(command)) > 1 and len(chains) != 1:
+        return False
+    return bool(traces) and all(_went_on(t.status) for t in traces) and all(_went_on(s["status"]) for c in chains for s in c)
 
 
 _SUGGEST_AT = 3  # exactly, so that ARC says it once
@@ -579,7 +591,7 @@ class Session:
         if not self.window_setting.on:
             return "To put windows side by side, type 'windows on' first.\nNothing was changed.", []
         report, traces = self._run_one(first, can_continue)
-        if self.offer or not traces or not self.memory.approved or not all(_went_on(trace) for trace in traces):
+        if self.offer or self.left or not self.memory.approved or not every_step_went_on(first, traces):
             return f"{report}\nNot done: {last}, because the steps before it did not all work.", traces
         missing = self.engine.wait_for_windows(apps)
         if missing:
