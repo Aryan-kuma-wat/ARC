@@ -135,6 +135,15 @@ class TestVsCodeWithItsScriptsOnPath(unittest.TestCase):
                     self.assertEqual(self.resolver(install_roots=[self.root]).resolve(name), self.exe)
                     self.assertIsNone(self.resolver().resolve(name))
 
+    def test_the_install_folder_is_used_only_if_nothing_else_was_meant(self):
+        with self.where(*self.scripts):
+            other = self.write("Vendor", "code.exe")
+            self.assertIsNone(self.resolver(install_roots=[os.path.dirname(other)]).resolve("vs code"), "another program")
+            shortcuts = [self.write("Menu", f"Visual Studio Code {name}.lnk") for name in ("One", "Two")]
+            found = self.resolver(start_menu_roots=[os.path.dirname(shortcuts[0])],
+                                  install_roots=[os.path.dirname(self.exe)]).resolve("vs code")
+            self.assertIsNone(found, "two shortcuts are ambiguous")
+
     def test_two_installs_are_never_guessed_between(self):
         self.write("Other", "Code.exe")
         with self.where(*self.scripts):
