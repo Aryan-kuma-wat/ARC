@@ -8,22 +8,29 @@ exe = os.path.join(os.environ["RUNNER_TEMP"], "ollama.exe")
 log = open("ollama.log", "w"); subprocess.Popen([exe, "serve"], stdout=log, stderr=log); time.sleep(6)
 print(subprocess.run([exe, "--version"], capture_output=True, text=True).stdout)
 r = subprocess.run([exe, "pull", M], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1500); print("pull", r.returncode, flush=True)
-from reasoning_transport import OllamaTransport, HttpTransport, TransportError
-def aborted(): return open("ollama.log", encoding="utf-8", errors="replace").read().count("aborting load")
+
+from unittest import mock
+import arc
+from permission import ApprovalDecision, PlanApprover, render_request
+from reasoning_transport import OllamaTransport
+class No(PlanApprover):
+    def decide(self, request): print(render_request(request), flush=True); return ApprovalDecision.DENIED
 def ps(): print("  ps:", subprocess.run([exe, "ps"], capture_output=True, text=True).stdout.strip().replace("\n", " | "), flush=True)
-print("== 0.9.9 way: one request that hangs up while the model loads")
-for n in (1, 2, 3):
-    t = time.monotonic()
-    try: print("  answer", HttpTransport.send(OllamaTransport(M, timeout=1.5), {"instructions": "Answer with JSON.", "goal": "hi"}))
-    except TransportError as e: print("  try", n, round(time.monotonic() - t, 1), type(e).__name__, e)
-    time.sleep(4); print("  aborted loads in Ollama's log:", aborted()); ps()
-print("== new way with the same 1.5 s wait being part of the load")
-for n in (1, 2):
-    t = time.monotonic(); OllamaTransport(M).load(); print("  load", n, round(time.monotonic() - t, 1), "aborted", aborted()); ps()
-subprocess.run([exe, "stop", M], capture_output=True); time.sleep(3)
-os.environ["ARC_LOCAL_MODEL"] = M
-for goal in ("goal: get me ready to practise for an AI engineer interview", "goal: get me ready to work on my resume", "goal: set me up to study python"):
-    t = time.monotonic()
-    r = subprocess.run([sys.executable, "arc.py", "--local", goal], input="n\n", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-    print("####", goal, round(time.monotonic() - t, 1), "s\n", r.stdout[-1800:], r.stderr[-500:], flush=True)
-ps()
+real = OllamaTransport._read_answer
+def read(self, reply, status):
+    print("   ", type(self).__name__, {k: (round(reply[k] / 1e9, 2) if "duration" in k else reply[k]) for k in ("load_duration", "prompt_eval_count", "prompt_eval_cached_count", "prompt_eval_duration", "eval_count", "eval_duration", "done_reason") if k in reply}, flush=True)
+    return real(self, reply, status)
+goals = ("get me ready to practise for an AI engineer interview", "get me ready to work on my resume", "set me up to study python")
+for warm in (True, False):
+    print("== warm-up at the start:", warm)
+    subprocess.run([exe, "stop", M], capture_output=True); time.sleep(4)
+    OllamaTransport.FIRST_NOTE_SECONDS, OllamaTransport.NOTE_SECONDS = 1.0, 3.0
+    with mock.patch.object(OllamaTransport, "_read_answer", read), mock.patch("arc.offer_default_folders"):
+        s = arc.Session(No(), local_model=M)
+        if not warm: s._warm_up = lambda text: None
+        s.start(lambda line: print("  SAY", line, flush=True))
+        for goal in goals:  # the first is typed at once, while the warm-up still runs
+            t = time.monotonic(); report, _ = s.run("goal: " + goal, can_continue=True)
+            print("####", goal, round(time.monotonic() - t, 1), "s:", report[:600], flush=True)
+    ps()
+print("reloads:", open("ollama.log", encoding="utf-8", errors="replace").read().count("waiting for llama-server to start responding"))
