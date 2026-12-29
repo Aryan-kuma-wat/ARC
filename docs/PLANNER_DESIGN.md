@@ -299,6 +299,12 @@ the second try tell the model a little about this computer: that no file, or too
 that a file is already in the folder named, or that no app of that name was found.
 `python eval/run_goal_eval.py --model <name>` tries it with a local model.
 
+**Loading a local model (M51).** Ollama stops loading a model when the program that asked hangs up, and the next request
+starts the load from nothing. So ARC asks for the load alone, with an empty chat, when it starts and again before each
+question. A load may take 10 minutes and an answer 2. The load request has the same options as the question, because other
+options would mean a new load. It holds no text of the user's. ARC can't make a slow computer fast: if the model does not
+fit in the graphics card's memory or in RAM, the answer can still take too long, and the message then says what to try.
+
 ## 15. A work setup from one command (M46)
 
 - **"open <folder> in vs code"** is `AppLaunch` with one more parameter. Only VS Code (`code.exe`) takes it, and only the
