@@ -186,15 +186,25 @@ class GoalPlanner:
                 if name and [n.lower() for n in names].count(name.lower()) == 1}
 
     def _ask(self, goal: str, problems: Sequence[str]) -> List[Dict[str, str]]:
+        payload = self.question(goal)
+        if problems:
+            payload["problems"] = list(problems)
+        return self._read(self._transport.send(payload), self._allowed())
+
+    def question(self, goal: str = "") -> Dict[str, Any]:
+        """
+        What the model is asked. Without a goal it is the text that every question starts with, for getting a local model
+        ready: it holds the names of the approved folders, and no file is looked for.
+        """
         allowed = self._allowed()
         # A model that is held to a schema writes the fields in this order, so "place" must come after the others.
         fields = sorted({field for step in allowed.values() for field in step.fields}, key=lambda field: field == "place")
-        payload: Dict[str, Any] = {
+        return {
             "instructions": _INSTRUCTIONS.format(most=MOST_STEPS, examples=self._examples(allowed)),
             "steps": {name: {"fields": list(step.fields), "about": step.about} for name, step in allowed.items()},
             "places": list(self._places()),
             "goal": goal,
-            "words_in_file_names": self._known_words(goal) if "open_file" in allowed else [],
+            "words_in_file_names": self._known_words(goal) if goal and "open_file" in allowed else [],
             "response_schema": {
                 "type": "object",
                 "properties": {
@@ -208,9 +218,6 @@ class GoalPlanner:
                 "required": ["status"], "additionalProperties": False,
             },
         }
-        if problems:
-            payload["problems"] = list(problems)
-        return self._read(self._transport.send(payload), allowed)
 
     def _examples(self, allowed: Mapping[str, Step]) -> str:
         place = next(iter(self._places()), "")

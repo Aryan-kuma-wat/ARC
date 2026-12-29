@@ -299,6 +299,12 @@ the second try tell the model a little about this computer: that no file, or too
 that a file is already in the folder named, or that no app of that name was found.
 `python eval/run_goal_eval.py --model <name>` tries it with a local model.
 
+**A slow first answer (M51).** On a computer with a 4 GB graphics card, loading `gemma4:e2b` took 43 seconds and its first
+prompt 2 more minutes, after which it was fast. ARC gave up after 2 minutes in total, and Ollama throws the work away when
+the program that asked hangs up. So ARC now sends its question with an empty goal as a first prompt when it starts, waits
+up to 10 minutes for an answer, and says every 30 seconds that it is waiting. The first prompt holds the names of
+the approved folders but nothing that the user typed, and no file is looked for. It uses the same options as a question, because others mean a new load.
+
 ## 15. A work setup from one command (M46)
 
 - **"open <folder> in vs code"** is `AppLaunch` with one more parameter. Only VS Code (`code.exe`) takes it, and only the

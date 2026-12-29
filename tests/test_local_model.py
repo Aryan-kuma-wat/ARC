@@ -139,6 +139,81 @@ class TestRequest(unittest.TestCase):
         self.assertEqual(other.requests, [])
 
 
+class TestSlowStart(unittest.TestCase):
+    """Loading a model and reading its first prompt can take minutes. Ollama throws that work away if ARC hangs up."""
+
+    def test_the_warm_up_is_the_start_of_the_question_and_holds_nothing_the_user_typed(self):
+        with FakeOllama(answer("{}", done_reason="length")) as server:
+            OllamaTransport("tiny", port=server.port).warm_up({"instructions": "Rules", "goal": ""})
+        with FakeOllama(answer("{}")) as asked:
+            ask(asked, {"instructions": "Rules", "goal": "private words"})
+        (path, warm, _headers), = server.requests
+        (_path, body, _headers), = asked.requests
+        self.assertEqual((path, warm["options"].pop("num_predict")), ("/api/chat", 1))
+        body["options"].pop("num_predict")
+        for key in ("model", "options", "keep_alive", "think", "truncate"):
+            self.assertEqual(warm[key], body[key], key)
+        self.assertEqual(warm["messages"][0], body["messages"][0])
+        self.assertEqual(json.loads(warm["messages"][1]["content"]), {"goal": ""})
+        self.assertIs(body["think"], False)
+
+    def test_a_warm_up_that_goes_elsewhere_or_fails_is_an_error(self):
+        for reply, status in ((answer("x", remote_host="https://ollama.com:443"), 200), ([], 200), ({}, 404), ({}, 500)):
+            with self.subTest(status=status, reply=str(reply)[:20]), FakeOllama(reply, status) as server:
+                with self.assertRaises(TransportError):
+                    OllamaTransport("tiny", port=server.port).warm_up({"instructions": "Rules", "goal": ""})
+
+    def test_the_limit_leaves_room_for_the_slowest_start_seen(self):
+        self.assertGreaterEqual(OllamaTransport("tiny").attempt_timeout, 2 * (43 + 121))
+
+    def test_the_user_is_told_while_arc_waits_and_not_after(self):
+        def slow(handler):
+            time.sleep(0.35)
+            data = json.dumps(answer("{}")).encode()
+            handler.send_response(200)
+            handler.send_header("Content-Length", str(len(data)))
+            handler.end_headers()
+            handler.wfile.write(data)
+
+        for reply, least in ((slow, 2), (answer("{}"), 0)):
+            told = []
+            with FakeOllama(reply) as server, mock.patch.multiple(OllamaTransport, FIRST_NOTE_SECONDS=0.1, NOTE_SECONDS=0.1):
+                transport = OllamaTransport("tiny", port=server.port)
+                transport.on_wait = told.append
+                self.assertEqual(transport.send({"user_goal": "x"}), "{}")
+                count = len(told)
+                time.sleep(0.25)
+            self.assertEqual(len(told), count)
+            self.assertGreaterEqual(count, least)
+            self.assertEqual(bool(count), bool(least))
+        self.assertEqual(told, [])
+
+    def test_a_slow_answer_says_what_to_do(self):
+        with FakeOllama(lambda handler: time.sleep(1)) as server:
+            with self.assertRaisesRegex(TransportTimeoutError, "tiny:latest did not answer within .*smaller model"):
+                ask(server, timeout=0.3)
+
+    def test_a_session_warms_the_model_up_and_survives_a_failure(self):
+        for failure in (None, TransportError("no")):
+            warmed, texts, told = threading.Event(), [], []
+
+            def warm_up(transport, question):
+                texts.append((transport.model, question))
+                warmed.set()
+                if failure:
+                    raise failure
+
+            for model, expected in ((None, False), ("tiny", True)):
+                warmed.clear()
+                with mock.patch.object(OllamaTransport, "warm_up", warm_up), mock.patch("arc.offer_default_folders"):
+                    session = arc.Session(mock.Mock(), local_model=model)
+                    session.start(told.append)
+                    self.assertEqual(warmed.wait(2 if expected else 0.2), expected)
+            self.assertEqual(texts, [("tiny", session._planner().question())])
+            session.engine.reasoner.transport.on_wait("still waiting")
+            self.assertEqual(told, ["still waiting"])
+
+
 class TestModelName(unittest.TestCase):
 
     def test_names_that_are_used(self):
