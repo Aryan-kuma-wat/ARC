@@ -154,6 +154,7 @@ class TestSlowStart(unittest.TestCase):
         for key in ("model", "options", "keep_alive", "think", "truncate"):
             self.assertEqual(warm[key], body[key], key)
         self.assertEqual(warm["messages"][0], body["messages"][0])
+        self.assertNotIn("Rules", warm["messages"][1]["content"], "ARC's text is sent once")
         self.assertIs(body["think"], False)
 
     def test_a_warm_up_that_goes_elsewhere_or_fails_is_an_error(self):

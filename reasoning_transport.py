@@ -704,7 +704,7 @@ class OllamaTransport(HttpTransport):
         Have Ollama load the model and read ``instructions``, ARC's own text for a later question, and wait for that.
         Ollama remembers the text, so the question itself is faster too. Raises TransportError.
         """
-        _OllamaWarmUp(self.model, self.port, self.attempt_timeout).send({"instructions": instructions})
+        _OllamaWarmUp(self.model, self.port, self.attempt_timeout).send({"instructions": instructions, "goal": ""})
 
     def send(self, payload: Dict[str, Any]) -> str:
         done = threading.Event()
