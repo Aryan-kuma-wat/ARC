@@ -346,7 +346,7 @@ ROUTINES_HELP = (
 
 
 def _routine_line(name, command, runs):
-    line = f"  {show_text(name)}: {show_text(command)}"
+    line = f"  {show_text(name)}: {show_text(command, keep_quotes=True)}"
     if not runs:
         return line
     line += f"\n       ARC checked that it worked {sum(r.worked for r in runs)} of the last {len(runs)} times"
