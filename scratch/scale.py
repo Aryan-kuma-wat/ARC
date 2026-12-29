@@ -45,6 +45,37 @@ node = r"C:\Program Files\nodejs"; os.makedirs(node, exist_ok=True)
 for n in ("claude", "claude.cmd"): open(os.path.join(node, n), "w").close()
 os.environ["PATH"] = code + ";" + node + ";" + os.environ["PATH"]
 print("WHERE", subprocess.run(["where.exe", "code"], capture_output=True, text=True).stdout, subprocess.run(["where.exe", "claude"], capture_output=True, text=True).stdout, flush=True)
+import shutil, winreg
+home = os.path.dirname(code)
+print("INSTALL", home, os.listdir(home), flush=True)
+shutil.copy(os.path.join(home, "Code.exe"), os.path.join(home, "old_Code.exe"))
+for v in ("5333c1dd67", "b0a88f1ae0"): os.makedirs(os.path.join(home, v), exist_ok=True)
+menu = os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs")
+for place in (menu, os.path.join(menu, "Visual Studio Code")):
+    os.makedirs(place, exist_ok=True)
+    ps(rf"$l=(New-Object -ComObject WScript.Shell).CreateShortcut('{place}\Visual Studio Code.lnk'); $l.TargetPath='{home}\Code.exe'; $l.Save()")
+with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\App Paths\code.exe") as key:
+    winreg.SetValueEx(key, "", 0, winreg.REG_SZ, home + r"\Code.exe")
+ps(r'''$s = New-Object -ComObject WScript.Shell
+Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu","$env:ProgramData\Microsoft\Windows\Start Menu" -Recurse -Filter "*code*.lnk" -ErrorAction SilentlyContinue | % { "SHORTCUT $($_.FullName) -> $($s.CreateShortcut($_.FullName).TargetPath)" }
+"APPPATH " + (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\code.exe").'(default)' ''')
+os.makedirs(r"C:\Some Work\ARC and more", exist_ok=True)
+old = os.path.abspath("../old"); ROUTINE = r'routines add my morning work: open "C:\Some Work\ARC and more" in vs code then open youtube in brave then open chrome then open claude then put claude and brave side by side'
+for label, sha in (("0.9.8", "8d8675ef283d5e047d3e503b427f9c17e270ed87"), ("main", "d53dd50b56cc7c3a57c405fad0da27773a4b5c7b")):
+    there = old + sha[:7]
+    for c in (["git", "fetch", "-q", "--depth", "1", "origin", sha], ["git", "worktree", "add", "-q", "--detach", there, sha]):
+        r = subprocess.run(c, capture_output=True, text=True); print(c[1], r.returncode, r.stderr[-300:], flush=True)
+    shutil.copy("tests_live/arc_own_window.py", os.path.join(there, "tests_live", "arc_own_window.py"))
+    lines = ["windows on", ROUTINE, "run morning work"]
+    json.dump(lines, open(os.path.join(there, "c.json"), "w"))
+    subprocess.run([sys.executable, "-m", "tests_live.arc_own_window", "c.json", "r.json"], timeout=300, creationflags=16, cwd=there)
+    print("######## OLD", label, open(os.path.join(there, "arc.py"), encoding="utf-8").read().split("VERSION = ")[1][:7])
+    print(json.load(open(os.path.join(there, "r.json")))[-1]["printed"][-1500:], flush=True)
+print("######## NEW", flush=True)
+sys.path.insert(0, os.getcwd())
+from app_resolver import AppResolver
+print("ALL", AppResolver().resolve("vs code"))
+print("NO PATH SCRIPT", AppResolver(enable_execution_alias=False).resolve("vs code"), flush=True)
 ps("Set-DisplayResolution -Width 1920 -Height 1080 -Force; Get-DisplayResolution")
 os.makedirs(r"C:\Some Work\ARC and more", exist_ok=True); open(r"C:\Some Work\ARC and more\a.txt", "w").close()
 cmds = ["windows on", r'routines add my morning work: open "C:\Some Work\ARC and more" in vs code then open youtube in brave then open chrome then open claude then put claude and brave side by side',
