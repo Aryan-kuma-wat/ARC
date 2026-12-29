@@ -15,6 +15,7 @@ for folder in (os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.p
 
 import actions
 from app_closer import AppCloser
+from app_resolver import AppResolver
 from executor import Executor
 from intent_parser import IntentParser
 from models import ExecutionResult, ExecutionStatus
@@ -99,6 +100,60 @@ class TestFolderInVsCode(SessionCase):
     def test_a_model_cannot_add_a_folder(self):
         rules = self.world.engine.action_registry.get_planner_entity_rules()
         self.assertNotIn("folder", str(rules["OPEN_APP"]))
+
+
+class TestVsCodeWithItsScriptsOnPath(unittest.TestCase):
+    """VS Code's installer offers to add its bin folder to PATH. "where code" then lists two scripts, never Code.exe."""
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.exe = self.write("Microsoft VS Code", "Code.exe")
+        self.scripts = [self.write("Microsoft VS Code", "bin", name) for name in ("code", "code.cmd")]
+
+    def write(self, *parts):
+        path = os.path.join(self.root, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8"):
+            pass
+        return path
+
+    def resolver(self, **sources):
+        return AppResolver(**{"trusted_roots": [self.root], "uwp_index": {}, "start_menu_roots": [], "install_roots": [],
+                              "path_dirs": [], "enable_execution_alias": True, **sources})
+
+    def where(self, *paths):
+        answer = mock.Mock(returncode=0, stdout="".join(path + "\n" for path in paths))
+        return mock.patch("app_resolver.subprocess.run", return_value=answer)
+
+    def test_the_program_is_found_and_not_its_scripts(self):
+        shortcut = self.write("Start Menu", "Visual Studio Code.lnk")
+        with self.where(*self.scripts):
+            for name in ("vs code", "vscode", "code", "visual studio code"):
+                with self.subTest(name):
+                    self.assertEqual(self.resolver(start_menu_roots=[os.path.dirname(shortcut)]).resolve(name), shortcut)
+                    self.assertEqual(self.resolver(install_roots=[self.root]).resolve(name), self.exe)
+                    self.assertIsNone(self.resolver().resolve(name))
+
+    def test_two_installs_are_never_guessed_between(self):
+        self.write("Other", "Code.exe")
+        with self.where(*self.scripts):
+            self.assertIsNone(self.resolver(install_roots=[self.root]).resolve("vs code"))
+
+    def test_a_program_after_the_scripts_is_still_found(self):
+        with self.where(*self.scripts, self.exe):
+            self.assertEqual(self.resolver().resolve("vs code"), self.exe)
+
+    def test_a_script_is_no_app_for_any_name(self):
+        scripts = [self.write("nodejs", name) for name in ("claude", "claude.cmd", "claude.ps1", "sometool.bat")]
+        with self.where(*scripts):
+            for name in ("claude", "sometool"):
+                self.assertIsNone(self.resolver().resolve(name))
+
+    @unittest.skipUnless(os.name == "nt", "needs where.exe")
+    def test_with_the_real_where(self):
+        with mock.patch.dict(os.environ, PATH=os.path.dirname(self.scripts[0]) + os.pathsep + os.environ["PATH"]):
+            self.assertEqual(self.resolver(install_roots=[self.root]).resolve("vs code"), self.exe)
 
 
 class TestThenSideBySide(SessionCase):
