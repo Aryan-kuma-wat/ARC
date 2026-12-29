@@ -190,7 +190,7 @@ class GoalPlanner:
         # A model that is held to a schema writes the fields in this order, so "place" must come after the others.
         fields = sorted({field for step in allowed.values() for field in step.fields}, key=lambda field: field == "place")
         payload: Dict[str, Any] = {
-            "instructions": _INSTRUCTIONS.format(most=MOST_STEPS, examples=self._examples(allowed)),
+            "instructions": self.instructions(),
             "steps": {name: {"fields": list(step.fields), "about": step.about} for name, step in allowed.items()},
             "places": list(self._places()),
             "goal": goal,
@@ -211,6 +211,10 @@ class GoalPlanner:
         if problems:
             payload["problems"] = list(problems)
         return self._read(self._transport.send(payload), allowed)
+
+    def instructions(self) -> str:
+        """ARC's own text at the start of every question. It holds the name of an approved folder, but no goal."""
+        return _INSTRUCTIONS.format(most=MOST_STEPS, examples=self._examples(self._allowed()))
 
     def _examples(self, allowed: Mapping[str, Step]) -> str:
         place = next(iter(self._places()), "")

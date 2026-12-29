@@ -54,7 +54,7 @@ NO_KEY_DISCLOSURE = (
 LOCAL_DISCLOSURE = (
     "[Local Model Mode]\n"
     "Requests that ARC's fixed rules can't handle go to {model}, which Ollama runs on this computer.\n"
-    "They are not sent to an online model, and there is no API cost. The model is loading now, so the first answer\n"
+    "They are not sent to an online model, and there is no API cost. The model is getting ready now. The first answer\n"
     "can take a few minutes. Later answers are faster.\n"
     "The model can only suggest steps. ARC checks them and asks you first, as always."
 )
@@ -523,14 +523,18 @@ class Session:
         self.left = None  # what "continue" means: only ever about the command before it
         self.offer = None  # what "y" or a number means: only ever on the line right after the question
         self._live, self._local_model = live, local_model
+        self._say = print
         self._build_engine()
 
     def _build_engine(self):
         self.engine = build_engine(self._live, self.memory, self.folders, self.saved_sites, self.window_setting,
                                    self._local_model)
+        if self._local_model:
+            self.engine.reasoner.transport.on_wait = lambda line: self._say(line)
 
     def start(self, say):
         """Before the first command: say what is wrong with the settings, and offer the usual folders once."""
+        self._say = say
         for error in (self.folders.load_error, self.window_setting.load_error):
             if error:
                 say(error + "\n")
@@ -539,13 +543,13 @@ class Session:
         except MemoryStoreError as exc:
             say(f"Nothing is added to the history, because {plain_line(exc)}\n")
         if self._local_model:
-            threading.Thread(target=self._load_model, daemon=True).start()
+            threading.Thread(target=self._warm_up, args=(self._planner().instructions(),), daemon=True).start()
         offer_default_folders(self.folders, self.approver, say=say)
 
-    def _load_model(self):
-        """Load the local model while the user reads and types. A failure is told when a request needs the model."""
+    def _warm_up(self, instructions):
+        """Get the local model ready while the user reads and types. A failure is told when a request needs the model."""
         try:
-            OllamaTransport(self._local_model).load()
+            OllamaTransport(self._local_model).warm_up(instructions)
         except TransportError:
             pass
 
@@ -623,11 +627,14 @@ class Session:
         return (explain_windows_off(report, traces, self.window_setting)
                 + (offer_to_continue(self.left) if self.left else "")), traces
 
+    def _planner(self):
+        return GoalPlanner(self.engine.reasoner.transport, self.engine, self.folders, self.window_setting.on)
+
     def _plan(self, goal, can_choose):
         """The command for a whole goal (M45). Raises GoalError with what to tell the user if there is none yet."""
         if not (self._live or self._local_model):
             raise GoalError(NO_MODEL_FOR_GOALS)
-        planner = GoalPlanner(self.engine.reasoner.transport, self.engine, self.folders, self.window_setting.on)
+        planner = self._planner()
         try:
             plan = planner.plan(goal)
         except MissingKeyError:

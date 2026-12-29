@@ -15,7 +15,7 @@ import socket
 import ssl
 import threading
 import time
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Callable, Dict, Any, List, Optional, Tuple
 
 from models import DEFAULT_GEMINI_MODEL
 
@@ -681,51 +681,52 @@ class OllamaTransport(HttpTransport):
     Limits: ARC can't tell Ollama from another program that listens on this port, so such a program could read the
     request. Its answer would get the same validation as any other. ARC also can't check what Ollama logs.
 
-    Timeouts: loading the model can take minutes on a computer with a slow disk or little free memory. If the program
-    that asked hangs up during that time, Ollama stops loading and starts again from nothing the next time (checked in
-    the source of 0.40.26). So ARC first asks only for the load, which has a long limit of its own, and then asks the
-    question. The load request holds no text of the user's. Nothing is retried.
+    Timeouts: loading the model and reading the first prompt can take minutes on an ordinary computer (on one with a
+    4 GB graphics card, 43 seconds and 2 minutes). If ARC hangs up during that time, Ollama throws the work away (checked
+    with 0.40.26). So the limit is long, warm_up() does the slow part before the first question, and on_wait tells the
+    user that ARC still waits. ANSWER_TOKENS bounds the answer itself. Nothing is retried.
     """
 
     PROVIDER = "ollama"
-    LOAD_SECONDS = 600.0
-    KEEP_LOADED = "15m"  # Ollama's default of 5 minutes means a new load after every short break
+    KEEP_LOADED = "30m"  # Ollama's default of 5 minutes means a new slow start after every short break
+    FIRST_NOTE_SECONDS, NOTE_SECONDS = 5.0, 30.0
     CONTEXT_TOKENS = 8192  # Ollama's default can be 4096, and ARC's own prompt uses a good part of that
     ANSWER_TOKENS = 1024
 
-    def __init__(self, model: Optional[str] = None, port: int = LOCAL_MODEL_PORT, timeout: float = 120.0):
+    def __init__(self, model: Optional[str] = None, port: int = LOCAL_MODEL_PORT, timeout: float = 600.0):
         super().__init__(LOCAL_MODEL_HOST, port, connect_timeout=2.0, read_timeout=timeout, attempt_timeout=timeout,
                          overall_timeout=timeout, backoff_seconds=0.0, max_attempts=1)
         self.model = model
+        self.on_wait: Optional[Callable[[str], None]] = None  # is given a line for the user, on another thread
 
-    def load(self) -> None:
-        """Have Ollama load the model, and wait for it. Returns at once if it is loaded. Raises TransportError."""
-        try:
-            _OllamaLoad(self.model, self.port, self.LOAD_SECONDS).send({})
-        except TransportTimeoutError:
-            raise TransportTimeoutError(
-                f"Ollama could not load {local_model_name(self.model)} within {self.LOAD_SECONDS / 60:.0f} minutes. Close "
-                "programs that use a lot of memory and try again, or use a smaller model.") from None
+    def warm_up(self, instructions: str) -> None:
+        """
+        Have Ollama load the model and read ``instructions``, ARC's own text for a later question, and wait for that.
+        Ollama remembers the text, so the question itself is faster too. Raises TransportError.
+        """
+        _OllamaWarmUp(self.model, self.port, self.attempt_timeout).send({"instructions": instructions})
 
     def send(self, payload: Dict[str, Any]) -> str:
-        self._check_size(payload)
-        self.load()
+        done = threading.Event()
+        if self.on_wait is not None:
+            threading.Thread(target=self._tell_while_waiting, args=(done,), daemon=True).start()
         try:
             return super().send(payload)
         except TransportTimeoutError:
             raise TransportTimeoutError(
                 f"{local_model_name(self.model)} did not answer within {self.attempt_timeout / 60:.0f} minutes. Close "
-                "programs that use a lot of memory or the graphics card and try again, or use a smaller model. "
-                "'ollama ps' shows whether the model runs on the graphics card (GPU) or the processor (CPU).") from None
+                "programs that use a lot of memory or the graphics card and try again, or use a smaller model.") from None
+        finally:
+            done.set()
 
-    def _check_size(self, payload: Dict[str, Any]) -> None:
-        """Refuse a request that is too large before anything is loaded for it."""
-        model, _path, body, _headers = self._prepare(payload)
-        size = len(json.dumps(body).encode("utf-8"))
-        if size > MAX_PAYLOAD_BYTES:
-            raise self._not_sent(TransportPayloadLimitError(
-                f"Request payload size ({size} bytes) exceeds maximum limit of {MAX_PAYLOAD_BYTES} bytes."
-            ), "PAYLOAD_LIMIT", model, size)
+    def _tell_while_waiting(self, done: threading.Event) -> None:
+        started, model = time.monotonic(), local_model_name(self.model)
+        note = f"Waiting for {model}. The first answer after a start can take a few minutes."
+        pause = self.FIRST_NOTE_SECONDS
+        while not done.wait(pause):
+            self.on_wait(note)
+            pause = self.NOTE_SECONDS
+            note = f"Still waiting for {model} ({time.monotonic() - started + pause:.0f} seconds)."
 
     def _create_connection(self, host: str, port: int, timeout: float) -> http.client.HTTPConnection:
         return http.client.HTTPConnection(host, port, timeout=timeout)
@@ -792,19 +793,21 @@ class OllamaTransport(HttpTransport):
                       "total_tokens": None if None in counts else sum(counts)}
 
 
-class _OllamaLoad(OllamaTransport):
-    """The request that only loads the model: a chat without messages. Its options must be those of the real request,
-    or Ollama would load the model again for that one."""
+class _OllamaWarmUp(OllamaTransport):
+    """
+    A question of which only the first token of the answer is asked for, and not used. The options that Ollama loads a
+    model with must be those of the real question, or that one would load the model again.
+    """
 
     def send(self, payload: Dict[str, Any]) -> str:
         return HttpTransport.send(self, payload)
 
     def _prepare(self, payload: Dict[str, Any]) -> Tuple[str, str, Dict[str, Any], Dict[str, str]]:
-        model, path, body, headers = super()._prepare({})
-        return model, path, {**{key: body[key] for key in ("model", "stream", "keep_alive", "options")}, "messages": []}, headers
+        model, path, body, headers = super()._prepare(payload)
+        del body["format"]
+        body["options"]["num_predict"] = 1
+        return model, path, body, headers
 
     def _read_answer(self, reply: Any, http_status: int) -> Tuple[str, Optional[Dict[str, Any]]]:
         self._refuse_remote(reply, http_status)
-        if reply.get("done") is not True or reply.get("done_reason") != "load":
-            raise TransportError("Ollama did not say that it loaded the model.", http_status=http_status)
         return "", None

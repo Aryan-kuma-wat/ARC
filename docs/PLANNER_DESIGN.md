@@ -299,11 +299,11 @@ the second try tell the model a little about this computer: that no file, or too
 that a file is already in the folder named, or that no app of that name was found.
 `python eval/run_goal_eval.py --model <name>` tries it with a local model.
 
-**Loading a local model (M51).** Ollama stops loading a model when the program that asked hangs up, and the next request
-starts the load from nothing. So ARC asks for the load alone, with an empty chat, when it starts and again before each
-question. A load may take 10 minutes and an answer 2. The load request has the same options as the question, because other
-options would mean a new load. It holds no text of the user's. ARC can't make a slow computer fast: if the model does not
-fit in the graphics card's memory or in RAM, the answer can still take too long, and the message then says what to try.
+**A slow first answer (M51).** On a computer with a 4 GB graphics card, loading `gemma4:e2b` took 43 seconds and its first
+prompt 2 more minutes, after which it was fast. ARC gave up after 2 minutes in total, and Ollama throws the work away when
+the program that asked hangs up. So ARC now sends the instructions of this section as a first prompt when it starts, waits
+up to 10 minutes for an answer, and says every 30 seconds that it is waiting. The first prompt holds the name of an
+approved folder but nothing that the user typed. It uses the same options as a question, because others mean a new load.
 
 ## 15. A work setup from one command (M46)
 

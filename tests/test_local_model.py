@@ -46,38 +46,28 @@ def answer(content, **changes):
     return reply
 
 
-LOADED = {"model": "tiny:latest", "message": {"role": "assistant", "content": ""}, "done": True, "done_reason": "load"}
-
-
 class FakeOllama:
     """An HTTP server on 127.0.0.1. ``reply`` is a JSON value, raw bytes, or a function that writes to the handler."""
 
-    def __init__(self, reply, status=200, headers=(), load=LOADED, load_status=200):
+    def __init__(self, reply, status=200, headers=()):
         self.requests = seen = []
-        self.loads = loads = []  # the requests that only load the model
-
-        def send(handler, value, status, headers=()):
-            data = value if isinstance(value, bytes) else json.dumps(value).encode()
-            handler.send_response(status)
-            for name, value in headers:
-                handler.send_header(name, value)
-            handler.send_header("Content-Length", str(len(data)))
-            handler.end_headers()
-            with contextlib.suppress(OSError):
-                handler.wfile.write(data)
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
-                loading = json.loads(body).get("messages") == []
-                (loads if loading else seen).append((self.path, json.loads(body), dict(self.headers)))
-                if loading:
-                    return load(self) if callable(load) else send(self, load, load_status)
+                seen.append((self.path, json.loads(body), dict(self.headers)))
                 if callable(reply):
                     with contextlib.suppress(OSError):  # ARC hung up, as it should
                         reply(self)
                     return
-                send(self, reply, status, headers)
+                data = reply if isinstance(reply, bytes) else json.dumps(reply).encode()
+                self.send_response(status)
+                for name, value in headers:
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    self.wfile.write(data)
 
             do_GET = do_POST
 
@@ -149,68 +139,78 @@ class TestRequest(unittest.TestCase):
         self.assertEqual(other.requests, [])
 
 
-class TestLoading(unittest.TestCase):
-    """Ollama stops loading a model when the program that asked hangs up, so loading has a limit of its own."""
+class TestSlowStart(unittest.TestCase):
+    """Loading a model and reading its first prompt can take minutes. Ollama throws that work away if ARC hangs up."""
 
-    def test_the_model_is_loaded_first_with_the_same_options_and_no_text(self):
-        with FakeOllama(answer("{}")) as server:
-            ask(server, {"instructions": "Rules", "user_goal": "private words"})
-        (path, load, _headers), = server.loads
-        (_path, body, _headers), = server.requests
-        self.assertEqual((path, load["messages"], load["stream"]), ("/api/chat", [], False))
-        self.assertEqual({key: load[key] for key in ("model", "options", "keep_alive")},
-                         {key: body[key] for key in ("model", "options", "keep_alive")})
-        self.assertNotIn("private", json.dumps(load))
-        self.assertNotIn("Rules", json.dumps(load))
+    def test_the_warm_up_is_the_start_of_the_question_and_holds_nothing_the_user_typed(self):
+        with FakeOllama(answer("{}", done_reason="length")) as server:
+            OllamaTransport("tiny", port=server.port).warm_up("Rules")
+        with FakeOllama(answer("{}")) as asked:
+            ask(asked, {"instructions": "Rules", "user_goal": "private words"})
+        (path, warm, _headers), = server.requests
+        (_path, body, _headers), = asked.requests
+        self.assertEqual((path, warm["options"].pop("num_predict")), ("/api/chat", 1))
+        body["options"].pop("num_predict")
+        for key in ("model", "options", "keep_alive", "think", "truncate"):
+            self.assertEqual(warm[key], body[key], key)
+        self.assertEqual(warm["messages"][0], body["messages"][0])
+        self.assertIs(body["think"], False)
 
-    def test_a_load_that_is_slower_than_an_answer_may_be(self):
+    def test_a_warm_up_that_goes_elsewhere_or_fails_is_an_error(self):
+        for reply, status in ((answer("x", remote_host="https://ollama.com:443"), 200), ([], 200), ({}, 404), ({}, 500)):
+            with self.subTest(status=status, reply=str(reply)[:20]), FakeOllama(reply, status) as server:
+                with self.assertRaises(TransportError):
+                    OllamaTransport("tiny", port=server.port).warm_up("Rules")
+
+    def test_the_limit_leaves_room_for_the_slowest_start_seen(self):
+        self.assertGreaterEqual(OllamaTransport("tiny").attempt_timeout, 2 * (43 + 121))
+
+    def test_the_user_is_told_while_arc_waits_and_not_after(self):
         def slow(handler):
-            time.sleep(0.9)
-            data = json.dumps(LOADED).encode()
+            time.sleep(0.35)
+            data = json.dumps(answer("{}")).encode()
             handler.send_response(200)
             handler.send_header("Content-Length", str(len(data)))
             handler.end_headers()
             handler.wfile.write(data)
 
-        with FakeOllama(answer("{}"), load=slow) as server:
-            self.assertEqual(ask(server, timeout=0.5)[0], "{}")
-
-    def test_no_question_is_asked_if_the_model_does_not_load(self):
-        remote = dict(LOADED, remote_host="https://ollama.com:443")
-        for load, status, words in ((lambda handler: time.sleep(1), 200, "could not load tiny:latest"), (remote, 200, "another computer"),
-                                    (answer("{}"), 200, "loaded"), ([], 200, "JSON object"), ({}, 404, "ollama list"),
-                                    ({}, 500, "memory")):
-            with self.subTest(words), FakeOllama(answer("{}"), load=load, load_status=status) as server, \
-                    mock.patch.object(OllamaTransport, "LOAD_SECONDS", 0.4):
-                with self.assertRaisesRegex(TransportError, words) as caught:
-                    ask(server)
-                self.assertNotIn("deadline", str(caught.exception))
-            self.assertEqual(server.requests, [])
+        for reply, least in ((slow, 2), (answer("{}"), 0)):
+            told = []
+            with FakeOllama(reply) as server, mock.patch.multiple(OllamaTransport, FIRST_NOTE_SECONDS=0.1, NOTE_SECONDS=0.1):
+                transport = OllamaTransport("tiny", port=server.port)
+                transport.on_wait = told.append
+                self.assertEqual(transport.send({"user_goal": "x"}), "{}")
+                count = len(told)
+                time.sleep(0.25)
+            self.assertEqual(len(told), count)
+            self.assertGreaterEqual(count, least)
+            self.assertEqual(bool(count), bool(least))
+        self.assertEqual(told, [])
 
     def test_a_slow_answer_says_what_to_do(self):
         with FakeOllama(lambda handler: time.sleep(1)) as server:
-            with self.assertRaisesRegex(TransportTimeoutError, "tiny:latest did not answer within .*smaller model.*ollama ps"):
+            with self.assertRaisesRegex(TransportTimeoutError, "tiny:latest did not answer within .*smaller model"):
                 ask(server, timeout=0.3)
 
-    def test_a_session_loads_the_model_at_the_start_and_survives_a_failure(self):
+    def test_a_session_warms_the_model_up_and_survives_a_failure(self):
         for failure in (None, TransportError("no")):
-            loaded = threading.Event()
+            warmed, texts, told = threading.Event(), [], []
 
-            def load(transport):
-                self.assertEqual(transport.model, "tiny")
-                loaded.set()
+            def warm_up(transport, instructions):
+                texts.append((transport.model, instructions))
+                warmed.set()
                 if failure:
                     raise failure
 
-            session = arc.Session.__new__(arc.Session)
-            session.folders = session.window_setting = mock.Mock(load_error=None)
-            session.history, session.approver = mock.Mock(), None
             for model, expected in ((None, False), ("tiny", True)):
-                session._local_model = model
-                loaded.clear()
-                with mock.patch.object(OllamaTransport, "load", load), mock.patch("arc.offer_default_folders"):
-                    session.start(print)
-                    self.assertEqual(loaded.wait(2 if expected else 0.2), expected)
+                warmed.clear()
+                with mock.patch.object(OllamaTransport, "warm_up", warm_up), mock.patch("arc.offer_default_folders"):
+                    session = arc.Session(mock.Mock(), local_model=model)
+                    session.start(told.append)
+                    self.assertEqual(warmed.wait(2 if expected else 0.2), expected)
+            self.assertEqual(texts, [("tiny", session._planner().instructions())])
+            session.engine.reasoner.transport.on_wait("still waiting")
+            self.assertEqual(told, ["still waiting"])
 
 
 class TestModelName(unittest.TestCase):
