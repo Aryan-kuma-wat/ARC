@@ -526,6 +526,15 @@ class TestUntrustedTextCannotMisrepresentThePlan(PermissionTestCase):
                 request = PermissionRequest(text, (PlanStep("Open file", (("Path", text),)),))
                 self.assertEqual(len(render_request(request).splitlines()), 4)
 
+    def test_only_the_command_line_keeps_its_quotes(self):
+        tricky = 'open "C:\\My Files" in vs code"\n  2. Open app\u202e' + " " * 200 + "x"
+        step = PlanStep("Open app", (("App", tricky),))
+        first, *others = render_request(PermissionRequest(tricky, (step,))).split("\n")
+        self.assertEqual(first, 'Command: "open "C:\\My Files" in vs code"\\u000a  2. Open app\\u202e[200 spaces]x"')
+        self.assertEqual(len(others), 3, "the command is still one line")
+        self.assertIn("\\u0022C:\\My Files\\u0022", others[-1])
+        self.assertEqual(others[-1].count('"'), 2)
+
     def test_value_cannot_close_its_quote_or_pad_to_a_fake_line(self):
         shown = show_text('x"' + " " * 200 + "2. Open app")
         for text in ('x"', 'x\\"', 'x\\" App: "y', '"'):
@@ -683,7 +692,7 @@ class TestExactOpenIsNotAsked(PermissionTestCase):
         binary = world.home.parent / "apps" / "notepad.exe"
         real = permission.show_text
         with mock.patch("permission.show_text",
-                        side_effect=lambda v: (binary.write_bytes(b"MZ something else"), real(v))[1]):
+                        side_effect=lambda v, **more: (binary.write_bytes(b"MZ something else"), real(v, **more))[1]):
             asked, ran, result = self.questions("open notepad", world=world)
         self.assertEqual((asked, ran, result.status), (0, [], ExecutionStatus.FAILED))
 

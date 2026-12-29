@@ -86,11 +86,12 @@ _INVISIBLE_MARKS = frozenset(
 _LONG_SPACE_RUN = 4  # enough spaces could wrap the terminal line and fake a new plan line
 
 
-def show_text(value: Any) -> str:
+def show_text(value: Any, keep_quotes: bool = False) -> str:
     """
     Quote untrusted text on one line, with every invisible or reordering character made visible. A quote in
     the text becomes \\u0022, so the only quotes on screen are ARC's own. Backslashes stay as they are, to
-    keep Windows paths readable.
+    keep Windows paths readable. ``keep_quotes`` is only for a command, which often has quotes around a path and is
+    the last thing on its line. The fields of a step say what ARC will really do, and they never use it.
     """
     text = value if isinstance(value, str) else str(value)
     if len(text) > MAX_VALUE_CHARS:
@@ -105,7 +106,7 @@ def show_text(value: Any) -> str:
         spaces = 0
         category = unicodedata.category(ch)
         if category in _ESCAPED_CATEGORIES or category == "Zs" or ch in _BLANK_LOOKALIKES \
-                or ord(ch) in _INVISIBLE_MARKS or ch == '"':  # a raw quote never appears inside a value
+                or ord(ch) in _INVISIBLE_MARKS or (ch == '"' and not keep_quotes):  # a raw quote never appears inside a value
             out.append(f"\\u{ord(ch):04x}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08x}")
         else:
             out.append(ch)
@@ -273,7 +274,7 @@ def is_exact_open(typed: Any, actions: Sequence[Any]) -> bool:
 
 def render_request(request: PermissionRequest) -> str:
     count = len(request.steps)
-    lines = [f"Command: {show_text(request.command)}",
+    lines = [f"Command: {show_text(request.command, keep_quotes=True)}",
              f"ARC will do {'this' if count == 1 else f'these {count} things, in order'}:"]
     for number, step in enumerate(request.steps, 1):
         lines.append(f"  {number}. {step.title}")
