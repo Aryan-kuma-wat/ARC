@@ -9,6 +9,7 @@ import difflib
 import json
 import re
 import sys
+import threading
 import time
 from activity_report import ApprovalMemory, plain_line, what_i_did
 from arc_engine import ArcEngine
@@ -53,7 +54,8 @@ NO_KEY_DISCLOSURE = (
 LOCAL_DISCLOSURE = (
     "[Local Model Mode]\n"
     "Requests that ARC's fixed rules can't handle go to {model}, which Ollama runs on this computer.\n"
-    "They are not sent to an online model, and there is no API cost. An answer can take up to two minutes.\n"
+    "They are not sent to an online model, and there is no API cost. The model is loading now, so the first answer\n"
+    "can take a few minutes. Later answers are faster.\n"
     "The model can only suggest steps. ARC checks them and asks you first, as always."
 )
 
@@ -70,7 +72,7 @@ NO_MODEL_FOR_GOALS = (
 )
 
 
-VERSION = "0.9.9"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
+VERSION = "0.9.10"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
 VERSION_COMMANDS = ("version", "--version")
 HELP_COMMANDS = ("help", "?", "what can you do")
 HELP = """Type what you want, for example:
@@ -536,7 +538,16 @@ class Session:
             self.history.on  # also deletes what is older than KEEP_DAYS
         except MemoryStoreError as exc:
             say(f"Nothing is added to the history, because {plain_line(exc)}\n")
+        if self._local_model:
+            threading.Thread(target=self._load_model, daemon=True).start()
         offer_default_folders(self.folders, self.approver, say=say)
+
+    def _load_model(self):
+        """Load the local model while the user reads and types. A failure is told when a request needs the model."""
+        try:
+            OllamaTransport(self._local_model).load()
+        except TransportError:
+            pass
 
     def settings(self, command):
         """The reply to a command that ARC answers without the engine, or None."""
