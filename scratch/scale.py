@@ -20,7 +20,7 @@ real = OllamaTransport._read_answer
 def read(self, reply, status):
     print("   ", type(self).__name__, {k: (round(reply[k] / 1e9, 2) if "duration" in k else reply[k]) for k in ("load_duration", "prompt_eval_count", "prompt_eval_cached_count", "prompt_eval_duration", "eval_count", "eval_duration", "done_reason") if k in reply}, flush=True)
     return real(self, reply, status)
-goals = ("get me ready to practise for an AI engineer interview",) or ("get me ready to practise for an AI engineer interview", "get me ready to work on my resume", "set me up to study python")
+goals = ("get me ready to practise for an AI engineer interview", "get me ready to work on my resume", "set me up to study python")
 from reasoning_transport import _OllamaWarmUp
 old = arc.Session._warm_up
 def noisy(self, text):
@@ -30,19 +30,17 @@ def noisy(self, text):
 arc.Session._warm_up = noisy
 real2 = _OllamaWarmUp._read_answer
 _OllamaWarmUp._read_answer = lambda self, reply, status: (print("    warm", {k: reply.get(k) for k in ("load_duration", "prompt_eval_count", "prompt_eval_cached_count", "prompt_eval_duration", "eval_count", "done_reason")}), real2(self, reply, status))[1]
-for warm in (True, True):
-    print("== warm-up at the start:", warm)
+for wait in (0, 25):
+    print("== goal typed after", wait, "s")
     subprocess.run([exe, "stop", M], capture_output=True); time.sleep(4)
     OllamaTransport.FIRST_NOTE_SECONDS, OllamaTransport.NOTE_SECONDS = 1.0, 3.0
     with mock.patch.object(OllamaTransport, "_read_answer", read), mock.patch("arc.offer_default_folders"):
         s = arc.Session(No(), local_model=M)
-        if not warm: s._warm_up = lambda text: None
         s.start(lambda line: print("  SAY", line, flush=True))
+        time.sleep(wait)
         for goal in goals:  # the first is typed at once, while the warm-up still runs
             t = time.monotonic(); report, _ = s.run("goal: " + goal, can_continue=True)
             print("####", goal, round(time.monotonic() - t, 1), "s:", report[:600], flush=True)
     ps()
 print("reloads:", open("ollama.log", encoding="utf-8", errors="replace").read().count("waiting for llama-server to start responding"))
 
-lines = [l for l in open("ollama.log", encoding="utf-8", errors="replace") if re.search(r"sched|reload|unload|evict|starting|waiting for|POST|slot|abort|stop|cache", l, re.I)]
-print("LOG", len(lines)); print("".join(l[:260].rstrip() + "\n" for l in lines[-230:]))
