@@ -144,9 +144,9 @@ class TestSlowStart(unittest.TestCase):
 
     def test_the_warm_up_is_the_start_of_the_question_and_holds_nothing_the_user_typed(self):
         with FakeOllama(answer("{}", done_reason="length")) as server:
-            OllamaTransport("tiny", port=server.port).warm_up("Rules")
+            OllamaTransport("tiny", port=server.port).warm_up({"instructions": "Rules", "goal": ""})
         with FakeOllama(answer("{}")) as asked:
-            ask(asked, {"instructions": "Rules", "user_goal": "private words"})
+            ask(asked, {"instructions": "Rules", "goal": "private words"})
         (path, warm, _headers), = server.requests
         (_path, body, _headers), = asked.requests
         self.assertEqual((path, warm["options"].pop("num_predict")), ("/api/chat", 1))
@@ -154,14 +154,14 @@ class TestSlowStart(unittest.TestCase):
         for key in ("model", "options", "keep_alive", "think", "truncate"):
             self.assertEqual(warm[key], body[key], key)
         self.assertEqual(warm["messages"][0], body["messages"][0])
-        self.assertNotIn("Rules", warm["messages"][1]["content"], "ARC's text is sent once")
+        self.assertEqual(json.loads(warm["messages"][1]["content"]), {"goal": ""})
         self.assertIs(body["think"], False)
 
     def test_a_warm_up_that_goes_elsewhere_or_fails_is_an_error(self):
         for reply, status in ((answer("x", remote_host="https://ollama.com:443"), 200), ([], 200), ({}, 404), ({}, 500)):
             with self.subTest(status=status, reply=str(reply)[:20]), FakeOllama(reply, status) as server:
                 with self.assertRaises(TransportError):
-                    OllamaTransport("tiny", port=server.port).warm_up("Rules")
+                    OllamaTransport("tiny", port=server.port).warm_up({"instructions": "Rules", "goal": ""})
 
     def test_the_limit_leaves_room_for_the_slowest_start_seen(self):
         self.assertGreaterEqual(OllamaTransport("tiny").attempt_timeout, 2 * (43 + 121))
@@ -197,8 +197,8 @@ class TestSlowStart(unittest.TestCase):
         for failure in (None, TransportError("no")):
             warmed, texts, told = threading.Event(), [], []
 
-            def warm_up(transport, instructions):
-                texts.append((transport.model, instructions))
+            def warm_up(transport, question):
+                texts.append((transport.model, question))
                 warmed.set()
                 if failure:
                     raise failure
@@ -209,7 +209,7 @@ class TestSlowStart(unittest.TestCase):
                     session = arc.Session(mock.Mock(), local_model=model)
                     session.start(told.append)
                     self.assertEqual(warmed.wait(2 if expected else 0.2), expected)
-            self.assertEqual(texts, [("tiny", session._planner().instructions())])
+            self.assertEqual(texts, [("tiny", session._planner().question())])
             session.engine.reasoner.transport.on_wait("still waiting")
             self.assertEqual(told, ["still waiting"])
 

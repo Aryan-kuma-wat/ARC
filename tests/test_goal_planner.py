@@ -276,6 +276,19 @@ class TestHostileAnswers(GoalCase):
 
 
 class TestWhatIsSent(GoalCase):
+    def test_the_question_without_a_goal_looks_for_no_file_and_starts_like_a_real_one(self):
+        self.add("resume secret.txt")
+        planner = self.session._planner()
+        with mock.patch.object(planner, "_known_words", side_effect=AssertionError):
+            empty = planner.question()
+        self.goal(plan(NOTEPAD), line="goal: get my resume ready")
+        real = self.model.recorded_payloads[0]
+        self.assertNotIn("resume secret", json.dumps(empty))
+        self.assertEqual((empty["goal"], empty["words_in_file_names"]), ("", []))
+        self.assertEqual({k: v for k, v in empty.items() if k not in ("goal", "words_in_file_names")},
+                         {k: v for k, v in real.items() if k not in ("goal", "words_in_file_names")})
+        self.assertEqual(list(empty), list(real), "in the same order, so that the start of the text is the same")
+
     def test_file_names_and_paths_are_never_sent(self):
         self.add("Private diary.txt")
         self.goal(plan(step("open_file", words="diary"), step("open_app", name="zzqq")), plan(NOTEPAD))
