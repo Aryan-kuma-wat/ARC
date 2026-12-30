@@ -360,6 +360,15 @@ search with no word of its own next to an earlier search or the user's own page,
 unless the goal asks for searches or for writing. The user's own page or file opens last, so that it is in front. A plan of
 searches only says that the goal itself is up to the user.
 
+**Fitting pages first (M55).** Before the steps, the model lists the saved names that fit. ARC ignores that list and goes by
+the steps: gemma4:e2b also lists names that don't fit (for 4 of 5 goals). Writing it still helps. On twelve everyday goals
+("get me ready to work out"), eight of which a saved page fits, gemma4:e4b opened a fitting page for 7 (3 before the list) and
+gemma4:e2b for 5, and neither a wrong one. On ten study goals gemma4:e4b opened a fitting page for 9 and a wrong one for 1,
+gemma4:e2b for 6 and 1. One run each, so expect some spread. If the model names only the main page of a
+website, ARC opens the user's saved page there instead, if exactly one has a name that shares a word with the goal.
+
+**Routines (M55).** A routine can hold a goal. "run study" then plans it anew and asks, every time.
+
 **Several steps (M52).** The instructions used to say "fewer steps are better", and gemma4:e2b answered every "get me ready"
 goal with one search. `eval/run_goal_eval.py` counted that as useful. It now counts plans that only search apart from
 plans that open an app, a website or a file, on goals that were written before the instructions changed.

@@ -20,6 +20,7 @@ search text or an address in a plan can repeat what the goal said, and it leaves
 import json
 import os
 import re
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -36,6 +37,7 @@ MOST_CHOICES = 9
 MOST_ANSWER_BYTES = 64 * 1024
 MOST_TEXT = 120
 MOST_SITES = 40  # names of saved sites in one question
+MOST_FITTING = 2  # of them in the list that a model writes before the steps
 MOST_GOAL = 500
 MOST_ITEMS_READ = 20_000
 FOLDERS_DEEP = 4
@@ -99,7 +101,8 @@ _INSTRUCTIONS = (
 _SAVED_SITES = (
     "\n10. 'saved_sites' are pages that the user saved for their own use. If the name of one fits the goal, open it with "
     "open_saved_site. That is better than a search or another website. Those in 'saved_sites_named_in_goal' share a word with "
-    "the goal, so they nearly always fit. Never open one that has nothing to do with the goal."
+    "the goal, so they nearly always fit. Never open one that has nothing to do with the goal. Write the names that fit in "
+    "'fitting_saved_sites' first, or [] if none does. Think of what each page is for: 'bus times' fits \"I'm late for work\"."
 )
 # A model still adds an empty notepad and searches that say the same twice, also if it is told not to (measured for M55).
 # A search is left out if it has no word of its own next to these and to what the plan already opens.
@@ -259,7 +262,7 @@ class GoalPlanner:
                 problems = [exc.why]
                 continue
             problems = []
-            ordered = self._in_order(self._without_filler(goal, steps), problems)
+            ordered = self._in_order(self._without_filler(goal, self._own_pages(goal, steps)), problems)
             can_leave_out, written = attempt > 0 and not problems, []
             if all(step["step"] in ("search_web", "search_youtube") for step in ordered) and not _WANTS_SEARCHES.search(goal):
                 notes += (_ONLY_SEARCHES,) if _ONLY_SEARCHES not in notes else ()
@@ -334,12 +337,16 @@ class GoalPlanner:
                 "properties": {
                     "status": {"type": "string", "enum": ["PLAN", "CANNOT"]},
                     "reason": {"type": "string", "maxLength": 300},
+                    # Only helps a small model think: if it lists them first, it finds more of them. ARC goes by the steps alone,
+                    # because gemma4:e2b also lists sites that don't fit (4 of 5 goals) and then leaves them out of the steps.
+                    **({"fitting_saved_sites": {"type": "array", "maxItems": MOST_FITTING,
+                                                "items": {"type": "string", "enum": sites}}} if sites else {}),
                     "steps": {"type": "array", "maxItems": MOST_STEPS, "items": {
                         "type": "object",
                         "properties": {"step": {"type": "string", "enum": list(allowed)}, **{f: _TEXT for f in fields}},
                         "required": ["step"], "additionalProperties": False}},
                 },
-                "required": ["status"], "additionalProperties": False,
+                "required": ["status", *(["fitting_saved_sites"] if sites else [])], "additionalProperties": False,
             },
         }
 
@@ -363,7 +370,8 @@ class GoalPlanner:
             data = json.loads(answer)
         except (ValueError, RecursionError):
             raise refused from None
-        if not isinstance(data, dict) or not data.keys() <= {"status", "reason", "steps"}:
+        extra = {"fitting_saved_sites"} if "open_saved_site" in allowed else set()
+        if not isinstance(data, dict) or not data.keys() <= {"status", "reason", "steps"} | extra:
             raise refused
         if data.get("status") == "CANNOT":
             reason = data.get("reason")
@@ -386,6 +394,27 @@ class GoalPlanner:
         if len({json.dumps(step, sort_keys=True).lower() for step in steps}) != len(steps):
             raise refused
         return steps
+
+    def _own_pages(self, goal: str, steps: Sequence[Dict[str, str]]) -> List[Dict[str, str]]:
+        """
+        The user's saved page in place of the main page of the same website, if the page's name shares a word with the goal.
+        Not if the goal names that website itself, or if several saved pages fit equally well.
+        """
+        saved = self._engine.web_resolver.saved_sites.sites
+
+        def host(address: str) -> str:
+            return (urllib.parse.urlparse(address).hostname or "").removeprefix("www.")
+        result = []
+        for step in steps:
+            address = _ADDRESS.fullmatch(step["address"]) if step["step"] == "open_website" else None
+            if address and address["host"].lower() not in goal.lower():
+                site = address["host"].lower().removeprefix("www.")
+                named = [name for name in sorted(saved) if host(saved[name]) == site and _words(goal) & _words(name)]
+                if len({saved[name] for name in named}) == 1:
+                    step = {"step": "open_saved_site", "site": named[0]}
+            if step not in result:
+                result.append(step)
+        return result
 
     @staticmethod
     def _without_filler(goal: str, steps: Sequence[Dict[str, str]]) -> List[Dict[str, str]]:

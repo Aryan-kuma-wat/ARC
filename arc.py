@@ -589,7 +589,7 @@ class Session:
             behind = before.command
         else:
             behind = routine_named(command, self.history)
-            goal = goal_in(command, self.engine.knows) if behind is None else None
+            goal = goal_in(behind or command, self.engine.knows)  # a routine can hold a goal
             if goal is not None:
                 try:
                     behind, notes = self._plan(goal, can_continue)

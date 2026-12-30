@@ -387,6 +387,20 @@ class TestWhatAPlanDoesNotCover(GoalCase):
         self.assertIn(arc.STEPS_ARE_NOT_THE_GOAL, reply)
 
 
+class TestARoutineWithAGoal(GoalCase):
+    """Combined audit of M42 to M52, LOW-1: such a routine was saved, but went to the planner for single commands."""
+
+    def test_it_is_planned_and_asked_about_every_time(self):
+        self.say("routines add study: goal: get ready")
+        for _ in range(2):
+            reply, asked, ran = self.goal(plan(NOTEPAD), line="run study")
+            self.assertEqual((len(asked), len(ran)), (1, 1), reply)
+
+    def test_a_plan_cannot_start_a_routine(self):
+        self.say("routines add study: goal: get ready")
+        self.assert_refused(*[plan(step("open_app", name="run study"))] * 2, line="run study")
+
+
 class TestSavedSites(GoalCase):
     LEETCODE = "https://leetcode.com/problemset/?token=S3cret#Easy"
 
@@ -404,7 +418,8 @@ class TestSavedSites(GoalCase):
 
     def test_a_site_that_is_not_saved_is_not_called_saved(self):
         self.sites._sites["code"] = self.LEETCODE
-        _reply, asked, _ran = self.goal(plan(step("open_website", address="leetcode.com"), step("open_saved_site", site="code")))
+        _reply, asked, _ran = self.goal(plan(step("open_website", address="leetcode.com"), step("open_saved_site", site="code")),
+                                         line="goal: open leetcode.com and my page")
         self.assertNotIn("You saved it as", dict(asked[0].steps[0].details))
         self.assertEqual(dict(asked[0].steps[1].details)["You saved it as"], "code, leetcode")
 
@@ -487,6 +502,29 @@ class TestFillerSteps(GoalCase):
         self.assertEqual(self.kept("get me ready for my thesis", step("open_file", words="thesis"), NOTEPAD,
                                    step("maximize", name="notepad"), self.web("thesis formatting rules")),
                          ["thesis formatting rules", "thesis"])
+
+    def test_the_main_page_of_a_saved_site_becomes_the_saved_page(self):
+        sites = self.world.engine.web_resolver.saved_sites._sites
+        planner, github = self.session._planner(), step("open_website", address="www.udemy.com")
+        saved = step("open_saved_site", site="python dsa course")
+        self.assertEqual(planner._own_pages("continue my course", [github, saved]), [saved], "and only once")
+        for goal, address in (("open udemy.com for me", "udemy.com"), ("my course", "udemy.com.evil.example"), ("x", "github.com")):
+            other = step("open_website", address=address)
+            self.assertEqual(planner._own_pages(goal, [other]), [other])
+        sites["java course"] = "https://www.udemy.com/course/java/"
+        self.assertEqual(planner._own_pages("my java class", [github]), [step("open_saved_site", site="java course")])
+        self.assertEqual(planner._own_pages("get ready for my python class", [github]), [saved], "one name shares a word")
+        sites["java course 2"] = "https://www.udemy.com/course/java-2/"
+        for goal in ("get ready to cook", "my java class"):
+            self.assertEqual(planner._own_pages(goal, [github]), [github], "no page fits, or two do")
+
+    def test_a_site_that_is_only_listed_as_fitting_is_not_opened(self):
+        answer = json.loads(plan(step("search_web", text="jazz history")))
+        answer["fitting_saved_sites"] = ["leetcode"]
+        _reply, asked, _ran = self.goal(json.dumps(answer))
+        self.assertEqual([len(q.steps) for q in asked], [1])
+        self.assertNotIn("leetcode.com", str(asked))
+        self.assertEqual(len(self.world.engine.reasoner.transport.recorded_payloads), 1, "and the answer is good")
 
     def test_a_goal_that_asks_for_searches_or_notes_keeps_them(self):
         page = step("open_saved_site", site="pytorch tutorials")

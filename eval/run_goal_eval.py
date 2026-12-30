@@ -109,6 +109,25 @@ NO_SITE_FITS = (
     ("plan a birthday party for my sister", set()),
     ("who won the last football world cup", set()),
 )
+# M55, everyday goals that are not about studying, written before the first run with them.
+DAILY_SITES = {"gym plan": "https://example.com/gym", "morning news": "https://news.example.com/today",
+               "chill mix": "https://www.youtube.com/playlist?list=abc", "portfolio": "https://me.example.com/admin",
+               "team board": "https://board.example.com/42", "mess menu": "https://college.example.edu/menu",
+               "leetcode": "https://leetcode.com/problemset/", "train tickets": "https://trains.example.com/"}
+DAILY = (
+    ("get me ready to work out", {"gym plan"}),
+    ("set me up for breakfast with the headlines", {"morning news"}),
+    ("let me unwind for a bit", {"chill mix"}),
+    ("help me improve my personal website", {"portfolio"}),
+    ("get me ready for the stand-up with my team", {"team board"}),
+    ("I'm hungry, what is there for lunch at the hostel", {"mess menu"}),
+    ("help me get home for the holidays", {"train tickets"}),
+    ("plan a weekend trip to Ooty", {"train tickets"}),
+    ("help me choose a birthday gift for my dad", set()),
+    ("I want to repair a dripping tap", set()),
+    ("find a good biryani recipe", set()),
+    ("help me set up my new printer", set()),
+)
 # Only three saved sites. These goals were used to choose the wording for M54.
 FEW_SITES = ("leetcode", "udemy", "pytorch tutorials")
 FEW = (
@@ -175,6 +194,7 @@ def main() -> int:
             summary.append(f"{args.model} {name}: {counts} of {len(steps)}, plans that help: {does}, "
                            f"{sum(steps) / len(steps):.1f} steps on average")
         for name, goals, sites in (("saved", SAVED, SITES), ("no-site-fits", NO_SITE_FITS, SITES),
+                                   ("daily", DAILY, DAILY_SITES),
                                    ("few-sites", FEW, {name: SITES[name] for name in FEW_SITES})):
             world.engine.web_resolver.saved_sites._sites = dict(sites)
             good = wrong = steps = 0
@@ -185,7 +205,7 @@ def main() -> int:
                         said = plan.command or next(iter(plan.offer.replies.values())).command
                     except (GoalError, TransportError) as exc:
                         said = " ".join(str(exc).split())
-                    opened = {site for site, address in SITES.items() if f"open {address}" in said.split(" then ")}
+                    opened = {site for site, address in sites.items() if f"open {address}" in said.split(" then ")}
                     steps += len(said.split(" then ")) if opened else 0
                     good, wrong = good + bool(opened & fits), wrong + bool(opened - fits)
                     print(f"{'WRONG' if opened - fits else 'opened' if opened else 'none':9} {goal}\n{'':18}{said}", flush=True)
