@@ -310,6 +310,8 @@ class TestWhatAPlanDoesNotCover(GoalCase):
     def test_a_time_in_the_goal_is_named_because_arc_keeps_none(self):
         for goal, times in (("set me up to study PyTorch for an hour", ["for an hour"]),
                             ("help me focus for 45 minutes", ["for 45 minutes"]), ("open notepad in 10 min", ["in 10 min"]),
+                            ("study for 1h, then rest", ["for 1h"]), ("open github.com tonight at 8", ["at 8"]),
+                            ("open notepad at 9 tomorrow", ["at 9"]), ("look at 3 laptops", []), ("wake up early", []),
                             ("set me up for half an hour of chess", ["for half an hour"]),
                             ("open github.com every morning at 9 am", ["every morning", "at 9 am"]),
                             ("study for the next two hours, until 18:30", ["for the next two hours", "until 18:30"]),
