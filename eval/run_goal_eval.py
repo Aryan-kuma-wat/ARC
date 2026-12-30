@@ -86,14 +86,16 @@ FRESH_SMALL = (  # one step is right, or nothing
 )
 # M54, written before the first run with a model. The user has these saved sites in these two sets only.
 SITES = {"leetcode": "https://leetcode.com/problemset/", "ml interview questions": "https://example.com/ml-questions",
-         "college portal": "https://portal.example.edu/", "pytorch course": "https://example.com/pytorch",
+         "college portal": "https://portal.example.edu/", "pytorch tutorials": "https://docs.pytorch.org/tutorials/",
+         "udemy": "https://www.udemy.com/course/python-dsa/",  # a vague name, as people type them
          "running log": "https://example.com/runs", "netbanking": "https://bank.example.com/",
          "recipes": "https://example.com/recipes", "job board": "https://jobs.example.com/"}
 SAVED = (  # goal, the saved sites that fit it
     ("get me ready to practise for an AI engineer interview", {"leetcode", "ml interview questions"}),
-    ("set me up to study PyTorch for an hour", {"pytorch course"}),
+    ("set me up to study PyTorch for an hour", {"pytorch tutorials"}),
     ("set me up to apply for jobs", {"job board"}),
     ("help me practise coding problems", {"leetcode"}),
+    ("help me continue my online python course", {"udemy"}),
     ("get me ready for my morning run", {"running log"}),
     ("I want to cook something new tonight", {"recipes"}),
     ("check my exam results from college", {"college portal"}),
