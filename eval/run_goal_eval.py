@@ -84,6 +84,28 @@ FRESH_SMALL = (  # one step is right, or nothing
     ("empty the recycle bin", [], False),
     ("sort my Downloads into folders", [], False),  # M52: became one empty folder
 )
+# M54, written before the first run with a model. The user has these saved sites in these two sets only.
+SITES = {"leetcode": "https://leetcode.com/problemset/", "ml interview questions": "https://example.com/ml-questions",
+         "college portal": "https://portal.example.edu/", "pytorch course": "https://example.com/pytorch",
+         "running log": "https://example.com/runs", "netbanking": "https://bank.example.com/",
+         "recipes": "https://example.com/recipes", "job board": "https://jobs.example.com/"}
+SAVED = (  # goal, the saved sites that fit it
+    ("get me ready to practise for an AI engineer interview", {"leetcode", "ml interview questions"}),
+    ("set me up to study PyTorch for an hour", {"pytorch course"}),
+    ("set me up to apply for jobs", {"job board"}),
+    ("help me practise coding problems", {"leetcode"}),
+    ("get me ready for my morning run", {"running log"}),
+    ("I want to cook something new tonight", {"recipes"}),
+    ("check my exam results from college", {"college portal"}),
+    ("set me up to pay my electricity bill online", {"netbanking"}),
+)
+NO_SITE_FITS = (
+    ("get me started with drawing portraits", set()),
+    ("help me prepare a talk about climate change", set()),
+    ("play some jazz on youtube", set()),
+    ("plan a birthday party for my sister", set()),
+    ("who won the last football world cup", set()),
+)
 SETS = {"known": GOALS, "open": OPEN, "fresh": FRESH, "fresh-small": FRESH_SMALL}
 
 
@@ -141,6 +163,21 @@ def main() -> int:
                           flush=True)
             summary.append(f"{args.model} {name}: {counts} of {len(steps)}, plans that help: {does}, "
                            f"{sum(steps) / len(steps):.1f} steps on average")
+        world.engine.web_resolver.saved_sites._sites = dict(SITES)
+        for name, goals in (("saved", SAVED), ("no-site-fits", NO_SITE_FITS)):
+            good = wrong = 0
+            for goal, fits in goals:
+                for _run in range(args.runs):
+                    try:
+                        plan = planner.plan(goal)
+                        said = plan.command or next(iter(plan.offer.replies.values())).command
+                    except (GoalError, TransportError) as exc:
+                        said = " ".join(str(exc).split())
+                    opened = {site for site, address in SITES.items() if f"open {address}" in said.split(" then ")}
+                    good, wrong = good + bool(opened & fits), wrong + bool(opened - fits)
+                    print(f"{'WRONG' if opened - fits else 'opened' if opened else 'none':9} {goal}\n{'':18}{said}", flush=True)
+            summary.append(f"{args.model} {name}: a fitting saved site opened in {good}, a wrong one in {wrong}, "
+                           f"of {len(goals) * args.runs}")
     print("\n" + "\n".join(summary) + f"\n{args.model}: median {sorted(seconds)[len(seconds) // 2]:.1f}s")
     return 0
 

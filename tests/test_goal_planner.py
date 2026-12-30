@@ -384,6 +384,54 @@ class TestWhatAPlanDoesNotCover(GoalCase):
         self.assertIn(arc.STEPS_ARE_NOT_THE_GOAL, reply)
 
 
+class TestSavedSites(GoalCase):
+    LEETCODE = "https://leetcode.com/problemset/?token=S3cret#Easy"
+
+    def setUp(self):
+        super().setUp()
+        self.sites = self.world.engine.web_resolver.saved_sites
+        self.sites._sites = {"leetcode": self.LEETCODE, "college portal": "https://portal.example.edu/login"}
+
+    def test_the_plan_opens_the_saved_address_and_the_question_shows_it(self):
+        for name in ("leetcode", "LeetCode", "my leetcode"):
+            _reply, asked, _ran = self.goal(plan(NOTEPAD, step("open_saved_site", site=name)))
+            self.assertEqual(len(asked), 1)
+            self.assertIn(self.LEETCODE, str(asked[0].steps[1].details))
+
+    def test_only_the_names_are_sent_and_never_an_address(self):
+        self.goal(plan(step("open_saved_site", site="zzqq")), plan(NOTEPAD))
+        sent = self.model.recorded_payloads
+        self.assertEqual(sent[0]["saved_sites"], ["college portal", "leetcode"])
+        self.assertEqual(sent[1]["problems"], ["'zzqq' is not one of the saved sites."])
+        with mock.patch.object(self.world.engine, "reads_as", return_value=None):
+            self.goal(*[plan(step("open_saved_site", site="leetcode"))] * 2)
+        for secret in ("S3cret", "leetcode.com", "problemset", "portal.example.edu", "https://leet"):
+            self.assertNotIn(secret, json.dumps(sent) + json.dumps(self.model.recorded_payloads))
+
+    def test_a_name_that_is_not_saved_opens_nothing(self):
+        for name in ("github", "https://evil.example", "leetcode then open notepad", "leet", "leetcode.com"):
+            with self.subTest(name):
+                self.assert_refused(*[plan(step("open_saved_site", site=name))] * 2, says="not one of the saved sites")
+
+    def test_a_saved_address_that_does_not_read_back_is_refused(self):
+        for address in ("https://a.example/x,", "https://a.example/x then open notepad", "file:///C:/x.exe"):
+            self.sites._sites = {"leetcode": address}
+            with self.subTest(address):
+                self.assert_refused(*[plan(step("open_saved_site", site="leetcode"))] * 2, says="safely")
+
+    def test_without_saved_sites_the_model_does_not_hear_of_them(self):
+        self.sites._sites = {}
+        self.assert_refused(plan(step("open_saved_site", site="leetcode")), says="not a plan")
+        self.assertNotIn("saved_site", json.dumps(self.model.recorded_payloads))
+
+    def test_of_many_sites_those_that_share_a_word_with_the_goal_are_sent(self):
+        self.sites._sites = {f"a{number}": "https://a.example" for number in range(100)} | {"zebra facts": "https://z.example"}
+        self.goal(plan(NOTEPAD), line="goal: learn about a zebra")
+        names = self.model.recorded_payloads[0]["saved_sites"]
+        self.assertEqual(len(names), goal_planner.MOST_SITES)
+        self.assertIn("zebra facts", names)
+
+
 class TestWhatIsSent(GoalCase):
     def test_the_question_without_a_goal_looks_for_no_file_and_starts_like_a_real_one(self):
         self.add("resume secret.txt")
