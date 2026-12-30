@@ -73,7 +73,7 @@ NO_MODEL_FOR_GOALS = (
 )
 
 
-VERSION = "0.9.12"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
+VERSION = "0.9.13"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
 VERSION_COMMANDS = ("version", "--version")
 HELP_COMMANDS = ("help", "?", "what can you do")
 HELP = """Type what you want, for example:

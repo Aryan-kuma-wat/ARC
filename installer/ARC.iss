@@ -2,7 +2,7 @@
 ; Installs for the current user only, so it never asks for administrator rights.
 
 ; The same as VERSION in arc.py.
-#define AppVersion "0.9.12"
+#define AppVersion "0.9.13"
 
 [Setup]
 ; Never change AppId: Windows uses it to recognize an earlier ARC.

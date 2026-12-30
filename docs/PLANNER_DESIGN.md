@@ -289,6 +289,9 @@ file change from the model.
 - **Files.** The model gives words, never a path. ARC looks for them in the approved folders, skips links, and opens only
   the file types it always allowed. If several files fit, the user picks one by number.
 - **Websites** are main pages only, so that no address can carry text out.
+- **Saved sites (M54, owner's choice, 2026-12-30).** The model gets the names of up to 40 sites that the user saved, never an
+  address, and answers with a name. ARC writes the saved address into the command, and the question shows it. A model or a
+  goal can't save a site. With `--live` the names go to Google, and the text at the start says so.
 - **Windows.** Only the window of an app that the same plan opens. ARC puts that step right after the app.
 - **What is sent:** the goal, the names of approved folders, which of the goal's words are in the names of one to nine
   files, and why the first answer could not be used. No path, file name, window title or history. There is one second try, and no more.
