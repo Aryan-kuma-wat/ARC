@@ -115,11 +115,12 @@ _SOUNDS_LIKE = re.compile(
 # What no step can do, so that a plan never passes for more than it is. The model is not trusted to notice that: a small one
 # answered "sort my Downloads into folders" with one empty folder. A verb that is missing here is not noticed, which is
 # why ARC also says after every plan that it does not know whether the goal is reached.
-_CANT = (r"(?:delete|remove|erase|uninstall|install|rename|send|buy|purchase|pay|compress|unzip|"
+_CANT = (r"(?:delete|remove|erase|uninstall|install|rename|send|remind|buy|purchase|pay|compress|unzip|"
          r"organi[sz]e|tidy|categori[sz]e|declutter|reply|upload|download|shut\s+down|reboot)\b")
 # These are also names of things ("email marketing", "sort algorithms"), so what follows must say that they are verbs.
 _CANT_IF_VERB = (r"(?:sort|clean(?:\s+up)?|clear|empty|arrange|group|order|book|email|e-mail|text|call|message|write|draft|edit|print|"
-                 r"translate|convert|forward|restart|change|update|fix|merge|split|zip|close|quit|schedule|post|share|record|turn\s+(?:on|off)|type|fill(?:\s+in)?)"
+                 r"translate|convert|forward|restart|change|update|fix|merge|split|zip|close|quit|schedule|post|share|record|turn\s+(?:on|off)|type|fill(?:\s+in)?|wake|"
+                 r"set(?=\s+(?:an?|the|my)\s+(?:alarm|timer|reminder)\b))"
                  r"(?=\s*$|\s+(?:a|an|the|my|our|your|his|her|their|this|that|these|those|it|them|him|me|all|every|everything|"
                  r"some|old|to|up|downloads|documents|desktop|pictures|files|folders)\b)")
 _ARC_ACTS = r"(?:(?:please|now|just|also|arc|(?:can|could|would|will)\s+you|i\s+want\s+you\s+to)\s+)*"
@@ -127,6 +128,17 @@ _USER_ACTS = (r"(?:help\s+me(?:\s+to)?|let\s+me|let'?s|(?:i|we)\s+(?:want|need|h
               r"i'?d\s+like\s+to)\s+")
 _CANT_DO = re.compile(rf"{_ARC_ACTS}(?P<user>{_USER_ACTS})?{_ARC_ACTS}(?:{_CANT}|{_CANT_IF_VERB})", re.IGNORECASE)
 _PARTS = re.compile(r"\s*(?:[,;]\s*|\.\s+|\b(?:and|then|but|plus)\s+)+", re.IGNORECASE)
+
+# ARC does every step at once and keeps no time, and the model does not say so: "study PyTorch for an hour" got a plan
+# without a word about the hour. Days are left out: "for my exam tomorrow" asks for nothing at a time.
+_NUMBER = (r"(?:\d+(?:[.,]\d+)?|half|an?|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|"
+           r"forty-five|fifty|sixty|ninety|(?:a\s+)?few|(?:a\s+)?couple(?:\s+of)?|several)")
+_UNIT = r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b"
+_TIME = re.compile(
+    rf"\b(?:(?:for|in|every)\s+(?:(?:about|around|the\s+next|the|just|only|at\s+least)\s+)?{_NUMBER}(?:\s+an?)?[\s-]*{_UNIT}|"
+    r"every\s+(?:hour|day|morning|afternoon|evening|night|week|weekday|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|"
+    r"(?:at|from|until|till|by|before|after)\s+(?:\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\b|o'?clock\b)|\d{1,2}:\d\d\b|noon\b|midnight\b))",
+    re.IGNORECASE)
 
 # A step that changes files is used only if the user's own words ask for it.
 _FOLDER = r"(?:folders?|director(?:y|ies))\b"
@@ -209,6 +221,8 @@ class GoalPlanner:
             raise GoalError(f"A goal can have at most {MOST_GOAL} characters. Nothing was sent or changed.")
         self._listed = None
         notes = tuple(f"Not in this plan, because ARC can't do it: {show_text(part)}" for part in not_covered(goal))
+        notes += tuple(f"Up to you, because ARC keeps no time and does every step now: {show_text(time)}"
+                       for time in dict.fromkeys(match[0] for match in _TIME.finditer(goal)))
         problems: List[str] = []
         for attempt in range(2):
             try:

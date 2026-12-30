@@ -336,12 +336,13 @@ the approved folders but nothing that the user typed, and no file is looked for.
 
 **What a plan does not cover (M52).** On the owner's PC gemma4:e2b answered "sort my Downloads into folders" with one empty
 folder, and ARC reported it as done. Every step was true, but the goal was not met and nobody said so. The model that made
-the mistake can't be the only one to look for it, so ARC's own code now does three things:
+the mistake can't be the only one to look for it, so ARC's own code now does four things:
 
 - `not_covered` looks at how each part of the goal begins. If the first part asks ARC for something that no step does (sort,
   delete, rename, send, write, ...), there is no plan and the model isn't asked. A later part, or one that the user wants to do
   ("help me ..."), is named before the question and again with the result.
 - A step that creates, copies or moves is used only if the goal's own words ask for that.
+- A time in the goal ("for an hour", "every morning", "at 9 am") is named in the same two places: ARC does every step at once.
 - Every result ends with the sentence that ARC can't tell whether the steps are all that the goal needs.
 
 After the model's second try, ARC leaves out an app, file or website that it can't find and says so. **Limits:** the first

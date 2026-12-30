@@ -289,7 +289,8 @@ class TestWhatAPlanDoesNotCover(GoalCase):
         for goal in ("sort my Downloads into folders", "please sort my downloads", "can you organise my desktop",
                      "sort and rename my files", "Delete old downloads", "rename my resume to final", "clean up my documents",
                      "send an email to my professor", "email my professor", "print it", "write a letter to my landlord and print it",
-                     "sort downloads, then open notepad"):
+                     "sort downloads, then open notepad", "remind me to call mom", "set a timer for 10 minutes",
+                     "wake me at 7 am"):
             with self.subTest(goal=goal):
                 self.assert_refused(plan(folder, NOTEPAD), says="ARC can't do this", line=f"goal: {goal}")
                 self.assertEqual(self.model.recorded_payloads, [])
@@ -305,6 +306,24 @@ class TestWhatAPlanDoesNotCover(GoalCase):
                 note = f'Not in this plan, because ARC can\'t do it: "{part}"'
                 self.assertEqual((told, len(asked)), ([(note, 0)], 1))
                 self.assertIn(note, reply)
+
+    def test_a_time_in_the_goal_is_named_because_arc_keeps_none(self):
+        for goal, times in (("set me up to study PyTorch for an hour", ["for an hour"]),
+                            ("help me focus for 45 minutes", ["for 45 minutes"]), ("open notepad in 10 min", ["in 10 min"]),
+                            ("set me up for half an hour of chess", ["for half an hour"]),
+                            ("open github.com every morning at 9 am", ["every morning", "at 9 am"]),
+                            ("study for the next two hours, until 18:30", ["for the next two hours", "until 18:30"]),
+                            ("get me ready for my exam tomorrow", []), ("study chapter 5 for 3 exams", []),
+                            ("learn about the man in the high castle", []), ("find 24 hour gyms", [])):
+            with self.subTest(goal=goal):
+                told = []
+                self.session._say = told.append
+                reply, asked, _ran = self.goal(plan(NOTEPAD), line=f"goal: {goal}")
+                self.assertEqual(len(asked), 1)
+                self.assertEqual([line.split('"')[1] for line in told], times)
+                for line in told:
+                    self.assertIn("ARC keeps no time", line)
+                    self.assertIn(line, reply)
 
     def test_ordinary_goals_are_not_mistaken_for_such_a_thing(self):
         for goal in ("learn how to sort arrays", "email marketing basics", "how do I delete a git branch", "study sorting and "
