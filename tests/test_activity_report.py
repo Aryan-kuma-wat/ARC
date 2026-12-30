@@ -27,7 +27,8 @@ if EVAL_DIR not in sys.path:
 import arc
 import planner_engine_eval as engine_eval
 from app_closer import NOTHING_TO_CLOSE
-from activity_report import ApprovalMemory, what_i_did
+from activity_report import PAGE_SENT, ApprovalMemory, what_i_did
+from verifier import PAGE_NOT_SEEN
 from models import ExecutionStatus, FailureCategory, VerificationResult
 from permission import ApprovalDecision, PermissionRequest, PlanApprover, PlanStep
 from trace_logger import TraceLogger
@@ -117,6 +118,17 @@ class TestHonestWording(unittest.TestCase):
                 report = what_i_did([single(["AppLaunch"], [], status, category)], approved(APP), "hm")
                 self.assertIn("does not know", report)
                 self.assertNotIn(NOTHING, report)
+
+    def test_a_web_step_that_went_well_is_one_line_and_does_not_claim_the_page(self):
+        seen = f"Browser 'msedge.exe' is running for 'https://github.com', but {PAGE_NOT_SEEN} could not be confirmed."
+        report = what_i_did([single(["WebOpen"], [S.PARTIAL], S.PARTIAL, details=seen)], approved(SITE), "x")
+        self.assertEqual(report, f'What I did:\n  1. Open website "github.com": {PAGE_SENT}')
+        self.assertNotIn(DONE, report)
+        for status, why in ((S.NOT_VERIFIED, seen), (S.FAILED, seen), (S.PARTIAL, "The window is not in front.")):
+            with self.subTest(status=status, why=why):
+                report = what_i_did([single(["WebOpen"], [status], status, details=why)], approved(SITE), "x")
+                self.assertNotIn(PAGE_SENT, report)
+                self.assertIn("Why:", report)
 
     def test_missing_record_is_said(self):
         report = what_i_did([], [], "Opened")

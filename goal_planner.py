@@ -21,7 +21,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from app_closer import AppCloser
 from chain_parser import ChainParser
@@ -101,7 +101,19 @@ _SAVED_SITES = (
     "open_saved_site. That is better than a search or another website. Those in 'saved_sites_named_in_goal' share a word with "
     "the goal, so they nearly always fit. Never open one that has nothing to do with the goal."
 )
-_COMMON_WORDS = frozenset("the and for with from get set help ready started want need new page site web online".split())
+# A model still adds an empty notepad and searches that say the same twice, also if it is told not to (measured for M55).
+# A search is left out if it has no word of its own next to these and to what the plan already opens.
+_OWN = frozenset({"open_saved_site", "open_file"})
+_SAYS_NOTHING = frozenset(
+    "how what who why when where which can does are you your best top good great easy simple common basic basics beginner advanced "
+    "learn learning study studying practice practise practicing practising prepare preparation prep start started getting "
+    "guide tutorial course class lesson explained explain introduction intro crash tip trick idea thing question answer "
+    "problem exercise resource example video vlog youtube online free full complete step".split())
+_WANTS_SEARCHES = re.compile(r"\b(?:search\w*|find|look\s+(?:up|for)|google|youtube|videos?|watch|compare|research)\b|"
+                             r"^(?:who|what|when|where|why|how|which)\b", re.IGNORECASE)
+_WANTS_NOTEPAD = re.compile(r"\b(?:notepad|notes?|writ(?:e|ing)|lists?|ideas?|plan|draft|jot|talk|speech)\b", re.IGNORECASE)
+_ONLY_SEARCHES = "These are only searches: ARC opens places to look, and the goal itself is up to you."
+_COMMON_WORDS = frozenset("of in on to at is it me my an do or be we by as so the and for with from get set help ready started want need new page site web online".split())
 
 _EXAMPLES = (
     ("let me continue my novel", [{"step": "open_file", "words": "novel"}]),
@@ -185,6 +197,10 @@ def _fits(word: str, name: str) -> bool:
     return word in name if len(word) > 4 else re.search(rf"(?<![^\W\d_]){re.escape(word)}", name) is not None
 
 
+def _words(text: str) -> Set[str]:
+    return {word.rstrip("s") for word in re.findall(r"\w{2,}", text.lower())} - _COMMON_WORDS
+
+
 def goal_in(line: str, is_known: Callable[[str], bool]) -> Optional[str]:
     """The goal that the user typed, or None if the line is an ordinary command."""
     text = " ".join(line.split())
@@ -243,8 +259,10 @@ class GoalPlanner:
                 problems = [exc.why]
                 continue
             problems = []
-            ordered = self._in_order(steps, problems)
+            ordered = self._in_order(self._without_filler(goal, steps), problems)
             can_leave_out, written = attempt > 0 and not problems, []
+            if all(step["step"] in ("search_web", "search_youtube") for step in ordered) and not _WANTS_SEARCHES.search(goal):
+                notes += (_ONLY_SEARCHES,) if _ONLY_SEARCHES not in notes else ()
             for step in ordered:
                 known = len(problems)
                 asked = _ASKS_FOR.get(step["step"])
@@ -277,10 +295,8 @@ class GoalPlanner:
         The names of the user's saved sites, never an address, and those that share a word with the goal. If there are too
         many for one question, the latter are kept first.
         """
-        def words(text: str) -> set:
-            return {word.rstrip("s") for word in re.findall(r"\w{3,}", text.lower())} - _COMMON_WORDS
-        asked, names = words(goal), sorted(self._engine.web_resolver.saved_sites.sites)
-        named = [name for name in names if asked & words(name)][:MOST_SITES]
+        asked, names = _words(goal), sorted(self._engine.web_resolver.saved_sites.sites)
+        named = [name for name in names if asked & _words(name)][:MOST_SITES]
         return sorted(named + [name for name in names if name not in named][:MOST_SITES - len(named)]), named
 
     def _places(self) -> Dict[str, str]:
@@ -372,13 +388,34 @@ class GoalPlanner:
         return steps
 
     @staticmethod
+    def _without_filler(goal: str, steps: Sequence[Dict[str, str]]) -> List[Dict[str, str]]:
+        """
+        The steps without a search that repeats another one, or the user's own page or file that the plan opens, and without
+        an empty notepad next to such a page. A goal that asks for searches or notes keeps them.
+        """
+        own = [step for step in steps if step["step"] in _OWN]
+        said = {None: _words(" ".join(step.get("site", "") + " " + step.get("words", "") for step in own))}
+        kept = []
+        for step in steps:
+            if step["step"] in ("search_web", "search_youtube") and not _WANTS_SEARCHES.search(goal):
+                where = None if own else step["step"]  # without such a page, the web and YouTube may both be asked
+                words = _words(step["text"]) - _SAYS_NOTHING
+                if where in said and words <= said[where]:
+                    continue
+                said[where] = said.get(where, set()) | words
+            if own and step.get("name", "").lower() == "notepad" and not _WANTS_NOTEPAD.search(goal):
+                continue  # also a step for its window
+            kept.append(step)
+        return kept
+
+    @staticmethod
     def _in_order(steps: Sequence[Dict[str, str]], problems: List[str]) -> List[Dict[str, str]]:
         """
         Each window step goes directly after the step that opens its app: only there is it certain which window is meant.
         Files, websites and searches come last. ARC can confirm only part of them, and after such a step it refuses to
-        touch a window.
+        touch a window. The user's own page or file is the very last, because the last thing that opens is the one in front.
         """
-        steps = sorted(steps, key=lambda step: step["step"] in _PARTLY_CONFIRMED)
+        steps = sorted(steps, key=lambda step: (step["step"] in _PARTLY_CONFIRMED, step["step"] in _OWN))
         ordered = [step for step in steps if not STEPS[step["step"]].needs_windows]
         for step in reversed([step for step in steps if STEPS[step["step"]].needs_windows]):
             opens = [i for i, other in enumerate(ordered)

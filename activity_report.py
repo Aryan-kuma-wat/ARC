@@ -22,6 +22,7 @@ from permission import (
     DENIED_MESSAGE, ApprovalDecision, PermissionRequest, PlanApprover, PlanStep, UnshowablePlanError, show_text,
 )
 from trace_report import _chain_steps, _not_dispatched, _rejected_before_execution
+from verifier import PAGE_NOT_SEEN
 
 _MAX_REASON = 500
 _UNKNOWN = "ARC does not know whether this happened. Please check."
@@ -87,6 +88,10 @@ def _describe(step: PlanStep) -> str:
     if [label for label, _ in step.details] == ["From", "To"]:
         return f"{step.title} from {_quote(step.details[0][1])} to {_quote(step.details[1][1])}"
     return f"{step.title} {_quote(step.details[0][1])}"
+
+
+# Every web step ends like this at best, so it must not read like a problem, and must not claim that the page is there.
+PAGE_SENT = "sent to the browser. ARC can't see whether the page opened."
 
 
 def _outcome(status: Any, dispatched: bool) -> str:
@@ -171,8 +176,11 @@ def _render(rows: Sequence[_Row]) -> str:
     rows = [(what, status, dispatched and not (status is ExecutionStatus.FAILED and (why or "").endswith(NOTHING_TO_CLOSE)),
              why) for what, status, dispatched, why in rows]
     for number, (what, status, dispatched, why) in enumerate(rows, 1):
-        lines.append(f"  {number}. {what}: {_outcome(status, dispatched)}")
         # The engine's words are about one step. Whether the whole command changed anything is said below.
+        if status is ExecutionStatus.PARTIAL and dispatched and PAGE_NOT_SEEN in (why or ""):
+            lines.append(f"  {number}. {what}: {PAGE_SENT}")
+            continue
+        lines.append(f"  {number}. {what}: {_outcome(status, dispatched)}")
         why = "you did not approve this step." if why == DENIED_MESSAGE else (why or "").replace(_NOTHING_CHANGED, "")
         if why.strip() and status is not ExecutionStatus.SUCCESS:
             lines.append(f"       Why: {plain_line(' '.join(why.split()))}")

@@ -96,6 +96,7 @@ SAVED = (  # goal, the saved sites that fit it
     ("set me up to apply for jobs", {"job board"}),
     ("help me practise coding problems", {"leetcode"}),
     ("help me continue my online python course", {"udemy"}),
+    ("I'm weak at arrays and recursion", {"leetcode"}),
     ("get me ready for my morning run", {"running log"}),
     ("I want to cook something new tonight", {"recipes"}),
     ("check my exam results from college", {"college portal"}),
@@ -176,7 +177,7 @@ def main() -> int:
         for name, goals, sites in (("saved", SAVED, SITES), ("no-site-fits", NO_SITE_FITS, SITES),
                                    ("few-sites", FEW, {name: SITES[name] for name in FEW_SITES})):
             world.engine.web_resolver.saved_sites._sites = dict(sites)
-            good = wrong = 0
+            good = wrong = steps = 0
             for goal, fits in goals:
                 for _run in range(args.runs):
                     try:
@@ -185,10 +186,11 @@ def main() -> int:
                     except (GoalError, TransportError) as exc:
                         said = " ".join(str(exc).split())
                     opened = {site for site, address in SITES.items() if f"open {address}" in said.split(" then ")}
+                    steps += len(said.split(" then ")) if opened else 0
                     good, wrong = good + bool(opened & fits), wrong + bool(opened - fits)
                     print(f"{'WRONG' if opened - fits else 'opened' if opened else 'none':9} {goal}\n{'':18}{said}", flush=True)
             summary.append(f"{args.model} {name}: a fitting saved site opened in {good}, a wrong one in {wrong}, "
-                           f"of {len(goals) * args.runs}")
+                           f"of {len(goals) * args.runs}; plans with a saved site have {steps / max(1, good):.1f} steps")
     print("\n" + "\n".join(summary) + f"\n{args.model}: median {sorted(seconds)[len(seconds) // 2]:.1f}s")
     return 0
 

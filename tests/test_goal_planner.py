@@ -67,14 +67,15 @@ class TestAPlanThatWorks(GoalCase):
         path = self.add("Trip and plan.txt")
         _reply, asked, ran = self.goal(plan(
             step("search_web", text="visa rules then flights, and hotels"), step("open_file", words="trip plan"),
-            NOTEPAD, step("open_website", address="https://GitHub.com/"), step("maximize", name="Notepad")))
+            NOTEPAD, step("open_website", address="https://GitHub.com/"), step("maximize", name="Notepad")),
+            line="goal: write notes for my trip")
         self.assertEqual(len(asked), 1)
         shown = [(s.title, dict(s.details)) for s in asked[0].steps]
         self.assertEqual([title for title, _ in shown], [
-            "Open app", "Maximize the window that step 1 opens or uses", shown[2][0], "Open file", "Open website"])
+            "Open app", "Maximize the window that step 1 opens or uses", shown[2][0], "Open website", "Open file"])
         self.assertIn("visa rules then flights, and hotels", str(shown[2][1]))
-        self.assertEqual(shown[3][1]["Path"], path)
-        self.assertEqual(shown[4][1]["Address"], "https://github.com")
+        self.assertEqual(shown[4][1]["Path"], path)
+        self.assertEqual(shown[3][1]["Address"], "https://github.com")
         self.assertEqual(ran[0]["name"], "AppLaunch")
 
     def test_saying_no_runs_nothing(self):
@@ -396,9 +397,16 @@ class TestSavedSites(GoalCase):
 
     def test_the_plan_opens_the_saved_address_and_the_question_shows_it(self):
         for name in ("leetcode", "LeetCode", "my leetcode"):
-            _reply, asked, _ran = self.goal(plan(NOTEPAD, step("open_saved_site", site=name)))
+            _reply, asked, _ran = self.goal(plan(step("open_saved_site", site=name), NOTEPAD), line="goal: write notes")
             self.assertEqual(len(asked), 1)
-            self.assertIn(self.LEETCODE, str(asked[0].steps[1].details))
+            self.assertIn(("Address", self.LEETCODE), asked[0].steps[1].details)
+            self.assertIn(("You saved it as", "leetcode"), asked[0].steps[1].details)
+
+    def test_a_site_that_is_not_saved_is_not_called_saved(self):
+        self.sites._sites["code"] = self.LEETCODE
+        _reply, asked, _ran = self.goal(plan(step("open_website", address="leetcode.com"), step("open_saved_site", site="code")))
+        self.assertNotIn("You saved it as", dict(asked[0].steps[0].details))
+        self.assertEqual(dict(asked[0].steps[1].details)["You saved it as"], "code, leetcode")
 
     def test_only_the_names_are_sent_and_never_an_address(self):
         self.goal(plan(step("open_saved_site", site="zzqq")), plan(NOTEPAD))
@@ -449,6 +457,56 @@ class TestSavedSites(GoalCase):
         names = self.model.recorded_payloads[0]["saved_sites"]
         self.assertEqual(len(names), goal_planner.MOST_SITES)
         self.assertIn("zebra facts", names)
+
+
+class TestFillerSteps(GoalCase):
+    """Goals from the owner's PC on 2026-12-30, with gemma4:e4b."""
+
+    def setUp(self):
+        super().setUp()
+        self.world.engine.web_resolver.saved_sites._sites = {
+            "pytorch tutorials": "https://docs.pytorch.org/tutorials/", "python dsa course": "https://www.udemy.com/course/dsa/"}
+
+    def kept(self, goal, *steps):
+        return [step.get("text") or step.get("site") or step.get("name") or step.get("words")
+                for step in GoalPlanner._in_order(GoalPlanner._without_filler(goal, steps), [])]
+
+    def web(self, text):
+        return step("search_web", text=text)
+
+    def tube(self, text):
+        return step("search_youtube", text=text)
+
+    def test_what_repeats_the_saved_page_is_left_out_and_the_page_opens_last(self):
+        page, course = step("open_saved_site", site="pytorch tutorials"), step("open_saved_site", site="python dsa course")
+        self.assertEqual(self.kept("set me up to study PyTorch", NOTEPAD, page, self.web("PyTorch tutorial for beginners"),
+                                   self.tube("PyTorch crash course")), ["pytorch tutorials"])
+        self.assertEqual(self.kept("I'm weak at arrays and recursion", course, self.web("beginner array problems"),
+                                   self.tube("recursion explained for beginners")),
+                         ["beginner array problems", "recursion explained for beginners", "python dsa course"])
+        self.assertEqual(self.kept("get me ready for my thesis", step("open_file", words="thesis"), NOTEPAD,
+                                   step("maximize", name="notepad"), self.web("thesis formatting rules")),
+                         ["thesis formatting rules", "thesis"])
+
+    def test_a_goal_that_asks_for_searches_or_notes_keeps_them(self):
+        page = step("open_saved_site", site="pytorch tutorials")
+        self.assertEqual(len(self.kept("find PyTorch videos", page, self.tube("PyTorch videos"), self.web("PyTorch"))), 3)
+        self.assertEqual(len(self.kept("write PyTorch notes", page, NOTEPAD)), 2)
+        self.assertEqual(self.kept("get ready", NOTEPAD), ["notepad"], "nothing of the user's own opens")
+
+    def test_a_search_that_repeats_an_earlier_one_is_left_out(self):
+        self.assertEqual(self.kept("plan a trip to Ooty", self.web("Ooty weekend trip ideas"), self.web("best things to do in Ooty"),
+                                   self.tube("Ooty travel vlog")), ["Ooty weekend trip ideas", "Ooty travel vlog"])
+        self.assertEqual(len(self.kept("get ready", self.web("how to start"), self.web("the best guide"))), 1)
+
+    def test_a_plan_of_searches_only_says_so_before_and_after(self):
+        for goal, told in (("plan a trip to Ooty", True), ("find hotels in Ooty", False), ("who won the world cup", False)):
+            with self.subTest(goal=goal):
+                lines = []
+                self.session._say = lines.append
+                reply, _asked, _ran = self.goal(plan(self.web("Ooty hotels")), line=f"goal: {goal}")
+                self.assertEqual((goal_planner._ONLY_SEARCHES in lines, goal_planner._ONLY_SEARCHES in reply), (told, told))
+        self.assertNotIn(goal_planner._ONLY_SEARCHES, self.goal(plan(NOTEPAD, self.web("x")))[0])
 
 
 class TestWhatIsSent(GoalCase):

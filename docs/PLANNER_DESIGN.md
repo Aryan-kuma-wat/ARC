@@ -354,6 +354,12 @@ After the model's second try, ARC leaves out an app, file or website that it can
 check is a list of English verbs. A verb that isn't on it goes unnoticed, and "fix my bike" is refused although a search could
 help. The last sentence is there for what the list misses.
 
+**Filler (M55).** On the owner's PC gemma4:e4b put an empty Notepad and two searches next to almost every saved page. Telling
+it not to changed little and made it miss saved sites (7 of 9 instead of 8, and one wrong), so ARC does it: it leaves out a
+search with no word of its own next to an earlier search or the user's own page, and an empty Notepad next to such a page,
+unless the goal asks for searches or for writing. The user's own page or file opens last, so that it is in front. A plan of
+searches only says that the goal itself is up to the user.
+
 **Several steps (M52).** The instructions used to say "fewer steps are better", and gemma4:e2b answered every "get me ready"
 goal with one search. `eval/run_goal_eval.py` counted that as useful. It now counts plans that only search apart from
 plans that open an app, a website or a file, on goals that were written before the instructions changed.
