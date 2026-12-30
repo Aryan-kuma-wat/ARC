@@ -30,6 +30,7 @@ from tests_live.test_live_windows_launch import LIVE_ENABLED, LIVE_SKIP_REASON, 
 
 DONE = "done, and ARC checked that it worked."
 PARTLY = "started, but ARC could confirm only part of it."
+SENT = "sent to the browser. ARC can't see whether the page opened."
 HOME = Path.home()
 DOCUMENTS, DOWNLOADS = HOME / "Documents", HOME / "Downloads"
 # Everything a workflow may start. Only processes that appear during a test are ended after it.
@@ -294,14 +295,14 @@ class TestAppsAndSites(WorkflowCase):
         lines = self.run_exact_open("Open github.com")
         self.assertIn('Open website: "github.com", "https://github.com"', self.report)
         self.assert_browser_got("https://github.com")
-        self.assert_ends(lines, PARTLY)
+        self.assert_ends(lines, SENT)
 
     def test_wf6_search_the_web(self):
         self.allow("msedge.exe", "https://duckduckgo.com/?q=Rust+ownership")
         lines = self.run_goal("Search the web for Rust ownership", "Search the web with DuckDuckGo")
         self.assertIn('Search text: "Rust ownership"', self.plan)
         self.assert_browser_got("https://duckduckgo.com/?q=Rust+ownership")
-        self.assert_ends(lines, PARTLY)
+        self.assert_ends(lines, SENT)
 
     def allow_work_setup(self):
         self.allow("code.exe")
@@ -324,7 +325,7 @@ class TestAppsAndSites(WorkflowCase):
         self.assertTrue(self.new("code.exe"), "VS Code must be running")
         self.assert_browser_got("https://github.com")
         self.assert_folder_shown()
-        self.assert_ends(lines, DONE, PARTLY, (DONE, PARTLY))
+        self.assert_ends(lines, DONE, SENT, (DONE, PARTLY))
         self.assertNotIn("[main ", self.report, "VS Code must not print into ARC's terminal")
 
     def test_a_console_program_gets_its_own_window(self):

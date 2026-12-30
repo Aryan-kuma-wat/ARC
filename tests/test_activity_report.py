@@ -27,7 +27,8 @@ if EVAL_DIR not in sys.path:
 import arc
 import planner_engine_eval as engine_eval
 from app_closer import NOTHING_TO_CLOSE
-from activity_report import ApprovalMemory, what_i_did
+from activity_report import PAGE_SENT, ApprovalMemory, what_i_did
+from verifier import PAGE_NOT_SEEN
 from models import ExecutionStatus, FailureCategory, VerificationResult
 from permission import ApprovalDecision, PermissionRequest, PlanApprover, PlanStep
 from trace_logger import TraceLogger
@@ -53,12 +54,13 @@ APP = PlanStep("Open app", (("App", "notepad"), ("Program", "C:\\notepad.exe")))
 SITE = PlanStep("Open website", (("Site", "github.com"), ("Address", "https://github.com")))
 
 
-def single(names, outcomes, status, category=None, details="because"):
+def single(names, outcomes, status, category=None, details="because", unmatched=()):
     """An engine trace. ``outcomes`` has one entry per dispatched step: a status, or None if it failed unchecked."""
     logger = TraceLogger()
     trace = logger.start_trace("open notepad", "OPEN_APP", names)
     for name, outcome in zip(names, outcomes):
-        check = outcome and VerificationResult(verified=outcome is S.SUCCESS, status=outcome, details=details)
+        check = outcome and VerificationResult(verified=outcome is S.SUCCESS, status=outcome, details=details,
+                                               unmatched_conditions=list(unmatched))
         logger.record_step(trace.execution_id, name, {}, check)
     return logger.end_trace(trace.execution_id, status, category)
 
@@ -117,6 +119,26 @@ class TestHonestWording(unittest.TestCase):
                 report = what_i_did([single(["AppLaunch"], [], status, category)], approved(APP), "hm")
                 self.assertIn("does not know", report)
                 self.assertNotIn(NOTHING, report)
+
+    def test_a_web_step_that_went_well_is_one_line_and_does_not_claim_the_page(self):
+        flag = [PAGE_NOT_SEEN]
+        report = what_i_did([single(["WebOpen"], [S.PARTIAL], S.PARTIAL, unmatched=flag)], approved(SITE), "x")
+        self.assertEqual(report, f'What I did:\n  1. Open website "github.com": {PAGE_SENT}')
+        self.assertNotIn(DONE, report)
+        for status, unmatched in ((S.NOT_VERIFIED, flag), (S.FAILED, flag), (S.PARTIAL, ()), (S.PARTIAL, flag + ["more"])):
+            with self.subTest(status=status, unmatched=unmatched):
+                report = what_i_did([single(["WebOpen"], [status], status, unmatched=unmatched)], approved(SITE), "x")
+                self.assertNotIn(PAGE_SENT, report)
+                self.assertIn("Why: because", report)
+
+    def test_a_window_title_cannot_make_an_app_step_look_like_a_web_step(self):
+        """Audit of M55, LOW-1: the short line was chosen by words in the reason, which can quote a window's title."""
+        for title in ("exact URL acceptance and page rendering", PAGE_NOT_SEEN, PAGE_SENT):
+            with self.subTest(title=title):
+                why = f"Window '{title}' was seen, but the app's identity could not be confirmed."
+                report = what_i_did([single(["AppLaunch"], [S.PARTIAL], S.PARTIAL, details=why)], approved(APP), "x")
+                self.assertIn("could confirm only part of it", report)
+                self.assertIn("Why: Window", report)
 
     def test_missing_record_is_said(self):
         report = what_i_did([], [], "Opened")

@@ -39,6 +39,7 @@ from actions import (
 )
 
 from file_actions import FileCopyAction, FileMoveAction, FileRenameAction, FolderCreateAction
+from saved_sites import SavedSites
 
 MAX_VALUE_CHARS = 2000
 
@@ -193,8 +194,11 @@ def describe_action(action: Any) -> PlanStep:
                         (("From", action.source_path), ("To", action.destination_path)),
                         "This changes the file's type, so it may open in another app." if retyped else None)
     if isinstance(action, WebOpenAction):
+        saved = getattr(action.web_resolver, "saved_sites", None)
+        names = saved.names_of(action.url) if isinstance(saved, SavedSites) else ()
         return PlanStep("Open website", (("Site", _site(action.url)), ("Address", action.url),
-                                         ("Browser", action.browser_path)))
+                                         ("Browser", action.browser_path),
+                                         *((("You saved it as", ", ".join(names)),) if names else ())))
     if isinstance(action, WebSearchAction):
         engine, _prefix = action.web_resolver.search_engine(action.parameters["engine"])
         return PlanStep(f"Search the web with {engine}",

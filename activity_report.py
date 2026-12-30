@@ -22,6 +22,7 @@ from permission import (
     DENIED_MESSAGE, ApprovalDecision, PermissionRequest, PlanApprover, PlanStep, UnshowablePlanError, show_text,
 )
 from trace_report import _chain_steps, _not_dispatched, _rejected_before_execution
+from verifier import PAGE_NOT_SEEN
 
 _MAX_REASON = 500
 _UNKNOWN = "ARC does not know whether this happened. Please check."
@@ -89,6 +90,10 @@ def _describe(step: PlanStep) -> str:
     return f"{step.title} {_quote(step.details[0][1])}"
 
 
+# Every web step ends like this at best, so it must not read like a problem, and must not claim that the page is there.
+PAGE_SENT = "sent to the browser. ARC can't see whether the page opened."
+
+
 def _outcome(status: Any, dispatched: bool) -> str:
     if not dispatched:
         if status is None:
@@ -108,7 +113,10 @@ def _recorded_reason(trace: Optional[ExecutionTrace], index: int) -> Optional[st
     if trace is None or index >= len(trace.action_traces):
         return None
     if index < len(trace.verification_results):
-        return trace.verification_results[index].details or None
+        result = trace.verification_results[index]
+        # From the verifier's own field: the details can quote a window title, which another program chooses.
+        sent = result.status is ExecutionStatus.PARTIAL and result.unmatched_conditions == [PAGE_NOT_SEEN]
+        return PAGE_SENT if sent else result.details or None
     data = trace.action_traces[index].get("data")
     return (data.get("message") or data.get("diagnostic")) if isinstance(data, dict) else None
 
@@ -171,8 +179,11 @@ def _render(rows: Sequence[_Row]) -> str:
     rows = [(what, status, dispatched and not (status is ExecutionStatus.FAILED and (why or "").endswith(NOTHING_TO_CLOSE)),
              why) for what, status, dispatched, why in rows]
     for number, (what, status, dispatched, why) in enumerate(rows, 1):
-        lines.append(f"  {number}. {what}: {_outcome(status, dispatched)}")
         # The engine's words are about one step. Whether the whole command changed anything is said below.
+        if status is ExecutionStatus.PARTIAL and dispatched and why == PAGE_SENT:
+            lines.append(f"  {number}. {what}: {PAGE_SENT}")
+            continue
+        lines.append(f"  {number}. {what}: {_outcome(status, dispatched)}")
         why = "you did not approve this step." if why == DENIED_MESSAGE else (why or "").replace(_NOTHING_CHANGED, "")
         if why.strip() and status is not ExecutionStatus.SUCCESS:
             lines.append(f"       Why: {plain_line(' '.join(why.split()))}")

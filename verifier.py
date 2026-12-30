@@ -7,6 +7,10 @@ from typing import Dict, Any, Optional
 from models import ExpectedState, VerificationResult, ExecutionStatus, FailureCategory
 
 
+# The unmatched condition of every web step that went well as far as ARC can see. activity_report says it in fewer words.
+PAGE_NOT_SEEN = "exact_url_unconfirmed"
+
+
 class Verifier:
     """Evaluates raw ObservationData against ExpectedState invariants"""
 
@@ -677,7 +681,7 @@ class Verifier:
                 ),
                 telemetry_available=True,
                 matched_conditions=matched_conditions,
-                unmatched_conditions=["exact_url_unconfirmed"],
+                unmatched_conditions=[PAGE_NOT_SEEN],
             )
 
         if web_obs.get("process_telemetry_available") is False and not web_obs.get("browser_already_running"):
@@ -704,5 +708,5 @@ class Verifier:
             ),
             telemetry_available=True,
             matched_conditions=matched_conditions,
-            unmatched_conditions=["exact_url_unconfirmed"],
+            unmatched_conditions=[PAGE_NOT_SEEN],
         )

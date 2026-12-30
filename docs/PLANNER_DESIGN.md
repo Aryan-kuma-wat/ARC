@@ -289,6 +289,11 @@ file change from the model.
 - **Files.** The model gives words, never a path. ARC looks for them in the approved folders, skips links, and opens only
   the file types it always allowed. If several files fit, the user picks one by number.
 - **Websites** are main pages only, so that no address can carry text out.
+- **Saved sites (M54, owner's choice, 2026-12-30).** The model gets the names of up to 40 sites that the user saved, never an
+  address, and answers with a name. ARC writes the saved address into the command, and the question shows it. A model or a
+  goal can't save a site. ARC also lists the names that share a word with the goal, because gemma4:e4b overlooked "pytorch
+  tutorials" for a PyTorch goal. With eight example sites it opened a fitting one for 8 of 9 goals and a wrong one for none,
+  gemma4:e2b (before that list) 1 and 1. A vague name such as "udemy" for a data structures course stays hard to match. With `--live` the names go to Google, and the text at the start says so.
 - **Windows.** Only the window of an app that the same plan opens. ARC puts that step right after the app.
 - **What is sent:** the goal, the names of approved folders, which of the goal's words are in the names of one to nine
   files, and why the first answer could not be used. No path, file name, window title or history. There is one second try, and no more.
@@ -336,17 +341,33 @@ the approved folders but nothing that the user typed, and no file is looked for.
 
 **What a plan does not cover (M52).** On the owner's PC gemma4:e2b answered "sort my Downloads into folders" with one empty
 folder, and ARC reported it as done. Every step was true, but the goal was not met and nobody said so. The model that made
-the mistake can't be the only one to look for it, so ARC's own code now does three things:
+the mistake can't be the only one to look for it, so ARC's own code now does four things:
 
 - `not_covered` looks at how each part of the goal begins. If the first part asks ARC for something that no step does (sort,
   delete, rename, send, write, ...), there is no plan and the model isn't asked. A later part, or one that the user wants to do
   ("help me ..."), is named before the question and again with the result.
 - A step that creates, copies or moves is used only if the goal's own words ask for that.
+- A time in the goal ("for an hour", "every morning", "at 9 am") is named in the same two places: ARC does every step at once.
 - Every result ends with the sentence that ARC can't tell whether the steps are all that the goal needs.
 
 After the model's second try, ARC leaves out an app, file or website that it can't find and says so. **Limits:** the first
 check is a list of English verbs. A verb that isn't on it goes unnoticed, and "fix my bike" is refused although a search could
 help. The last sentence is there for what the list misses.
+
+**Filler (M55).** On the owner's PC gemma4:e4b put an empty Notepad and two searches next to almost every saved page. Telling
+it not to changed little and made it miss saved sites (7 of 9 instead of 8, and one wrong), so ARC does it: it leaves out a
+search with no word of its own next to an earlier search or the user's own page, and an empty Notepad next to such a page,
+unless the goal asks for searches or for writing. The user's own page or file opens last, so that it is in front. A plan of
+searches only says that the goal itself is up to the user.
+
+**Fitting pages first (M55).** Before the steps, the model lists the saved names that fit. ARC ignores that list and goes by
+the steps: gemma4:e2b also lists names that don't fit (for 4 of 5 goals). Writing it still helps. On twelve everyday goals
+("get me ready to work out"), eight of which a saved page fits, gemma4:e4b opened a fitting page for 7 (3 before the list) and
+gemma4:e2b for 5, and neither a wrong one. On ten study goals gemma4:e4b opened a fitting page for 9 and a wrong one for 1,
+gemma4:e2b for 6 and 1. One run each, so expect some spread. If the model names only the main page of a
+website, ARC opens the user's saved page there instead, if exactly one has a name that shares a word with the goal.
+
+**Routines (M55).** A routine can hold a goal. "run study" then plans it anew and asks, every time.
 
 **Several steps (M52).** The instructions used to say "fewer steps are better", and gemma4:e2b answered every "get me ready"
 goal with one search. `eval/run_goal_eval.py` counted that as useful. It now counts plans that only search apart from

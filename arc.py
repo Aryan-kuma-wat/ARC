@@ -35,8 +35,8 @@ LIVE_DISCLOSURE = (
     "[Online / Live Reasoning Mode]\n"
     "Live Gemini reasoning is enabled.\n"
     "User commands and permitted context may be transmitted to an external provider.\n"
-    "For a whole goal, that is the goal, the names of your approved folders, which words of\n"
-    "the goal are in your file names, and why earlier steps didn't work.\n"
+    "For a whole goal, that is the goal, the names of your approved folders and saved sites,\n"
+    "which words of the goal are in your file names, and why earlier steps didn't work.\n"
     "API usage may incur costs. Local validation and execution controls remain active."
 )
 
@@ -73,7 +73,7 @@ NO_MODEL_FOR_GOALS = (
 )
 
 
-VERSION = "0.9.11"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
+VERSION = "0.9.15"  # also in installer/ARC.iss; tests/test_unit_cli.py checks that they match
 VERSION_COMMANDS = ("version", "--version")
 HELP_COMMANDS = ("help", "?", "what can you do")
 HELP = """Type what you want, for example:
@@ -589,7 +589,7 @@ class Session:
             behind = before.command
         else:
             behind = routine_named(command, self.history)
-            goal = goal_in(command, self.engine.knows) if behind is None else None
+            goal = goal_in(behind or command, self.engine.knows)  # a routine can hold a goal
             if goal is not None:
                 try:
                     behind, notes = self._plan(goal, can_continue)

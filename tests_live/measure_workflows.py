@@ -38,10 +38,10 @@ def workflows():
 
 def step_outcomes(report):
     """What ARC said about each step, without the names."""
-    from tests_live.test_live_workflows import DONE, PARTLY
+    from tests_live.test_live_workflows import DONE, PARTLY, SENT
 
     steps = [line for line in report.splitlines() if line.startswith("  ") and line.strip()[:1].isdigit()]
-    return ["done" if s.endswith(DONE) else "partly confirmed" if s.endswith(PARTLY) else s.strip() for s in steps]
+    return ["done" if s.endswith(DONE) else "partly confirmed" if s.endswith((PARTLY, SENT)) else s.strip() for s in steps]
 
 
 def run_once(case, name, picture):

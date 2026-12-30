@@ -13,7 +13,7 @@ import contextlib
 import json
 import os
 import re
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from file_access import settings_dir, settings_lock, write_settings
 
@@ -92,6 +92,10 @@ class SavedSites:
 
     def get(self, name: Any) -> Optional[str]:
         return self._sites.get(normal_name(name)) if isinstance(name, str) else None
+
+    def names_of(self, address: str) -> List[str]:
+        """The names the user gave to exactly this address."""
+        return sorted(name for name, saved in self._sites.items() if saved == address)
 
     def add(self, name: str, address: str) -> str:
         clean = check_entry(name, address)

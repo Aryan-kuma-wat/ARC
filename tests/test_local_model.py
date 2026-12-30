@@ -181,6 +181,11 @@ class TestSlowStart(unittest.TestCase):
                 transport = OllamaTransport("tiny", port=server.port)
                 transport.on_wait = told.append
                 self.assertEqual(transport.send({"user_goal": "x"}), "{}")
+                self.assertTrue(all("first answer" in line for line in told[:1]))
+                if least:
+                    first = len(told)
+                    transport.send({"user_goal": "x"})
+                    self.assertEqual(told[first], "Waiting for tiny:latest.")
                 count = len(told)
                 time.sleep(0.25)
             self.assertEqual(len(told), count)

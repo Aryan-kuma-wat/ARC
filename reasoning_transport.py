@@ -698,6 +698,7 @@ class OllamaTransport(HttpTransport):
                          overall_timeout=timeout, backoff_seconds=0.0, max_attempts=1)
         self.model = model
         self.on_wait: Optional[Callable[[str], None]] = None  # is given a line for the user, on another thread
+        self._answered = False
 
     def warm_up(self, payload: Dict[str, Any]) -> None:
         """
@@ -711,7 +712,9 @@ class OllamaTransport(HttpTransport):
         if self.on_wait is not None:
             threading.Thread(target=self._tell_while_waiting, args=(done,), daemon=True).start()
         try:
-            return super().send(payload)
+            answer = super().send(payload)
+            self._answered = True
+            return answer
         except TransportTimeoutError:
             raise TransportTimeoutError(
                 f"{local_model_name(self.model)} did not answer within {self.attempt_timeout / 60:.0f} minutes. Close "
@@ -721,7 +724,7 @@ class OllamaTransport(HttpTransport):
 
     def _tell_while_waiting(self, done: threading.Event) -> None:
         started, model = time.monotonic(), local_model_name(self.model)
-        note = f"Waiting for {model}. The first answer after a start can take a few minutes."
+        note = f"Waiting for {model}." + ("" if self._answered else " The first answer after a start can take a few minutes.")
         pause = self.FIRST_NOTE_SECONDS
         while not done.wait(pause):
             self.on_wait(note)
