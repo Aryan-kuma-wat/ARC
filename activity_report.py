@@ -113,7 +113,10 @@ def _recorded_reason(trace: Optional[ExecutionTrace], index: int) -> Optional[st
     if trace is None or index >= len(trace.action_traces):
         return None
     if index < len(trace.verification_results):
-        return trace.verification_results[index].details or None
+        result = trace.verification_results[index]
+        # From the verifier's own field: the details can quote a window title, which another program chooses.
+        sent = result.status is ExecutionStatus.PARTIAL and result.unmatched_conditions == [PAGE_NOT_SEEN]
+        return PAGE_SENT if sent else result.details or None
     data = trace.action_traces[index].get("data")
     return (data.get("message") or data.get("diagnostic")) if isinstance(data, dict) else None
 
@@ -177,7 +180,7 @@ def _render(rows: Sequence[_Row]) -> str:
              why) for what, status, dispatched, why in rows]
     for number, (what, status, dispatched, why) in enumerate(rows, 1):
         # The engine's words are about one step. Whether the whole command changed anything is said below.
-        if status is ExecutionStatus.PARTIAL and dispatched and PAGE_NOT_SEEN in (why or ""):
+        if status is ExecutionStatus.PARTIAL and dispatched and why == PAGE_SENT:
             lines.append(f"  {number}. {what}: {PAGE_SENT}")
             continue
         lines.append(f"  {number}. {what}: {_outcome(status, dispatched)}")

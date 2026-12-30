@@ -7,8 +7,8 @@ from typing import Dict, Any, Optional
 from models import ExpectedState, VerificationResult, ExecutionStatus, FailureCategory
 
 
-# In the details of every web step that went well as far as ARC can see. activity_report says it in fewer words.
-PAGE_NOT_SEEN = "exact URL acceptance and page rendering"
+# The unmatched condition of every web step that went well as far as ARC can see. activity_report says it in fewer words.
+PAGE_NOT_SEEN = "exact_url_unconfirmed"
 
 
 class Verifier:
@@ -677,11 +677,11 @@ class Verifier:
                 category=None,
                 details=(
                     f"Browser '{expected_state.process_name}' window title matched host for '{target_url}', "
-                    f"but {PAGE_NOT_SEEN} cannot be confirmed without browser inspection."
+                    "but exact URL acceptance and page rendering cannot be confirmed without browser inspection."
                 ),
                 telemetry_available=True,
                 matched_conditions=matched_conditions,
-                unmatched_conditions=["exact_url_unconfirmed"],
+                unmatched_conditions=[PAGE_NOT_SEEN],
             )
 
         if web_obs.get("process_telemetry_available") is False and not web_obs.get("browser_already_running"):
@@ -704,9 +704,9 @@ class Verifier:
             category=None,
             details=(
                 f"Browser '{expected_state.process_name}' is running for '{target_url}', "
-                f"but {PAGE_NOT_SEEN} could not be confirmed."
+                "but exact URL acceptance and page rendering could not be confirmed."
             ),
             telemetry_available=True,
             matched_conditions=matched_conditions,
-            unmatched_conditions=["exact_url_unconfirmed"],
+            unmatched_conditions=[PAGE_NOT_SEEN],
         )

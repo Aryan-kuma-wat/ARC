@@ -29,7 +29,7 @@ from models import (
     WindowInfo,
 )
 from observer import Observer
-from verifier import Verifier
+from verifier import PAGE_NOT_SEEN, Verifier
 from web_resolver import WebResolver
 from window_resolver import MockWindowResolver
 
@@ -478,6 +478,7 @@ class TestM62WebOpenVerification(unittest.TestCase):
         self.assertEqual(result.status, ExecutionStatus.PARTIAL)
         self.assertFalse(result.success)
         self.assertIn("could not be confirmed", result.verification_results[0].details.lower())
+        self.assertEqual(result.verification_results[0].unmatched_conditions, [PAGE_NOT_SEEN])  # activity_report reads it
         self.assertEqual(result.observations[0]["telemetry"]["url_domain"], target_url)
 
     def test_web_open_hostname_title_match_returns_partial_not_exact_url_success(self):
@@ -520,6 +521,7 @@ class TestM62WebOpenVerification(unittest.TestCase):
 
         # Hostname/title match alone cannot prove exact URL acceptance -> PARTIAL, never SUCCESS
         self.assertEqual(result.status, ExecutionStatus.PARTIAL)
+        self.assertEqual(result.verification_results[0].unmatched_conditions, [PAGE_NOT_SEEN])  # activity_report reads it
         self.assertFalse(result.success)
         self.assertEqual(result.observations[0]["telemetry"]["url_domain"], target_url)
         self.assertIn("exact url acceptance", result.verification_results[0].details.lower())

@@ -518,6 +518,10 @@ class TestFillerSteps(GoalCase):
         for goal in ("get ready to cook", "my java class"):
             self.assertEqual(planner._own_pages(goal, [github]), [github], "no page fits, or two do")
 
+    def test_a_list_of_fitting_sites_is_refused_if_none_is_saved(self):
+        self.world.engine.web_resolver.saved_sites._sites.clear()
+        self.assert_refused(*[json.dumps({**json.loads(plan(NOTEPAD)), "fitting_saved_sites": []})] * 2)
+
     def test_a_site_that_is_only_listed_as_fitting_is_not_opened(self):
         answer = json.loads(plan(step("search_web", text="jazz history")))
         answer["fitting_saved_sites"] = ["leetcode"]
