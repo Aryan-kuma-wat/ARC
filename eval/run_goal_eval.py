@@ -108,6 +108,14 @@ NO_SITE_FITS = (
     ("plan a birthday party for my sister", set()),
     ("who won the last football world cup", set()),
 )
+# Only three saved sites. These goals were used to choose the wording for M54.
+FEW_SITES = ("leetcode", "udemy", "pytorch tutorials")
+FEW = (
+    ("get me ready to practise for an AI engineer interview", {"leetcode"}),
+    ("set me up to study PyTorch for an hour", {"pytorch tutorials"}),
+    ("help me practise data structures", {"leetcode"}),
+    ("get me ready to continue my DSA course", {"udemy"}),
+)
 SETS = {"known": GOALS, "open": OPEN, "fresh": FRESH, "fresh-small": FRESH_SMALL}
 
 
@@ -165,8 +173,9 @@ def main() -> int:
                           flush=True)
             summary.append(f"{args.model} {name}: {counts} of {len(steps)}, plans that help: {does}, "
                            f"{sum(steps) / len(steps):.1f} steps on average")
-        world.engine.web_resolver.saved_sites._sites = dict(SITES)
-        for name, goals in (("saved", SAVED), ("no-site-fits", NO_SITE_FITS)):
+        for name, goals, sites in (("saved", SAVED, SITES), ("no-site-fits", NO_SITE_FITS, SITES),
+                                   ("few-sites", FEW, {name: SITES[name] for name in FEW_SITES})):
+            world.engine.web_resolver.saved_sites._sites = dict(sites)
             good = wrong = 0
             for goal, fits in goals:
                 for _run in range(args.runs):

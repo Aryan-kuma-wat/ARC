@@ -419,6 +419,23 @@ class TestSavedSites(GoalCase):
             with self.subTest(address):
                 self.assert_refused(*[plan(step("open_saved_site", site="leetcode"))] * 2, says="safely")
 
+    def test_a_saved_address_that_reads_back_as_another_one_is_refused(self):
+        other = mock.Mock(goal="OPEN_WEBSITE", entities={"target": "https://evil.example", "website": "https://evil.example"})
+        with mock.patch.object(self.world.engine, "reads_as", return_value=other):
+            self.assert_refused(*[plan(step("open_saved_site", site="leetcode"))] * 2, says="safely")
+
+    def test_the_model_is_told_which_names_share_a_word_with_the_goal(self):
+        self.sites._sites = dict.fromkeys(("pytorch tutorials", "job board", "udemy", "my site help"), "https://a.example")
+        for goal, named in (("set me up to study PyTorch", ["pytorch tutorials"]), ("help me apply for jobs", ["job board"]),
+                            ("get me ready for the exam", None), ("find a site to help me", None)):
+            with self.subTest(goal=goal):
+                self.goal(plan(NOTEPAD), line=f"goal: {goal}")
+                sent = self.model.recorded_payloads[0]
+                self.assertEqual(sent.get("saved_sites_named_in_goal"), named)
+                self.assertEqual(sent["saved_sites"], sorted(self.sites._sites))
+        empty = self.session._planner().question()
+        self.assertNotIn("saved_sites_named_in_goal", empty)
+
     def test_without_saved_sites_the_model_does_not_hear_of_them(self):
         self.sites._sites = {}
         self.assert_refused(plan(step("open_saved_site", site="leetcode")), says="not a plan")

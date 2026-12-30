@@ -98,8 +98,10 @@ _INSTRUCTIONS = (
 
 _SAVED_SITES = (
     "\n10. 'saved_sites' are pages that the user saved for their own use. If the name of one fits the goal, open it with "
-    "open_saved_site. That is better than a search or another website. Never open one that has nothing to do with the goal."
+    "open_saved_site. That is better than a search or another website. Those in 'saved_sites_named_in_goal' share a word with "
+    "the goal, so they nearly always fit. Never open one that has nothing to do with the goal."
 )
+_COMMON_WORDS = frozenset("the and for with from get set help ready started want need new page site web online".split())
 
 _EXAMPLES = (
     ("let me continue my novel", [{"step": "open_file", "words": "novel"}]),
@@ -269,11 +271,16 @@ class GoalPlanner:
                 and (self._folders.folders or not {"words", "place"} & set(step.fields))
                 and ("site" not in step.fields or self._engine.web_resolver.saved_sites.sites)}
 
-    def _sites(self, goal: str) -> List[str]:
-        """The names of the user's saved sites, never an address. If there are many, those with a word of the goal come first."""
-        words = set(re.findall(r"\w{3,}", goal.lower()))
-        return sorted(self._engine.web_resolver.saved_sites.sites,
-                      key=lambda name: (not words & set(re.findall(r"\w+", name)), name))[:MOST_SITES]
+    def _sites(self, goal: str) -> Tuple[List[str], List[str]]:
+        """
+        The names of the user's saved sites, never an address, and those that share a word with the goal. If there are too
+        many for one question, the latter are kept first.
+        """
+        def words(text: str) -> set:
+            return {word.rstrip("s") for word in re.findall(r"\w{3,}", text.lower())} - _COMMON_WORDS
+        asked, names = words(goal), sorted(self._engine.web_resolver.saved_sites.sites)
+        named = [name for name in names if asked & words(name)][:MOST_SITES]
+        return sorted(named + [name for name in names if name not in named][:MOST_SITES - len(named)]), named
 
     def _places(self) -> Dict[str, str]:
         """The approved folders by their own names. A name that two of them share is left out."""
@@ -295,14 +302,15 @@ class GoalPlanner:
         allowed = self._allowed()
         # A model that is held to a schema writes the fields in this order, so "place" must come after the others.
         fields = sorted({field for step in allowed.values() for field in step.fields}, key=lambda field: field == "place")
-        sites = "open_saved_site" in allowed
+        sites, named = self._sites(goal) if "open_saved_site" in allowed else ([], [])
         return {
             "instructions": _INSTRUCTIONS.format(most=MOST_STEPS, examples=self._examples(allowed))
                             + (_SAVED_SITES if sites else ""),
             "steps": {name: {"fields": list(step.fields), "about": step.about} for name, step in allowed.items()},
             "places": list(self._places()),
-            **({"saved_sites": sorted(self._sites(goal))} if sites else {}),
+            **({"saved_sites": sites} if sites else {}),
             "goal": goal,
+            **({"saved_sites_named_in_goal": named} if named else {}),
             "words_in_file_names": self._known_words(goal) if goal and "open_file" in allowed else [],
             "response_schema": {
                 "type": "object",

@@ -291,7 +291,9 @@ file change from the model.
 - **Websites** are main pages only, so that no address can carry text out.
 - **Saved sites (M54, owner's choice, 2026-12-30).** The model gets the names of up to 40 sites that the user saved, never an
   address, and answers with a name. ARC writes the saved address into the command, and the question shows it. A model or a
-  goal can't save a site. With `--live` the names go to Google, and the text at the start says so.
+  goal can't save a site. ARC also lists the names that share a word with the goal, because gemma4:e4b overlooked "pytorch
+  tutorials" for a PyTorch goal. With eight example sites it opened a fitting one for 8 of 9 goals and a wrong one for none,
+  gemma4:e2b (before that list) 1 and 1. A vague name such as "udemy" for a data structures course stays hard to match. With `--live` the names go to Google, and the text at the start says so.
 - **Windows.** Only the window of an app that the same plan opens. ARC puts that step right after the app.
 - **What is sent:** the goal, the names of approved folders, which of the goal's words are in the names of one to nine
   files, and why the first answer could not be used. No path, file name, window title or history. There is one second try, and no more.
